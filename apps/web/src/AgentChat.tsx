@@ -723,6 +723,16 @@ function AgentMenu({
   }, [open]);
   if (!managed) return null;
   const items: { label: string; run: () => void }[] = [];
+  if (live && !held) {
+    // Chat is a reply (AP-D048); holding, which keeps the orchestrator out, is this explicit step.
+    items.push({
+      label: "끼어들기 (오케스트레이터 막기)",
+      run: () =>
+        void app.act("끼어들었습니다. 오케스트레이터는 돌려줄 때까지 보내지 못합니다.", () =>
+          app.api.setAgentHold(agent.id, true, "chat"),
+        ),
+    });
+  }
   if (live && !held && inPane === null) {
     items.push({
       label: "TUI에서 직접 이어받기",
@@ -1546,15 +1556,11 @@ function Composer({
         }
         if (!ready) return;
         setBusy(true);
+        // A reply, not a takeover (AP-D048): during a turn it follows that turn.
         void app
-          .act(mine ? "보냈습니다." : "이어받아 보냈습니다.", async () => {
-            let generation = runtime.generation;
-            if (!mine) {
-              await app.api.setAgentHold(agent.id, true, "chat", working);
-              generation = (await app.api.agentRuntime(agent.id)).generation;
-            }
-            await app.api.sendAgentTurn(agent.id, message, generation);
-          })
+          .act(working ? "보냈습니다. 지금 하던 일에 이어 반영됩니다." : "보냈습니다.", () =>
+            app.api.sendAgentTurn(agent.id, message, runtime.generation),
+          )
           .then((done) => {
             setBusy(false);
             if (done) {
@@ -1590,7 +1596,7 @@ function Composer({
                 : "OpenCode"}
           </span>
           <span className="ag-grow" />
-          {mine && working ? (
+          {working && text.trim() === "" ? (
             <button
               className="ag-send"
               data-variant="stop"
@@ -1622,7 +1628,7 @@ function Composer({
           "이 에이전트는 Naru가 실행하지 않아, 보내면 지시로 남깁니다."
         ) : mine ? (
           <>
-            내가 직접 대화 중입니다.{" "}
+            끼어든 중입니다. 오케스트레이터는 이 에이전트에게 보내지 못합니다.{" "}
             <button
               className="ag-link"
               type="button"
@@ -1638,15 +1644,20 @@ function Composer({
           </>
         ) : (
           <>
-            보내면 이 에이전트를 직접 이어받습니다{working ? "(지금 하던 답은 멈춥니다)" : ""}.
-            한동안 입력이 없으면 오케스트레이터에게 돌아갑니다.{" "}
+            보내면 바로 전해지고, 오케스트레이터와 함께 계속 일합니다
+            {working ? "(지금 하던 일에 이어 반영)" : ""}.{" "}
             <button
               className="ag-link"
               type="button"
-              disabled={!app.mutationAllowed || busy || text.trim() === ""}
-              onClick={instructOnly}
+              disabled={!app.mutationAllowed}
+              onClick={() =>
+                void app.act(
+                  "끼어들었습니다. 오케스트레이터는 돌려줄 때까지 보내지 못합니다.",
+                  () => app.api.setAgentHold(agent.id, true, "chat"),
+                )
+              }
             >
-              이어받지 않고 지시로만 보내기
+              끼어들기
             </button>
           </>
         )}

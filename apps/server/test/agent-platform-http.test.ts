@@ -881,14 +881,48 @@ describe("Agent Platform managed runtime API", () => {
     runtime.heldNow = () =>
       core.getAgentSession({ kind: "human" }, agent.id).humanHoldSince !== null;
 
-    // Before a takeover the person is not the writer: nothing is recorded or sent.
+    // Chat is a reply, not a takeover (AP-D048): it reaches the agent without a hold, whatever
+    // generation an older tab knew, and the orchestrator keeps the conversation.
     const early = await post(`/api/agent/agents/${agent.id}/turns`, {
-      text: "지금 멈추고 테스트부터 고쳐.",
-      generation: 1,
+      text: "먼저 테스트부터 봐 줘.",
+      generation: 7,
       idempotencyKey: "91000000-0000-4000-8000-000000000002",
     });
-    expect(early.statusCode).toBe(409);
-    expect(early.json()).toMatchObject({ code: "AGENT_WRITER_REQUIRED" });
+    expect(early.statusCode).toBe(202);
+    expect(runtime.turns).toEqual(["먼저 테스트부터 봐 줘."]);
+    expect(core.getAgentSession({ kind: "human" }, agent.id).humanHoldSince).toBeNull();
+    expect(runtime.switches).toEqual([]);
+    expect(
+      (await post(`/api/agent/agents/${agent.id}/interrupt`, { generation: 7 })).statusCode,
+    ).toBe(200);
+    expect(runtime.interrupts).toBe(1);
+    // An answer to the question of an agent nobody holds goes by the wakeup, not as a turn.
+    const freeQuestion = core.requestHandoff(
+      {
+        actor: { kind: "agent", agentSessionId: agent.id },
+        idempotencyKey: "91000000-0000-4000-8000-000000000030",
+      },
+      {
+        projectId: fixture.projectId,
+        kind: "security-or-external",
+        payload: {
+          reason: "배포해도 될까요?",
+          blockingTaskIds: [],
+          independentWorkToContinue: [],
+          options: [],
+          recommendation: "배포",
+          risks: [],
+          preparedEnvironment: [],
+          resumeCondition: "승인",
+        },
+      },
+    );
+    await post(`/api/agent/handoffs/${freeQuestion.id}/resolve`, {
+      decision: "배포해.",
+      idempotencyKey: "91000000-0000-4000-8000-000000000031",
+    });
+    expect(runtime.turns).toHaveLength(1);
+    runtime.turns.length = 0;
 
     const held = await post(`/api/agent/agents/${agent.id}/hold`, {
       held: true,
@@ -911,6 +945,14 @@ describe("Agent Platform managed runtime API", () => {
     };
     expect((await post(`/api/agent/agents/${agent.id}/turns`, turn)).statusCode).toBe(202);
     expect((await post(`/api/agent/agents/${agent.id}/turns`, turn)).statusCode).toBe(202);
+    expect(runtime.turns).toEqual([turn.text]);
+    // While held, a tab that knew an older generation is fenced.
+    const stale = await post(`/api/agent/agents/${agent.id}/turns`, {
+      text: "예전 탭에서 보낸 말",
+      generation: 1,
+      idempotencyKey: "91000000-0000-4000-8000-000000000032",
+    });
+    expect(stale.statusCode).toBe(409);
     expect(runtime.turns).toEqual([turn.text]);
 
     // An open question of this agent rides along on the person's next turn as a marked Naru note,
@@ -944,6 +986,25 @@ describe("Agent Platform managed runtime API", () => {
       "설정 안에 둬.\n\n[Naru] Your question to the person is still open",
     );
     expect(runtime.turns.at(-1)).toContain(question.id);
+    // The person answers the held agent's question on the card: the answer goes to it at once as
+    // their turn, since a held agent is not woken (AP-D048).
+    const answered = await post(`/api/agent/handoffs/${question.id}/resolve`, {
+      decision: "설정 화면 안에 둬.",
+      chosenOption: "설정 안",
+      idempotencyKey: "91000000-0000-4000-8000-000000000022",
+    });
+    expect(answered.statusCode).toBe(200);
+    expect(runtime.turns.at(-1)).toContain(`answered your question ${question.id}`);
+    expect(runtime.turns.at(-1)).toContain("Chosen option: 설정 안");
+    expect(runtime.turns.at(-1)).toContain("Answer: 설정 화면 안에 둬.");
+    const sentTurns = runtime.turns.length;
+    // A retried answer is not sent twice.
+    await post(`/api/agent/handoffs/${question.id}/resolve`, {
+      decision: "설정 화면 안에 둬.",
+      chosenOption: "설정 안",
+      idempotencyKey: "91000000-0000-4000-8000-000000000022",
+    });
+    expect(runtime.turns).toHaveLength(sentTurns);
     expect(
       core
         .getApplicableInstructions(
@@ -1067,8 +1128,19 @@ class FakeRuntime implements AgentRuntimeControl {
     this.assertWriter(id, writer, generation);
     this.turns.push(text);
   }
+  sendTurnAsPerson(id: string, text: string, generation: number): void {
+    if (this.writer === "gui") this.assertWriter(id, "gui", generation);
+    else if (this.writer !== "orchestrator") throw new SupervisorError("WRITER_REQUIRED", "tui");
+    this.turns.push(text);
+  }
+  interrupts = 0;
   interrupt(id: string, writer: WriterKind, generation: number): void {
     this.assertWriter(id, writer, generation);
+  }
+  interruptAsPerson(id: string, generation: number): void {
+    if (this.writer === "gui") this.assertWriter(id, "gui", generation);
+    else if (this.writer !== "orchestrator") throw new SupervisorError("WRITER_REQUIRED", "tui");
+    this.interrupts += 1;
   }
   respondApproval(
     id: string,

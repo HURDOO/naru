@@ -393,6 +393,47 @@ describe("orchestrator wakeups", () => {
     wakeups.close();
   });
 
+  it("waits out a running turn without spending its hourly turns (AP-D048)", async () => {
+    const fixture = setup();
+    let busy = true;
+    const wakeups = fixture.wakeups({}, undefined, () => !busy);
+    wakeups.register(fixture.worker);
+    await flush();
+    fixture.clock.value += 10_000;
+    // The person's reply is running in the worker's conversation when its question is answered.
+    const handoff = fixture.core.requestHandoff(
+      fixture.ctx({ kind: "agent", agentSessionId: fixture.worker }),
+      {
+        projectId: fixture.projectId,
+        kind: "security-or-external",
+        payload: {
+          reason: "deploy?",
+          blockingTaskIds: [],
+          independentWorkToContinue: [],
+          options: [],
+          recommendation: "deploy",
+          risks: [],
+          preparedEnvironment: [],
+          resumeCondition: "approval",
+        },
+      },
+    );
+    fixture.core.resolveHandoff(fixture.ctx(HUMAN), { handoffId: handoff.id, decision: "go" });
+    for (let round = 0; round < 80; round += 1) {
+      fixture.clock.value += 5_000;
+      fixture.fireTimers();
+      await flush();
+    }
+    expect(fixture.batches).toHaveLength(0);
+    // The turn ends: the answer goes at once, not throttled by the 80 waits.
+    busy = false;
+    wakeups.turnCompleted(fixture.worker);
+    await flush();
+    expect(fixture.batches).toHaveLength(1);
+    expect(fixture.types(0)).toEqual(["handoff.resolved"]);
+    wakeups.close();
+  });
+
   it("retries the same batch when the runtime does not accept it", async () => {
     const fixture = setup();
     let failures = 1;
@@ -479,19 +520,16 @@ function setup() {
     wakeups: (
       options: { minIntervalMs?: number } = {},
       deliver: OrchestratorInvoker["deliver"] = recorder,
+      ready?: OrchestratorInvoker["ready"],
     ) =>
-      new OrchestratorWakeups(
-        core,
-        { deliver },
-        {
-          minIntervalMs: options.minIntervalMs ?? 5_000,
-          now: () => clock.value,
-          setTimer: (callback) => {
-            timers.push(callback);
-            return { cancel: () => undefined };
-          },
+      new OrchestratorWakeups(core, ready === undefined ? { deliver } : { deliver, ready }, {
+        minIntervalMs: options.minIntervalMs ?? 5_000,
+        now: () => clock.value,
+        setTimer: (callback) => {
+          timers.push(callback);
+          return { cancel: () => undefined };
         },
-      ),
+      }),
   };
 }
 

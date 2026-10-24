@@ -19,6 +19,7 @@ import {
   type AgentApprovalDecision,
   type AgentRuntimeState,
   type AgentSession,
+  type Handoff,
   type SharedProcess,
 } from "@naru/contracts/naru-agent/v1";
 import {
@@ -53,7 +54,11 @@ export interface AgentRuntimeControl {
     kind: "turn" | "interrupt" | "approval-response",
   ): void;
   sendTurn(agentSessionId: string, text: string, writer: WriterKind, generation: number): void;
+  /** A person's Chat turn: a reply, held or not (AP-D048). */
+  sendTurnAsPerson(agentSessionId: string, text: string, generation: number): void;
   interrupt(agentSessionId: string, writer: WriterKind, generation: number): void;
+  /** A person stops the running turn from Chat, held or not (AP-D048). */
+  interruptAsPerson(agentSessionId: string, generation: number): void;
   respondApproval(
     agentSessionId: string,
     requestId: string,
@@ -350,7 +355,8 @@ export function registerAgentPlatformRoutes(
     mutate(request);
     const { id } = IdParamsSchema.parse(request.params);
     const input = ResolveHandoffRequestSchema.parse(request.body);
-    return core.resolveHandoff(
+    const replay = core.commandRecorded(HUMAN, input.idempotencyKey);
+    const handoff = core.resolveHandoff(
       { actor: HUMAN, idempotencyKey: input.idempotencyKey },
       {
         handoffId: id,
@@ -358,6 +364,8 @@ export function registerAgentPlatformRoutes(
         ...(input.chosenOption === undefined ? {} : { chosenOption: input.chosenOption }),
       },
     );
+    if (!replay && runtime !== undefined) answerHeldRequester(core, runtime, handoff);
+    return handoff;
   });
 
   app.post("/api/agent/handoffs/:id/cancel", (request) => {
@@ -500,7 +508,10 @@ export function registerAgentPlatformRoutes(
     return AgentHistoryWindowSchema.parse(page);
   });
 
-  /** A person writing to the conversation they hold; recorded verbatim as their instruction. */
+  /**
+   * A person writing to an agent's conversation: a reply that does not take it over (AP-D048),
+   * recorded verbatim as their instruction. `generation` fences a stale tab only while they hold it.
+   */
   app.post("/api/agent/agents/:id/turns", (request, reply) => {
     mutate(request);
     const { id } = IdParamsSchema.parse(request.params);
@@ -509,7 +520,15 @@ export function registerAgentPlatformRoutes(
     if (core.commandRecorded(HUMAN, input.idempotencyKey)) {
       return reply.code(202).send(runtimeCall(() => runtime.runtimeState(id)));
     }
-    runtimeCall(() => runtime.assertWriter(id, "gui", input.generation, "turn"));
+    const { writer, generation } = runtimeCall(() => runtime.runtimeState(id));
+    runtimeCall(() =>
+      runtime.assertWriter(
+        id,
+        writer === "gui" ? "gui" : "orchestrator",
+        writer === "gui" ? input.generation : generation,
+        "turn",
+      ),
+    );
     core.createHumanInstruction(
       { actor: HUMAN, idempotencyKey: input.idempotencyKey },
       {
@@ -518,7 +537,7 @@ export function registerAgentPlatformRoutes(
       },
     );
     runtimeCall(() =>
-      runtime.sendTurn(id, input.text + openQuestionNote(core, agent), "gui", input.generation),
+      runtime.sendTurnAsPerson(id, input.text + openQuestionNote(core, agent), input.generation),
     );
     noteHumanInput?.({ agentSessionId: id });
     return reply.code(202).send(runtimeCall(() => runtime.runtimeState(id)));
@@ -529,7 +548,7 @@ export function registerAgentPlatformRoutes(
     const { id } = IdParamsSchema.parse(request.params);
     const { generation } = AgentInterruptRequestSchema.parse(request.body);
     core.getAgentSession(HUMAN, id);
-    runtimeCall(() => runtime.interrupt(id, "gui", generation));
+    runtimeCall(() => runtime.interruptAsPerson(id, generation));
     return runtimeCall(() => runtime.runtimeState(id));
   });
 
@@ -541,6 +560,40 @@ export function registerAgentPlatformRoutes(
     runtimeCall(() => runtime.respondApprovalAsPerson(id, requestId, input.decision));
     return runtimeCall(() => runtime.runtimeState(id));
   });
+}
+
+/**
+ * A held agent is not woken (AP-D005), so the person's answer to its question goes to it as their
+ * own turn (AP-D048). Agents nobody holds hear it as the `handoff.resolved` wakeup. Best effort: if
+ * the turn cannot start, the answer still waits in the event for the hold's end.
+ */
+function answerHeldRequester(
+  core: AgentPlatformCore,
+  runtime: AgentRuntimeControl,
+  handoff: Handoff,
+): void {
+  if (handoff.requestedBy.kind !== "agent" || handoff.resolution === null) return;
+  const agentSessionId = handoff.requestedBy.agentSessionId;
+  try {
+    const agent = core.getAgentSession(HUMAN, agentSessionId);
+    if (agent.humanHoldSince === null || !isManaged(agent)) return;
+    const state = runtime.runtimeState(agentSessionId);
+    if (state.writer !== "gui") return;
+    runtime.sendTurnAsPerson(agentSessionId, handoffAnswerText(handoff), state.generation);
+  } catch {
+    // Not connected or no longer the person's: the event is delivered when the hold ends.
+  }
+}
+
+/** The person's answer as the turn text; their own words are already recorded on the handoff. */
+export function handoffAnswerText(handoff: Handoff): string {
+  const resolution = handoff.resolution!;
+  return [
+    `[Naru] The person answered your question ${handoff.id} (${handoff.kind}).`,
+    ...(resolution.chosenOption === null ? [] : [`Chosen option: ${resolution.chosenOption}`]),
+    `Answer: ${resolution.decision}`,
+    "Continue from your resumeCondition; get_handoff_status has the details.",
+  ].join("\n");
 }
 
 /** Launched by Naru in a Pane; other sessions only carry the Core hold. */

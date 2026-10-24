@@ -279,6 +279,29 @@ export class ManagedAgentSupervisor implements RuntimeChannelHandlers, Orchestra
     runtime.connection!.send({ type: "send", text });
   }
 
+  /**
+   * The person writes to the conversation (AP-D048): a reply, not a takeover. While they hold it
+   * (writer `gui`) their tab's generation fences a stale one; otherwise the turn joins the
+   * orchestrator's conversation, queued (Claude) or merged (Codex) behind a running turn. Never
+   * into the TUI or mid-switch.
+   */
+  sendTurnAsPerson(agentSessionId: string, text: string, generation: number): void {
+    const runtime = this.#connected(agentSessionId);
+    if (!authorizeWrite(runtime.gate, ...personWrite(runtime.gate, generation), "turn")) {
+      throw new SupervisorError("WRITER_REQUIRED", "Another writer owns this conversation.");
+    }
+    runtime.connection!.send({ type: "send", text });
+  }
+
+  /** The person stops the running turn from Chat whether or not they hold it (AP-D048). */
+  interruptAsPerson(agentSessionId: string, generation: number): void {
+    const runtime = this.#connected(agentSessionId);
+    if (!authorizeWrite(runtime.gate, ...personWrite(runtime.gate, generation), "interrupt")) {
+      throw new SupervisorError("WRITER_REQUIRED", "Another writer owns this conversation.");
+    }
+    runtime.connection!.send({ type: "interrupt" });
+  }
+
   interrupt(agentSessionId: string, writer: WriterKind, generation: number): void {
     const runtime = this.#connected(agentSessionId);
     if (!authorizeWrite(runtime.gate, writer, generation, "interrupt")) {
@@ -414,6 +437,11 @@ export class ManagedAgentSupervisor implements RuntimeChannelHandlers, Orchestra
 
   /** OrchestratorInvoker: a wakeup becomes one turn written by the orchestrator. */
   deliver(batch: WakeupBatch): Promise<void> {
+    if (!this.ready(batch.orchestrator.id)) {
+      return Promise.reject(
+        new SupervisorError("WRITER_REQUIRED", "The conversation is not free for a wakeup."),
+      );
+    }
     const { writer, generation } = this.writer(batch.orchestrator.id);
     if (writer !== "orchestrator") {
       return Promise.reject(
@@ -422,6 +450,17 @@ export class ManagedAgentSupervisor implements RuntimeChannelHandlers, Orchestra
     }
     this.sendTurn(batch.orchestrator.id, wakeupText(batch), writer, generation);
     return Promise.resolve();
+  }
+
+  /**
+   * OrchestratorInvoker: a wakeup may start now. Not while a turn runs, which may be the person's
+   * reply (AP-D048); the wakeup waits for the turn's end instead of joining it.
+   */
+  ready(agentSessionId: string): boolean {
+    const runtime = this.#runtimes.get(agentSessionId);
+    if (runtime?.connection == null) return false;
+    const gate = runtime.gate;
+    return gate.writer === "orchestrator" && gate.phase === "active" && !gate.turnActive;
   }
 
   // RuntimeChannelHandlers -------------------------------------------------------------------------
@@ -911,4 +950,14 @@ export function wakeupText(batch: WakeupBatch): string {
       : []),
     ...lines,
   ].join("\n");
+}
+
+/**
+ * Who a person's Chat write runs as (AP-D048): themselves at their tab's generation while they hold
+ * the conversation, otherwise the orchestrator's current writer. The TUI and `none` stay refused.
+ */
+function personWrite(gate: WriterGateState, generation: number): [WriterKind, number] {
+  if (gate.writer === "orchestrator") return ["orchestrator", gate.generation];
+  if (gate.writer === "gui") return ["gui", generation];
+  return ["none", generation];
 }

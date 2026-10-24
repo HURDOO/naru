@@ -25,6 +25,11 @@ export interface WakeupBatch {
 export interface OrchestratorInvoker {
   /** Resolves once the runtime accepted the turn; completion is reported via turnCompleted(). */
   deliver(batch: WakeupBatch): Promise<void>;
+  /**
+   * Whether a turn may start now. A running turn (the person's reply, AP-D048) is waited out: the
+   * wakeup is tried again after it ends and the wait does not count against the hourly limit.
+   */
+  ready?(agentSessionId: string): boolean;
 }
 
 export interface WakeupOptions {
@@ -107,9 +112,14 @@ export class OrchestratorWakeups {
   /** The runtime adapter reports that the delivered turn ended (Stop hook, turn/completed, idle). */
   turnCompleted(agentSessionId: string): void {
     const entry = this.#orchestrators.get(agentSessionId);
-    if (entry?.inFlight == null) return;
-    this.#core.advanceCursor(consumerId(agentSessionId), entry.inFlight.toSeq);
-    entry.inFlight = null;
+    if (entry === undefined) return;
+    if (entry.inFlight !== null) {
+      this.#core.advanceCursor(consumerId(agentSessionId), entry.inFlight.toSeq);
+      entry.inFlight = null;
+    }
+    // Any turn's end (also the person's) frees the conversation for waiting events.
+    entry.timer?.cancel();
+    entry.timer = null;
     this.#kick(agentSessionId);
   }
 
@@ -151,6 +161,14 @@ export class OrchestratorWakeups {
         entry.timer = null;
         void this.#tryDeliver(agentSessionId);
       }, until - now);
+      return;
+    }
+    if (this.#invoker.ready?.(agentSessionId) === false) {
+      // Busy (a turn runs) or not connected: look again later; a turn's end kicks sooner.
+      entry.timer = this.#setTimer(() => {
+        entry.timer = null;
+        void this.#tryDeliver(agentSessionId);
+      }, this.#minIntervalMs);
       return;
     }
 

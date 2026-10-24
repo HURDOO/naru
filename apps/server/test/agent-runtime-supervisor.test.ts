@@ -379,6 +379,42 @@ describe("managed agent supervisor with a real runner process", () => {
     await naru.server.close();
   }, 30_000);
 
+  it("takes a person's Chat turn and stop without a hold, and keeps wakeups off a running turn (AP-D048)", async () => {
+    const fixture = setup();
+    const naru = await fixture.naru();
+    await naru.supervisor.launch(fixture.worker);
+    await until(() => fixture.status(naru.core) === "idle", "conversation ready");
+    expect(naru.supervisor.ready(fixture.worker)).toBe(true);
+
+    // A tab's old generation does not matter while the orchestrator writes: it is a reply.
+    naru.supervisor.sendTurnAsPerson(fixture.worker, "SLOW800 look at this first", 99);
+    await until(() => naru.supervisor.runtimeState(fixture.worker).turnActive, "turn running");
+    expect(naru.supervisor.runtimeState(fixture.worker).writer).toBe("orchestrator");
+    expect(naru.supervisor.ready(fixture.worker)).toBe(false);
+    naru.supervisor.interruptAsPerson(fixture.worker, 99);
+    await until(() => fixture.status(naru.core) === "idle", "stopped by the person");
+    expect(naru.supervisor.ready(fixture.worker)).toBe(true);
+
+    // Held by the person: their tab's generation fences a stale one, and no wakeup goes in.
+    naru.core.setHumanHold(fixture.ctx(HUMAN), {
+      agentSessionId: fixture.worker,
+      held: true,
+      reason: "takeover",
+    });
+    await naru.supervisor.switchWriter(fixture.worker, "gui", false);
+    const { generation } = naru.supervisor.runtimeState(fixture.worker);
+    expect(naru.supervisor.ready(fixture.worker)).toBe(false);
+    expect(() => naru.supervisor.sendTurnAsPerson(fixture.worker, "stale", generation - 1)).toThrow(
+      /Another writer/,
+    );
+    naru.supervisor.sendTurnAsPerson(fixture.worker, "SLOW800 held reply", generation);
+    await until(() => fixture.status(naru.core) === "active", "held turn runs");
+    await until(() => fixture.status(naru.core) === "idle", "held turn ends");
+    naru.supervisor.stop(fixture.worker);
+    await until(() => fixture.status(naru.core) === "stopped", "stopped");
+    await naru.server.close();
+  }, 30_000);
+
   it("wakes a project orchestrator with a Naru event turn when the user instructs its project", async () => {
     const directory = mkdtempSync(join(tmpdir(), "naru-wakeup-"));
     cleanups.push(() => rmSync(directory, { recursive: true, force: true }));

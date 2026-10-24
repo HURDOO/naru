@@ -49,6 +49,9 @@ const COMMON = `## Working through Naru
   environment and the resume condition. Never ask an open "what should I do?".
 - Bundle related questions. Deploys, destructive changes, costs and permission changes need explicit
   approval (\`security-or-external\`) before you act.
+- A person may write to you in your conversation at any time, also during your turn, without taking
+  you over. Treat it as their latest instruction and keep working; your orchestrator still reaches
+  you. Only when they press "끼어들기" are you held (\`AGENT_HELD_BY_HUMAN\` for others).
 - A person may answer your open question in the conversation instead of in Naru. Then act on that
   answer and withdraw the question with \`cancel_handoff\` so it leaves their inbox; their message is
   already recorded verbatim as their instruction.
