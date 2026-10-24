@@ -432,3 +432,24 @@ sandbox(stand-in Claude SDK와 stand-in Claude TUI)에서 `.local/ap-t22/agent-p
 - Codex 대역은 실제 Codex(0.162.1)의 cursor 규칙을 따른다: `nextCursor`는 쪽의 마지막 turn을 빼고, `backwardsCursor`는 첫
   turn을 포함한다(Codex `thread-store` `finish_page`). 실제 Codex로 최신부터 읽기는 테스트 앱에 올린 뒤 확인한다.
 - WebKit에서 프로그램으로 준 focus는 `:focus-visible`이 되지 않아 focus 표시는 Chromium으로만 확인했다. 같은 CSS 규칙이다.
+
+# AP-D048 1단계 검증: 채팅은 답장, 붙잡기는 끼어들기로만
+
+- 날짜: 2026-10-25. 격리 UI sandbox(Node 24), 저장소의 Playwright Chromium. 검사 script는 `.local/ap-d048/chat-reply.mjs`(git
+  밖). `@sample PLAN LIVE …`로 차례 중인 작업자를 만들고 그 Pane에서 확인했다.
+
+| 항목                                                                                                                 | 근거                               | 결과     |
+| -------------------------------------------------------------------------------------------------------------------- | ---------------------------------- | -------- |
+| 차례 중인 작업자에게 채팅을 보내면 붙잡지 않고 전해짐("끼어든 중" 없음, 안내 "보내면 바로 전해지고…")                | Playwright, sandbox                | **PASS** |
+| 입력이 비어 있고 차례 중이면 멈추기, 글을 쓰면 보내기                                                                | 같은 검사                          | **PASS** |
+| 키보드로 "끼어들기"를 누르면 붙잡고, "오케스트레이터에게 돌려주기"로 놓음                                            | 같은 검사                          | **PASS** |
+| 768·360 화면: 입력창 표시, 가로 넘침 0, 콘솔 오류 0                                                                  | 같은 검사                          | **PASS** |
+| HTTP: 붙잡지 않은 채팅·멈추기가 받아지고(예전 탭 generation 무시), 붙잡은 동안은 예전 generation을 막음              | `agent-platform-http.test.ts`      | **PASS** |
+| HTTP: 붙잡은 에이전트의 질문에 답하면 그 답이 바로 차례로 감, 같은 답을 다시 보내도 한 번. 붙잡지 않으면 깨우기로 감 | 같은 테스트                        | **PASS** |
+| supervisor(실제 runner): 사람 차례·멈추기가 writer를 바꾸지 않고, 차례 중·붙잡은 동안 깨우기 준비 안 됨              | `agent-runtime-supervisor.test.ts` | **PASS** |
+| 깨우기: 차례 중에는 보내지 않고 80번 기다려도 시간당 횟수에 안 셈, 차례가 끝나면 바로 보냄                           | `agent-platform-wakeups.test.ts`   | **PASS** |
+| lint, typecheck, vitest 전체(1075 통과, 7 skip; 배포 테스트 하나가 부하로 실패 뒤 단독으로 다시 돌려 통과)           | 명령 결과                          | **PASS** |
+
+- Pane 머리의 "끼어들기/놓기" 표시는 작업공간 board를 5초마다 읽어서, 채팅에서 붙잡거나 놓은 뒤 최대 5초 늦게 바뀐다. 전부터
+  있던 지연이고 서버 상태는 바로 바뀐다.
+- 실제 Codex에 차례 중 보내면 진행 중 차례에 합쳐진다(VALIDATION.md). 테스트 앱에 올린 뒤 실제 Claude·Codex로 확인한다.
