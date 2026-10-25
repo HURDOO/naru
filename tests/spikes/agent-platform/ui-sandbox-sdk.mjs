@@ -7,10 +7,12 @@
 //   WORK (worker): edits, a test run, a test artifact, progress, review status
 //   APPROVE: asks the person to allow a command; ASK: asks for a product decision
 //   DEMO: starts a shared process and asks for a manual test; SLOW: a long turn
+//   CHECK: a check request with a checklist and attachments; FIX in a later reply sends its next
+//   round (AP-D050)
 //   with PLAN (AP-D034): QUIET workers never ask (the team can stall), LIVE workers stay on one
 //   tool call for a while, MISDELEGATE sends a review the wrong way and records the refusal,
 //   FINISH marks every task done at once
-/* global setTimeout, AbortController */
+/* global setTimeout, AbortController, process */
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
@@ -132,6 +134,7 @@ const READ_TOOLS = new Set([
   "list_agents",
   "get_delegated_work",
   "get_applicable_user_instructions",
+  "get_handoff_status",
 ]);
 
 /** Calls a Naru tool and records it in the history like a real MCP call. */
@@ -457,12 +460,65 @@ export function query({ prompt, options }) {
           resume_condition: "사용자 결정",
         });
         answer("개발 서버를 띄웠습니다. 로그인 흐름을 직접 확인해 주세요.");
+      } else if (text.includes("CHECK")) {
+        // AP-D050: a check request with a checklist and things to open.
+        const started = await act(options, "start_process", {
+          purpose: "미리보기 서버",
+          command: "while true; do date; sleep 5; done",
+          ports: [4321],
+          keep: "keep",
+        });
+        const cwd = options?.cwd ?? process.cwd();
+        mkdirSync(join(cwd, "docs"), { recursive: true });
+        writeFileSync(join(cwd, "docs", "check-guide.md"), "# 확인 안내\n\n- 태그 목록\n");
+        await act(options, "request_human_handoff", {
+          kind: "manual-test",
+          project_id: started?.projectId ?? null,
+          reason: "태그 목록 화면을 확인해 주세요.",
+          blocking_task_ids: [],
+          independent_work_to_continue: ["태그 상세 API"],
+          options: [],
+          recommendation: "목록 순서와 빈 태그만 보면 됩니다",
+          risks: [],
+          prepared_environment: ["미리보기 :4321"],
+          resume_condition: "진행을 누르면 리뷰로 넘깁니다",
+          checklist: ["글이 많은 태그가 위에 온다", "글이 없는 태그는 보이지 않는다"],
+          attachments: [
+            ...(started?.id === undefined
+              ? []
+              : [{ kind: "process", processId: started.id, label: "미리보기 서버" }]),
+            { kind: "url", url: "http://127.0.0.1:4321/tags", label: "태그 목록 미리보기" },
+            { kind: "doc", path: "docs/check-guide.md", label: "확인 안내" },
+          ],
+        });
+        answer("미리보기 서버를 띄웠습니다. 태그 목록을 확인해 주세요.");
       } else if (!text.startsWith("[Naru] New events")) {
         // A person writing directly.
         think("사람이 직접 한 말을 먼저 반영한다.");
-        // Naru reminds us of our open question; this reply answers it, so withdraw it.
+        // Naru reminds us of our open question. Feedback on a check (FIX) is fixed and sent as the
+        // next round (AP-D050); any other reply answers it, so withdraw it.
         for (const match of text.matchAll(/- handoff ([0-9a-f-]{36}) /gu)) {
-          await act(options, "cancel_handoff", { handoff_id: match[1] });
+          if (text.includes("FIX")) {
+            const current = await act(options, "get_handoff_status", { handoff_id: match[1] });
+            const payload = current?.payload;
+            if (payload === undefined) continue;
+            tool("Edit", { file_path: "src/pages/tags.astro" }, "ok");
+            await act(options, "update_handoff", {
+              handoff_id: match[1],
+              reason: payload.reason,
+              blocking_task_ids: payload.blockingTaskIds,
+              independent_work_to_continue: payload.independentWorkToContinue,
+              options: payload.options,
+              recommendation: "말씀하신 대로 고쳤습니다. 빈 태그 숨김을 다시 봐 주세요",
+              risks: payload.risks,
+              prepared_environment: payload.preparedEnvironment,
+              resume_condition: payload.resumeCondition,
+              checklist: [...(payload.checklist ?? []), "태그 이름이 잘리지 않는다"],
+              ...(payload.attachments === undefined ? {} : { attachments: payload.attachments }),
+            });
+          } else {
+            await act(options, "cancel_handoff", { handoff_id: match[1] });
+          }
         }
         if (text.includes("APPROVE")) {
           const answer = await ask(options, "pnpm test");

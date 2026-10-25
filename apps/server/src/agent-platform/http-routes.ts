@@ -645,7 +645,8 @@ export const OPEN_QUESTION_NOTE = "[Naru] Your question to the person is still o
 
 /**
  * The person may answer an agent's open question in its chat instead of in Naru. The turn then
- * reminds the agent of the question so it can judge and withdraw it itself (`cancel_handoff`);
+ * reminds the agent of the question so it can judge and withdraw it itself (`cancel_handoff`), or
+ * after feedback on a check, fix it and send the next round (`update_handoff`, AP-D050);
  * the person's words are recorded verbatim without this note.
  */
 function openQuestionNote(core: AgentPlatformCore, agent: AgentSession): string {
@@ -666,5 +667,6 @@ function openQuestionNote(core: AgentPlatformCore, agent: AgentSession): string 
     `${OPEN_QUESTION_NOTE}:`,
     ...lines,
     "If the message above answers it, act on that answer and withdraw the question with cancel_handoff.",
+    "If it is feedback on something you asked them to check, fix it and update that request with update_handoff instead; they close it.",
   ].join("\n");
 }

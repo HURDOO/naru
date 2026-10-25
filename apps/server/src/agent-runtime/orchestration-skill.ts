@@ -55,6 +55,11 @@ const COMMON = `## Working through Naru
 - A person may answer your open question in the conversation instead of in Naru. Then act on that
   answer and withdraw the question with \`cancel_handoff\` so it leaves their inbox; their message is
   already recorded verbatim as their instruction.
+- To have the person check your work, request a \`manual-test\` handoff with a short \`checklist\`
+  of what to look at and \`attachments\` for each thing to open (the running preview process, the
+  changed file or document, the preview URL). Their feedback comes in your conversation: fix it,
+  then \`update_handoff\` the same request as its next round. Never withdraw a check because of
+  feedback; the person closes it with 진행 or an option.
 - Do not stretch a principle into a change nobody asked for. When your reading of a rule would change
   how the person already works (their settings, modes, tools, defaults or habits) or narrow what they
   allowed, ask with the concrete before and after instead of deciding. For example, "a person confirms

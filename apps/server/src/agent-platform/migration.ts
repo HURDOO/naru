@@ -1,6 +1,21 @@
 import type { DatabaseMigration } from "../database.js";
 
 /**
+ * v25 (AP-D050): the job a handoff belongs to, its round and when its agent last updated it.
+ * Existing handoffs are round 1 of no job.
+ */
+export const AGENT_HANDOFF_ROUNDS_MIGRATION: DatabaseMigration = {
+  version: 25,
+  migrate(database) {
+    database.exec(`
+      ALTER TABLE agent_handoffs ADD COLUMN job_goal_id TEXT;
+      ALTER TABLE agent_handoffs ADD COLUMN round INTEGER NOT NULL DEFAULT 1 CHECK (round > 0);
+      ALTER TABLE agent_handoffs ADD COLUMN updated_at TEXT;
+    `);
+  },
+};
+
+/**
  * v24 (AP-D049): the task an agent was started for and the worktree it works in, and the job a
  * workspace belongs to with the Panes Naru already placed in it. All nullable; no row changes.
  */

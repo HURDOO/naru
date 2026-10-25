@@ -262,6 +262,8 @@ const INFORMATIONAL_EVENTS: ReadonlySet<AgentEventType> = new Set([
   // The person closing or reopening a job (AP-D036); a reopening's instruction wakes on its own.
   "job.completed",
   "job.reopened",
+  // An agent's next round of its own request is for the person (AP-D050).
+  "handoff.updated",
 ]);
 const NOTABLE_PROCESS_STATES = new Set<unknown>(["failed", "unknown"]);
 

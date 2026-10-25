@@ -5,6 +5,8 @@ import {
   AgentTaskStatusSchema,
   SharedProcessKeepSchema,
   ArtifactKindSchema,
+  HANDOFF_ATTACHMENT_LIMIT,
+  HandoffAttachmentSchema,
   HandoffKindSchema,
   NARU_AGENT_LIMITS,
   ReviewKindSchema,
@@ -13,6 +15,9 @@ import {
   type AgentRuntimeState,
   type AgentSession,
   type Artifact,
+  type Handoff,
+  type HandoffAttachment,
+  type HandoffPayload,
   type InstructionScope,
   type SharedProcess,
 } from "@naru/contracts/naru-agent/v1";
@@ -65,6 +70,11 @@ export interface AgentToolRuntime {
         readonly path?: string;
       },
     ): Promise<{ readonly paneId: string; readonly projectId: string }>;
+    checkAttachments(
+      actor: Actor,
+      projectId: string | null,
+      attachments: readonly HandoffAttachment[],
+    ): Promise<void>;
   };
 }
 
@@ -162,7 +172,30 @@ const HandoffFields = {
   risks: List,
   prepared_environment: List.describe("Ready-to-use servers, URLs or steps for the human."),
   resume_condition: Text(),
+  checklist: List.optional().describe(
+    "For a check: what the person should look at, one item each. Reference only; ticking items " +
+      "does not proceed.",
+  ),
+  attachments: z
+    .array(HandoffAttachmentSchema)
+    .max(HANDOFF_ATTACHMENT_LIMIT)
+    .optional()
+    .describe(
+      "What to look at, opened beside your conversation: a shared process (its terminal), a file " +
+        "or a document under docs/ (a path relative to where you work) or a preview URL.",
+    ),
+  job_goal_id: Id.optional().describe(
+    "The job (the person's goal instruction) it belongs to. Orchestrators name it; Naru finds " +
+      "a worker's or reviewer's own job.",
+  ),
 };
+
+/** The request itself, for an update: its project and job stay as they were. */
+const HandoffPayloadFields = (({ project_id, job_goal_id, ...fields }) => {
+  void project_id;
+  void job_goal_id;
+  return fields;
+})(HandoffFields);
 
 function handoffPayload(input: {
   reason: string;
@@ -173,7 +206,9 @@ function handoffPayload(input: {
   risks: string[];
   prepared_environment: string[];
   resume_condition: string;
-}) {
+  checklist?: string[] | undefined;
+  attachments?: HandoffAttachment[] | undefined;
+}): HandoffPayload {
   return {
     reason: input.reason,
     blockingTaskIds: input.blocking_task_ids,
@@ -183,7 +218,36 @@ function handoffPayload(input: {
     risks: input.risks,
     preparedEnvironment: input.prepared_environment,
     resumeCondition: input.resume_condition,
+    ...(input.checklist === undefined ? {} : { checklist: input.checklist }),
+    ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
   };
+}
+
+/** Records a handoff after checking its file attachments where its agent works (AP-D050). */
+async function requestHandoff(
+  core: AgentPlatformCore,
+  context: CommandContext,
+  runtime: AgentToolRuntime | undefined,
+  kind: Handoff["kind"],
+  input: Parameters<typeof handoffPayload>[0] & {
+    project_id: string | null;
+    job_goal_id?: string | undefined;
+  },
+): Promise<Handoff> {
+  const payload = handoffPayload(input);
+  if (!core.commandRecorded(context.actor, context.idempotencyKey)) {
+    await runtime?.workspace?.checkAttachments(
+      context.actor,
+      input.project_id,
+      payload.attachments ?? [],
+    );
+  }
+  return core.requestHandoff(context, {
+    projectId: input.project_id,
+    kind,
+    payload,
+    ...(input.job_goal_id === undefined ? {} : { jobGoalId: input.job_goal_id }),
+  });
 }
 
 function ownProject(core: AgentPlatformCore, actor: Actor, projectId: string | undefined): string {
@@ -415,24 +479,34 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       "recommendation, options, risks and environment first, and keep doing independent work. " +
       "Use terminal_control when a password or other secret prompt appears; never type secrets.",
     z.strictObject({ kind: HandoffKindSchema, ...HandoffFields }),
-    (core, context, input) =>
-      core.requestHandoff(context, {
-        projectId: input.project_id,
-        kind: input.kind,
-        payload: handoffPayload(input),
-      }),
+    (core, context, input, runtime) => requestHandoff(core, context, runtime, input.kind, input),
   ),
   writeTool(
     "propose_design_change",
     "Report a deviation from the approved design or user intent (replacement UI, unofficial API, " +
       "reduced requirement). Related work waits for approval; independent work continues.",
     z.strictObject(HandoffFields),
-    (core, context, input) =>
-      core.requestHandoff(context, {
-        projectId: input.project_id,
-        kind: "design-deviation",
-        payload: handoffPayload(input),
-      }),
+    (core, context, input, runtime) =>
+      requestHandoff(core, context, runtime, "design-deviation", input),
+  ),
+  writeTool(
+    "update_handoff",
+    "After the person's feedback in your conversation, fix what they said, then update your open " +
+      "request with the whole new request (checklist, attachments, recommendation…). It becomes the " +
+      "next round; the person closes it with 진행 or an option, never you.",
+    z.strictObject({ handoff_id: Id, ...HandoffPayloadFields }),
+    async (core, context, input, runtime) => {
+      const current = core.getHandoff(context.actor, input.handoff_id);
+      const payload = handoffPayload(input);
+      if (!core.commandRecorded(context.actor, context.idempotencyKey)) {
+        await runtime?.workspace?.checkAttachments(
+          context.actor,
+          current.projectId,
+          payload.attachments ?? [],
+        );
+      }
+      return core.updateHandoff(context, { handoffId: input.handoff_id, payload });
+    },
   ),
   writeTool(
     "cancel_handoff",

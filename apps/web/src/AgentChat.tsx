@@ -43,7 +43,7 @@ import {
   taskState,
   taskWaitingFor,
 } from "./agent-model";
-import { EmptyNote, ProcessRow } from "./AgentInbox";
+import { CheckDetails, EmptyNote, ProceedButton, ProcessRow } from "./AgentInbox";
 import { Avatar, ChatMarkdown, Icon, type IconName, Pill } from "./agent-ui";
 import { autosize, PHONE, submitOnEnter, useMedia } from "./agent-dom";
 import { ApiFailure, type AgentInstructions } from "./api";
@@ -1266,16 +1266,25 @@ function AskCard({ ask }: { readonly ask: AskBlock }): React.JSX.Element {
       : ask.handoffId === null
         ? "sent"
         : "closed";
+  // An open request shows what it is now: its agent may have updated it since (AP-D050).
+  const live = open?.kind === "handoff" ? open.handoff : undefined;
+  const round = live?.round ?? 1;
+  const reason = live?.payload.reason ?? ask.reason;
+  const options = live?.payload.options ?? ask.options;
+  const recommendation = live?.payload.recommendation ?? ask.recommendation;
   return (
     <div className="ag-ask-card" data-state={state} data-block={ask.key}>
       <div className="ag-ask-card-head">
         <Icon name="hand" size={15} />
-        <strong>사람에게 물음 · {askKindLabel(ask.handoffKind)}</strong>
+        <strong>
+          사람에게 물음 · {askKindLabel(ask.handoffKind)}
+          {round > 1 && ` · ${round}차`}
+        </strong>
       </div>
-      {ask.reason !== "" && <p className="ag-ask-card-question">{ask.reason}</p>}
-      {ask.options.length > 0 && (
+      {reason !== "" && <p className="ag-ask-card-question">{reason}</p>}
+      {options.length > 0 && (
         <ul className="ag-ask-card-options">
-          {ask.options.map((option) => (
+          {options.map((option) => (
             <li key={option.label}>
               <strong>{option.label}</strong>
               {option.description !== "" && <span>{option.description}</span>}
@@ -1283,19 +1292,25 @@ function AskCard({ ask }: { readonly ask: AskBlock }): React.JSX.Element {
           ))}
         </ul>
       )}
-      {ask.recommendation !== "" && (
-        <p className="ag-ask-card-recommend">추천: {ask.recommendation}</p>
-      )}
+      {recommendation !== "" && <p className="ag-ask-card-recommend">추천: {recommendation}</p>}
+      {live !== undefined && <CheckDetails handoff={live} compact />}
       <div className="ag-ask-card-foot">
         {state === "open" ? (
-          <button
-            className="ag-button"
-            data-variant="primary"
-            type="button"
-            onClick={() => app.openDecision(open!)}
-          >
-            답하기
-          </button>
+          <>
+            {live !== undefined && live.payload.options.length === 0 && (
+              <ProceedButton handoff={live} />
+            )}
+            <button
+              className="ag-button"
+              data-variant={
+                live !== undefined && live.payload.options.length === 0 ? undefined : "primary"
+              }
+              type="button"
+              onClick={() => app.openDecision(open!)}
+            >
+              답하기
+            </button>
+          </>
         ) : (
           <span className="ag-muted">
             {state === "failed"

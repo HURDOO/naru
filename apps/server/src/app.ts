@@ -280,7 +280,9 @@ export async function buildApp(
   });
   // An agent's handoff reaches the person's devices like other attention events (AP-D004 L4).
   const unsubscribeHandoffs = dependencies.agentPlatform?.subscribe((event) => {
-    if (event.type !== "handoff.requested" || event.projectId === null) return;
+    // A new round of a check request asks the person to look again (AP-D050).
+    if (event.type !== "handoff.requested" && event.type !== "handoff.updated") return;
+    if (event.projectId === null) return;
     const kind = HandoffKindSchema.safeParse(event.data.kind);
     if (!kind.success) return;
     pushNotifications.notifyHandoff({

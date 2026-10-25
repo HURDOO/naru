@@ -272,7 +272,8 @@ function HandoffSheet({
       <p className="ag-sheet-lead">
         {requester === undefined ? "요청" : app.identity(requester).name}
         {item.projectId === null ? "" : ` · ${app.projectName(item.projectId)}`} ·{" "}
-        {ago(handoff.createdAt, app.now)}
+        {ago(handoff.updatedAt ?? handoff.createdAt, app.now)}
+        {(handoff.round ?? 1) > 1 && ` · ${handoff.round}차`}
       </p>
       <section className="ag-sheet-section">
         <p className="ag-sheet-question">{payload.reason}</p>
@@ -280,6 +281,7 @@ function HandoffSheet({
           <p className="ag-muted">기다리는 작업: {blocking.map((task) => task.title).join(", ")}</p>
         )}
       </section>
+      <CheckDetails handoff={handoff} />
       <section className="ag-sheet-section ag-recommend">
         <h3>추천</h3>
         <p>{payload.recommendation}</p>
@@ -378,17 +380,186 @@ function HandoffSheet({
           <button className="ag-button" type="button" onClick={onClose}>
             나중에
           </button>
+          {payload.options.length === 0 && (
+            <ProceedButton
+              handoff={handoff}
+              note={decision}
+              disabled={busy}
+              onDone={onClose}
+              variant={decision.trim() === "" ? "primary" : undefined}
+            />
+          )}
           <button
             className="ag-button"
-            data-variant="primary"
+            data-variant={
+              payload.options.length === 0 && decision.trim() === "" ? undefined : "primary"
+            }
             type="submit"
             disabled={!app.mutationAllowed || busy || (decision.trim() === "" && option === null)}
           >
             답 보내기
           </button>
         </div>
+        {payload.options.length === 0 && (
+          <p className="ag-muted">
+            고칠 점은 그 에이전트 대화에 쓰면 고친 뒤 다음 차수로 다시 요청합니다. 요청은 [진행]을
+            눌러야 닫힙니다.
+          </p>
+        )}
       </form>
     </Sheet>
+  );
+}
+
+/**
+ * [진행] (AP-D048, AP-D050): the person is satisfied and the agent goes on. It answers "진행",
+ * with what they wrote, if anything, after it.
+ */
+export function ProceedButton({
+  handoff,
+  note = "",
+  disabled = false,
+  variant = "primary",
+  onDone,
+}: {
+  readonly handoff: Handoff;
+  readonly note?: string;
+  readonly disabled?: boolean;
+  readonly variant?: "primary" | undefined;
+  readonly onDone?: () => void;
+}): React.JSX.Element {
+  const app = useAgentApp();
+  const [busy, setBusy] = useState(false);
+  return (
+    <button
+      className="ag-button"
+      data-variant={variant}
+      type="button"
+      disabled={!app.mutationAllowed || busy || disabled}
+      onClick={() => {
+        setBusy(true);
+        const extra = note.trim();
+        void app
+          .act("진행하라고 전했습니다.", () =>
+            app.api.resolveHandoff(handoff.id, extra === "" ? "진행" : `진행\n\n${extra}`, null),
+          )
+          .then((done) => {
+            setBusy(false);
+            if (done) onDone?.();
+          });
+      }}
+    >
+      <Icon name="check" size={14} /> 진행
+    </button>
+  );
+}
+
+/**
+ * What a check request asks the person to look at (AP-D050): the checklist, ticked only on this
+ * screen, and the attachments to open.
+ */
+export function CheckDetails({
+  handoff,
+  compact = false,
+}: {
+  readonly handoff: Handoff;
+  readonly compact?: boolean;
+}): React.JSX.Element | null {
+  const app = useAgentApp();
+  const checklist = handoff.payload.checklist ?? [];
+  const attachments = handoff.payload.attachments ?? [];
+  const [ticked, setTicked] = useState<ReadonlySet<number>>(new Set());
+  if (checklist.length === 0 && attachments.length === 0) return null;
+  const processes = app.board.projects.flatMap((project) => project.processes);
+  return (
+    <section className="ag-sheet-section ag-check" data-compact={compact}>
+      {checklist.length > 0 && (
+        <>
+          <h3>
+            확인할 것{" "}
+            <span className="ag-muted">
+              {ticked.size}/{checklist.length} · 참고용
+            </span>
+          </h3>
+          <ul className="ag-checklist">
+            {checklist.map((entry, index) => (
+              <li key={`${index}-${entry}`}>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={ticked.has(index)}
+                    onChange={() =>
+                      setTicked((current) => {
+                        const next = new Set(current);
+                        if (next.has(index)) next.delete(index);
+                        else next.add(index);
+                        return next;
+                      })
+                    }
+                  />
+                  <span>{entry}</span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {attachments.length > 0 && (
+        <>
+          <h3>열어 볼 것</h3>
+          <ul className="ag-attachments">
+            {attachments.map((attachment, index) => {
+              const key = `${index}-${attachment.kind}`;
+              if (attachment.kind === "url") {
+                return (
+                  <li key={key}>
+                    <Icon name="globe" size={14} />
+                    <a href={attachment.url} target="_blank" rel="noopener noreferrer">
+                      {attachment.label ?? attachment.url}
+                    </a>
+                  </li>
+                );
+              }
+              if (attachment.kind === "process") {
+                const process = processes.find(
+                  (candidate) => candidate.id === attachment.processId,
+                );
+                return (
+                  <li key={key}>
+                    <Icon name="terminal" size={14} />
+                    <span className="ag-attachment-name">
+                      {attachment.label ?? process?.purpose ?? "터미널"}
+                    </span>
+                    {process?.paneId != null ? (
+                      <button
+                        className="ag-link"
+                        type="button"
+                        onClick={() => app.openPane(process.paneId!, process.projectId)}
+                      >
+                        열기
+                      </button>
+                    ) : (
+                      <span className="ag-muted">닫힘</span>
+                    )}
+                  </li>
+                );
+              }
+              return (
+                <li key={key}>
+                  <Icon name="file" size={14} />
+                  <span className="ag-attachment-name">
+                    {attachment.label ?? attachment.path}
+                    {attachment.label !== undefined && (
+                      <span className="ag-muted"> {attachment.path}</span>
+                    )}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+    </section>
   );
 }
 

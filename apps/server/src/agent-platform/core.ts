@@ -2344,9 +2344,11 @@ export class AgentPlatformCore {
       readonly projectId: string | null;
       readonly kind: Handoff["kind"];
       readonly payload: HandoffPayload;
+      /** The job it belongs to (AP-D050); Naru finds it when not given. */
+      readonly jobGoalId?: string;
     },
   ): Handoff {
-    this.#authorize(context.actor, "handoff.request", input.projectId);
+    const agent = this.#authorize(context.actor, "handoff.request", input.projectId);
     return this.#command(
       context,
       "handoff.request",
@@ -2354,12 +2356,7 @@ export class AgentPlatformCore {
       "handoff",
       (events) => {
         if (input.projectId !== null) this.#requireProject(input.projectId);
-        for (const taskId of input.payload.blockingTaskIds) {
-          if (input.projectId === null) {
-            throw new AgentPlatformError("AGENT_SCOPE_DENIED", "Blocking tasks need a project.");
-          }
-          this.#requireTaskInProject(taskId, input.projectId);
-        }
+        this.#checkHandoffPayload(input.projectId, input.payload);
         const handoff: Handoff = {
           id: this.#newId(),
           projectId: input.projectId,
@@ -2368,7 +2365,15 @@ export class AgentPlatformCore {
           requestedBy: context.actor,
           payload: input.payload,
           resolution: null,
+          jobGoalId: this.#handoffJob(
+            agent,
+            input.projectId,
+            input.jobGoalId,
+            input.payload.blockingTaskIds,
+          ),
+          round: 1,
           createdAt: this.#timestamp(),
+          updatedAt: null,
           resolvedAt: null,
         };
         this.#store.insertHandoff(handoff);
@@ -2419,6 +2424,123 @@ export class AgentPlatformCore {
       },
       (id) => this.#requireHandoff(id),
     );
+  }
+
+  /**
+   * The requesting agent's next round of its open request after the person's feedback (AP-D050):
+   * the whole request again, with the same kind and job. The person closes it, not the agent.
+   */
+  updateHandoff(
+    context: CommandContext,
+    input: { readonly handoffId: string; readonly payload: HandoffPayload },
+  ): Handoff {
+    const current = this.#requireHandoff(input.handoffId);
+    this.#authorize(context.actor, "handoff.update", current.projectId);
+    if (
+      context.actor.kind !== "agent" ||
+      current.requestedBy.kind !== "agent" ||
+      current.requestedBy.agentSessionId !== context.actor.agentSessionId
+    ) {
+      throw new AgentPlatformError("AGENT_ROLE_DENIED", "Only the requester may update it.");
+    }
+    return this.#command(
+      context,
+      "handoff.update",
+      input,
+      "handoff",
+      (events) => {
+        const handoff = this.#requireHandoff(input.handoffId);
+        this.#checkHandoffPayload(handoff.projectId, input.payload);
+        const updated: Handoff = {
+          ...handoff,
+          payload: input.payload,
+          round: (handoff.round ?? 1) + 1,
+          updatedAt: this.#timestamp(),
+        };
+        if (!this.#store.updateOpenHandoff(updated)) {
+          throw new AgentPlatformError("AGENT_INVALID_STATE", "The handoff is no longer open.");
+        }
+        events.push({
+          type: "handoff.updated",
+          projectId: handoff.projectId,
+          subjectId: handoff.id,
+          data: { kind: handoff.kind, round: updated.round ?? 1 },
+        });
+        return handoff.id;
+      },
+      (id) => this.#requireHandoff(id),
+    );
+  }
+
+  /** Blocking tasks and attached processes must be the handoff's project's (AP-D050). */
+  #checkHandoffPayload(projectId: string | null, payload: HandoffPayload): void {
+    for (const taskId of payload.blockingTaskIds) {
+      if (projectId === null) {
+        throw new AgentPlatformError("AGENT_SCOPE_DENIED", "Blocking tasks need a project.");
+      }
+      this.#requireTaskInProject(taskId, projectId);
+    }
+    for (const attachment of payload.attachments ?? []) {
+      if (attachment.kind !== "process") continue;
+      const process = this.#requireSharedProcess(attachment.processId);
+      if (process.projectId !== projectId) throw notFound("shared process");
+    }
+  }
+
+  /**
+   * The job a handoff belongs to (AP-D050): the one named, else its first blocking task's, else
+   * the job of the task its agent was started for, else the agent's only open job. Orchestrators
+   * take many jobs, so only what they name or block counts.
+   */
+  #handoffJob(
+    agent: AgentSession | null,
+    projectId: string | null,
+    named: string | undefined,
+    blockingTaskIds: readonly string[],
+  ): string | null {
+    if (named !== undefined) {
+      const { goal, tasks, delegations } = this.#jobWork(named);
+      const touches =
+        goal.scope.kind === "global" ||
+        scopeProjectId(goal.scope) === projectId ||
+        tasks.some((task) => task.projectId === projectId) ||
+        delegations.some((delegation) => scopeProjectId(delegation.scope) === projectId);
+      if (!touches) throw notFound("job");
+      return goal.id;
+    }
+    const blocking = blockingTaskIds[0];
+    if (blocking !== undefined) return this.#goalOfTask(blocking);
+    if (agent === null || agent.role === "main-orchestrator") return null;
+    if (agent.role === "project-orchestrator") return null;
+    if (agent.taskId) {
+      const goal = this.#goalOfTask(agent.taskId);
+      if (goal !== null) return goal;
+    }
+    const goals = this.#store.listHumanGoals(40);
+    const states = new Map(
+      this.#store.listJobStates(goals.map((goal) => goal.id)).map((state) => [state.goalId, state]),
+    );
+    const open = goals.filter((goal) => !states.get(goal.id)?.completedAt);
+    const work = this.#store.listGoalWork(open.map((goal) => goal.id));
+    const mine = open.filter((goal) =>
+      this.#jobAgentIds(
+        work.tasks.filter((item) => item.goalId === goal.id).map((item) => item.task),
+        work.delegations.filter((item) => item.goalId === goal.id).map((item) => item.instruction),
+      ).has(agent.id),
+    );
+    return mine.length === 1 ? mine[0]!.id : null;
+  }
+
+  /** The person's goal a task serves, through rounds and delegations; null if none. */
+  #goalOfTask(taskId: string): string | null {
+    let instruction = this.#store.getInstruction(this.#requireTask(taskId).originInstructionId);
+    for (let depth = 0; instruction !== null && depth < 4; depth += 1) {
+      if (instruction.originUserInstructionId === null) {
+        return instruction.author.kind === "human" ? instruction.id : null;
+      }
+      instruction = this.#store.getInstruction(instruction.originUserInstructionId);
+    }
+    return null;
   }
 
   cancelHandoff(context: CommandContext, input: { readonly handoffId: string }): Handoff {
@@ -2935,7 +3057,8 @@ export class AgentPlatformCore {
       command !== "agent_session.register" &&
       command !== "agent.spawn" &&
       command !== "handoff.request" &&
-      command !== "handoff.cancel"
+      command !== "handoff.cancel" &&
+      command !== "handoff.update"
     ) {
       throw new AgentPlatformError(
         "AGENT_ROLE_DENIED",

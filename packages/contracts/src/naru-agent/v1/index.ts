@@ -217,6 +217,29 @@ export const HandoffOptionSchema = z.strictObject({
   label: Title,
   description: FreeText,
 });
+/** A relative path inside a project or worktree: no root, no `..`, no backslash or control. */
+const RelativePath = Reference.refine(
+  (path) =>
+    !path.startsWith("/") &&
+    !path.includes("\\") &&
+    !path.split("/").includes("..") &&
+    ![...path].some((character) => character.charCodeAt(0) < 0x20),
+  "A relative path inside the work location.",
+);
+/** Something the person looks at for a check request (AP-D050). */
+export const HandoffAttachmentSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("process"), processId: Id, label: Title.optional() }),
+  z.strictObject({ kind: z.literal("file"), path: RelativePath, label: Title.optional() }),
+  z.strictObject({ kind: z.literal("doc"), path: RelativePath, label: Title.optional() }),
+  z.strictObject({
+    kind: z.literal("url"),
+    url: Reference.url().refine((url) => /^https?:\/\//iu.test(url), "http or https only."),
+    label: Title.optional(),
+  }),
+]);
+export type HandoffAttachment = z.infer<typeof HandoffAttachmentSchema>;
+export const HANDOFF_ATTACHMENT_LIMIT = 8;
+
 /** SOURCE_SPEC §9.2: a handoff must carry a prepared question, never a bare "what now?". */
 export const HandoffPayloadSchema = z.strictObject({
   reason: z.string().trim().min(1).max(NARU_AGENT_LIMITS.freeTextCharacters),
@@ -227,6 +250,9 @@ export const HandoffPayloadSchema = z.strictObject({
   risks: TextList,
   preparedEnvironment: TextList,
   resumeCondition: z.string().trim().min(1).max(NARU_AGENT_LIMITS.freeTextCharacters),
+  /** What to look at, for reference only: checking items does not proceed (AP-D050). */
+  checklist: TextList.optional(),
+  attachments: z.array(HandoffAttachmentSchema).max(HANDOFF_ATTACHMENT_LIMIT).optional(),
 });
 export type HandoffPayload = z.infer<typeof HandoffPayloadSchema>;
 export const HandoffStatusSchema = z.enum(["open", "resolved", "cancelled"]);
@@ -242,7 +268,13 @@ export const HandoffSchema = z.strictObject({
   requestedBy: ActorSchema,
   payload: HandoffPayloadSchema,
   resolution: HandoffResolutionSchema.nullable(),
+  /** The job it belongs to (AP-D050); null for one outside any job. Absent before. */
+  jobGoalId: Id.nullable().optional(),
+  /** 1, then one more each time its agent updates it after feedback (AP-D050). */
+  round: z.number().int().positive().optional(),
   createdAt: Timestamp,
+  /** When its agent last updated it; null before any update. */
+  updatedAt: Timestamp.nullable().optional(),
   resolvedAt: Timestamp.nullable(),
 });
 export type Handoff = z.infer<typeof HandoffSchema>;
@@ -299,6 +331,7 @@ export const AgentEventTypeSchema = z.enum([
   "agent_session.hold_started",
   "agent_session.hold_released",
   "handoff.requested",
+  "handoff.updated",
   "handoff.resolved",
   "handoff.cancelled",
   "review.submitted",
@@ -386,6 +419,7 @@ export const AgentCommandNameSchema = z.enum([
   "agent_session.register",
   "handoff.request",
   "handoff.cancel",
+  "handoff.update",
   "review.submit",
   "artifact.publish",
   "process.start",
@@ -422,6 +456,7 @@ export const AGENT_ROLE_COMMANDS: Readonly<Record<AgentRole, readonly AgentComma
     "agent.spawn",
     "handoff.request",
     "handoff.cancel",
+    "handoff.update",
   ],
   "project-orchestrator": [
     "state.read",
@@ -439,6 +474,7 @@ export const AGENT_ROLE_COMMANDS: Readonly<Record<AgentRole, readonly AgentComma
     "agent.interrupt",
     "handoff.request",
     "handoff.cancel",
+    "handoff.update",
     "artifact.publish",
     "pane.open",
     "workspace.worktree",
@@ -453,6 +489,7 @@ export const AGENT_ROLE_COMMANDS: Readonly<Record<AgentRole, readonly AgentComma
     "run.report_progress",
     "handoff.request",
     "handoff.cancel",
+    "handoff.update",
     "artifact.publish",
     "pane.open",
     ...PROCESS_COMMANDS,
@@ -463,6 +500,7 @@ export const AGENT_ROLE_COMMANDS: Readonly<Record<AgentRole, readonly AgentComma
     "review.submit",
     "handoff.request",
     "handoff.cancel",
+    "handoff.update",
     "process.read",
   ],
   specialist: [
@@ -471,6 +509,7 @@ export const AGENT_ROLE_COMMANDS: Readonly<Record<AgentRole, readonly AgentComma
     "run.report_progress",
     "handoff.request",
     "handoff.cancel",
+    "handoff.update",
     "artifact.publish",
     "pane.open",
     ...PROCESS_COMMANDS,

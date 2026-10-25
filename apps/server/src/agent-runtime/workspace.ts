@@ -1,6 +1,11 @@
 import { access } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import type { AgentWorktree, Artifact } from "@naru/contracts/naru-agent/v1";
+import type {
+  Actor,
+  AgentWorktree,
+  Artifact,
+  HandoffAttachment,
+} from "@naru/contracts/naru-agent/v1";
 import {
   AgentPlatformError,
   type AgentPlatformCore,
@@ -317,6 +322,41 @@ export class AgentWorkspace {
       ),
     );
     return { paneId: pane.id, projectId: project.id };
+  }
+
+  /**
+   * A check request's file and document attachments must be readable where its agent works: its
+   * worktree (AP-D049), else the request's project (AP-D050). A person-made request is not checked.
+   */
+  async checkAttachments(
+    actor: Actor,
+    projectId: string | null,
+    attachments: readonly HandoffAttachment[],
+  ): Promise<void> {
+    const paths = attachments.filter(
+      (attachment): attachment is Extract<HandoffAttachment, { kind: "file" | "doc" }> =>
+        attachment.kind === "file" || attachment.kind === "doc",
+    );
+    if (paths.length === 0) return;
+    const agent =
+      actor.kind === "agent"
+        ? this.#options.core.getAgentSession({ kind: "system" }, actor.agentSessionId)
+        : null;
+    const rootId = agent?.workProjectId ?? projectId;
+    if (rootId === null) {
+      throw new AgentPlatformError("AGENT_SCOPE_DENIED", "File attachments need a project.");
+    }
+    const root = this.#project(rootId);
+    for (const attachment of paths) {
+      const kind = attachment.kind === "doc" ? "docs" : "files";
+      if (kind === "docs" && !attachment.path.startsWith("docs/")) {
+        throw new AgentPlatformError(
+          "AGENT_SCOPE_DENIED",
+          "A document attachment is a path under docs/.",
+        );
+      }
+      await translate(() => this.#options.checkViewPath(root.path, kind, attachment.path));
+    }
   }
 
   #project(projectId: string): {

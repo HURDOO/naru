@@ -798,8 +798,8 @@ export class AgentPlatformStore {
       .prepare(
         `INSERT INTO agent_handoffs (
            id, project_id, kind, status, requested_by_kind, requested_by_agent_session_id,
-           payload_json, resolution_json, created_at, resolved_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           payload_json, resolution_json, job_goal_id, round, created_at, updated_at, resolved_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         handoff.id,
@@ -810,9 +810,29 @@ export class AgentPlatformStore {
         handoff.requestedBy.kind === "agent" ? handoff.requestedBy.agentSessionId : null,
         JSON.stringify(handoff.payload),
         handoff.resolution === null ? null : JSON.stringify(handoff.resolution),
+        handoff.jobGoalId ?? null,
+        handoff.round ?? 1,
         handoff.createdAt,
+        handoff.updatedAt ?? null,
         handoff.resolvedAt,
       );
+  }
+
+  /** Its agent's new round of an open handoff (AP-D050); false when it is no longer open. */
+  updateOpenHandoff(handoff: Handoff): boolean {
+    return (
+      this.#database
+        .prepare(
+          `UPDATE agent_handoffs SET payload_json = ?, round = ?, updated_at = ?
+           WHERE id = ? AND status = 'open'`,
+        )
+        .run(
+          JSON.stringify(handoff.payload),
+          handoff.round ?? 1,
+          handoff.updatedAt ?? null,
+          handoff.id,
+        ).changes === 1
+    );
   }
 
   getHandoff(id: string): Handoff | null {
@@ -1723,7 +1743,10 @@ interface HandoffRow {
   requested_by_agent_session_id: string | null;
   payload_json: string;
   resolution_json: string | null;
+  job_goal_id: string | null;
+  round: number;
   created_at: string;
+  updated_at: string | null;
   resolved_at: string | null;
 }
 
@@ -1742,7 +1765,10 @@ function handoffFromRow(row: HandoffRow): Handoff {
       row.resolution_json === null
         ? null
         : HandoffResolutionSchema.parse(JSON.parse(row.resolution_json)),
+    jobGoalId: row.job_goal_id,
+    round: row.round,
     createdAt: row.created_at,
+    updatedAt: row.updated_at,
     resolvedAt: row.resolved_at,
   };
 }

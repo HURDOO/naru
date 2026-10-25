@@ -56,6 +56,7 @@ import { AppError } from "./errors.js";
 import { createPreMigrationBackupIfNeeded } from "./database-backup.js";
 import {
   AGENT_CLEANUP_MIGRATION,
+  AGENT_HANDOFF_ROUNDS_MIGRATION,
   AGENT_JOB_WORKSPACES_MIGRATION,
   AGENT_JOBS_MIGRATION,
   AGENT_PLATFORM_MIGRATION,
@@ -771,6 +772,7 @@ export const DATABASE_MIGRATIONS: readonly DatabaseMigration[] = [
   AGENT_CLEANUP_MIGRATION,
   AGENT_JOBS_MIGRATION,
   AGENT_JOB_WORKSPACES_MIGRATION,
+  AGENT_HANDOFF_ROUNDS_MIGRATION,
 ];
 
 export function runDatabaseMigrations(

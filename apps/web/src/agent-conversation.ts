@@ -685,6 +685,7 @@ const NARU_TOOL_LABELS: Readonly<Record<string, string>> = {
   propose_design_change: "설계 변경 제안",
   propose_intent_contract: "의도 계약 제안",
   cancel_handoff: "질문 취소",
+  update_handoff: "확인 요청 갱신",
   submit_review: "리뷰 제출",
   publish_artifact: "산출물 등록",
   spawn_agent: "에이전트 띄움",
