@@ -497,8 +497,8 @@ export class AgentPlatformStore {
         `INSERT INTO agent_sessions (
            id, project_id, role, runtime, runtime_session_ref, parent_agent_session_id, native,
            observation, conversation_writer, human_hold_since, status, pane_id, launch_mode,
-           created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           task_id, work_project_id, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         session.id,
@@ -514,9 +514,24 @@ export class AgentPlatformStore {
         session.status,
         session.paneId,
         session.launchMode,
+        session.taskId ?? null,
+        session.workProjectId ?? null,
         session.createdAt,
         session.updatedAt,
       );
+  }
+
+  /** Live agents started for any of the tasks (AP-D049): members of those tasks' jobs. */
+  listAgentSessionsForTasks(taskIds: readonly string[]): AgentSession[] {
+    if (taskIds.length === 0) return [];
+    return (
+      this.#database
+        .prepare(
+          `SELECT * FROM agent_sessions WHERE task_id IN (${taskIds.map(() => "?").join(", ")})
+           ORDER BY created_at`,
+        )
+        .all(...taskIds) as AgentSessionRow[]
+    ).map(agentSessionFromRow);
   }
 
   getAgentSession(id: string): AgentSession | null {
@@ -1268,6 +1283,14 @@ export class AgentPlatformStore {
     return [...new Set(rows.flatMap((row) => JSON.parse(row) as string[]))];
   }
 
+  /** Projects that are worktrees Naru made (AP-D049 hides them from the project list). */
+  listWorktreeProjectIds(): string[] {
+    return this.#database
+      .prepare("SELECT project_id FROM agent_worktrees ORDER BY project_id")
+      .pluck()
+      .all() as string[];
+  }
+
   /** Worktrees Naru made for these tasks (AP-D016). */
   listTaskWorktrees(taskIds: readonly string[]): AgentWorktree[] {
     if (taskIds.length === 0) return [];
@@ -1281,7 +1304,10 @@ export class AgentPlatformStore {
     ).map(worktreeFromRow);
   }
 
-  /** Agent Platform rows that live in a project and would go with its Naru connection. */
+  /**
+   * Agent Platform rows that live in a project and would go with its Naru connection, and live
+   * agents that work in it (AP-D049).
+   */
   countProjectAgentRecords(projectId: string): number {
     return this.#database
       .prepare(
@@ -1291,10 +1317,11 @@ export class AgentPlatformStore {
            (SELECT COUNT(*) FROM agent_instructions WHERE project_id = ?) +
            (SELECT COUNT(*) FROM agent_tasks WHERE project_id = ?) +
            (SELECT COUNT(*) FROM agent_events WHERE project_id = ?) +
-           (SELECT COUNT(*) FROM agent_worktrees WHERE parent_project_id = ?)`,
+           (SELECT COUNT(*) FROM agent_worktrees WHERE parent_project_id = ?) +
+           (SELECT COUNT(*) FROM agent_sessions WHERE work_project_id = ? AND retired_at IS NULL)`,
       )
       .pluck()
-      .get(projectId, projectId, projectId, projectId, projectId, projectId) as number;
+      .get(projectId, projectId, projectId, projectId, projectId, projectId, projectId) as number;
   }
 
   /** Projects with open tasks, for the stall check (AP-D034). */
@@ -1618,6 +1645,8 @@ interface AgentSessionRow {
   pane_id: string | null;
   launch_mode: AgentSession["launchMode"];
   retired_at: string | null;
+  task_id: string | null;
+  work_project_id: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1638,6 +1667,8 @@ function agentSessionFromRow(row: AgentSessionRow): AgentSession {
     paneId: row.pane_id,
     launchMode: row.launch_mode,
     retiredAt: row.retired_at,
+    taskId: row.task_id,
+    workProjectId: row.work_project_id,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

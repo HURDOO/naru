@@ -2,6 +2,7 @@ import type { LayoutNode, WorkspaceViewLayoutNode } from "@naru/contracts";
 import { WorkspaceViewLayoutNodeSchema } from "@naru/contracts";
 import { describe, expect, it } from "vitest";
 import {
+  addToJobView,
   DEFAULT_VIEW_SLOTS,
   defaultViewLayout,
   fillViewSlot,
@@ -160,5 +161,48 @@ describe("workspace view layouts (AP-D031)", () => {
     }
     expect(() => validateViewLayout(deep, new Set([a]))).toThrow("depth");
     validateViewLayout(null, new Set([a]));
+  });
+});
+
+describe("job workspaces (AP-D049)", () => {
+  const d = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+
+  it("puts agents side by side and processes in a row below them", () => {
+    const next = ids();
+    const one = addToJobView(null, a, "agent", next());
+    expect(one).toEqual(viewPaneNode(a));
+    const two = addToJobView(one, b, "agent", next());
+    expect(two).toMatchObject({ type: "split", direction: "horizontal", ratio: 0.5 });
+    const process = addToJobView(two, c, "process", next());
+    expect(process).toMatchObject({
+      type: "split",
+      direction: "vertical",
+      ratio: 0.65,
+      first: two,
+      second: viewPaneNode(c),
+    });
+    // Agents join the top row and processes the bottom one once the two rows exist.
+    const three = addToJobView(process, d, "agent", next());
+    expect(viewPaneIds(three)).toEqual([a, b, d, c]);
+    expect(three).toMatchObject({
+      direction: "vertical",
+      first: { direction: "horizontal", ratio: 2 / 3 },
+    });
+    validateViewLayout(three, new Set([a, b, c, d]));
+    expect(WorkspaceViewLayoutNodeSchema.parse(three)).toEqual(three);
+  });
+
+  it("leaves a Pane that is already there and whatever the person arranged", () => {
+    const next = ids();
+    const arranged = insertIntoView(
+      viewPaneNode(a),
+      viewPaneNode(b),
+      { type: "pane", paneId: a },
+      "horizontal",
+      next(),
+    );
+    expect(addToJobView(arranged, a, "agent", next())).toBe(arranged);
+    const below = addToJobView(arranged, c, "process", next());
+    expect(below).toMatchObject({ direction: "vertical", first: arranged });
   });
 });

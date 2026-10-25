@@ -48,6 +48,9 @@ description: How agents work with Naru - user instructions first, managed agents
   environment and the resume condition. Never ask an open "what should I do?".
 - Bundle related questions. Deploys, destructive changes, costs and permission changes need explicit
   approval (`security-or-external`) before you act.
+- A person may write to you in your conversation at any time, also during your turn, without taking
+  you over. Treat it as their latest instruction and keep working; your orchestrator still reaches
+  you. Only when they press "끼어들기" are you held (`AGENT_HELD_BY_HUMAN` for others).
 - A person may answer your open question in the conversation instead of in Naru. Then act on that
   answer and withdraw the question with `cancel_handoff` so it leaves their inbox; their message is
   already recorded verbatim as their instruction.
@@ -62,6 +65,14 @@ description: How agents work with Naru - user instructions first, managed agents
 - Run dev servers and interactive tools with `start_process` so the user can see them in Naru.
   Use `keep: "run"` unless the user needs the process after your run.
 - Read the screen with `read_process_screen` before you type with `send_process_input`.
+- A process you start is yours to close. Close it as soon as nobody needs it: when the person has
+  answered the question you prepared it for (or you withdrew that question), before you start a new
+  version in its place, and before you finish your run. Keep it only while the person asked you to
+  or an open question of yours still points to it.
+- To close one, end what runs in it first: send Ctrl+C (`"\u0003"`) with `send_process_input`
+  and read the screen until the server has stopped and the shell prompt is back. Then call
+  `close_process`, which closes its terminal in the person's workspace. A process the person
+  holds stays until they return it.
 - Never put secrets in commands or messages, and never ask for them. When a password or other secret
   is requested, call `request_human_handoff` with kind `terminal-control` and the process, then wait
   for `shared_process.hold_released`. Read the screen again before you type after it.
@@ -105,13 +116,17 @@ description: How agents work with Naru - user instructions first, managed agents
   breakdown and where the work is now.
 - When Naru tells you a project has stalled (`project.stalled`), find out why (who should act and
   did they get the work) and continue, or ask the person if you cannot.
-- Give parallel code work its own branch with `create_worktree` and tell the worker the path.
+- Give parallel code work its own branch with `create_worktree`, then `spawn_agent` its worker
+  and later its reviewer with that `task_id`: they start in the worktree and appear together in
+  the job's workspace in Naru. Pass `task_id` to every worker and reviewer you start for a task.
 - Reviewers judge the original user instructions, the intent contract and the diff, not a summary.
   `merge_task` integrates a branch with a merge commit once `get_merge_gate` is open. On a
   conflict it changes nothing: have the worker merge the project branch into the task branch in its
   worktree and resolve it, then get it reviewed again. Naru never pushes.
 - When a milestone needs a person's manual test, prepare it first (for example a dev server with
-  `start_process`) and describe the exact steps and expected result in the handoff.
+  `start_process`) and describe the exact steps and expected result in the handoff, naming the
+  process in its prepared environment. Once the person answers, close that process unless they
+  asked to keep it; a next version gets a new one.
 
 ## Role: worker
 

@@ -44,6 +44,7 @@ export interface AgentToolRuntime {
         readonly projectId: string;
         readonly role: AgentSession["role"];
         readonly runtime: "claude" | "codex";
+        readonly taskId?: string;
       },
     ): Promise<AgentSession>;
     interrupt(actor: Actor, agentSessionId: string): AgentRuntimeState;
@@ -576,7 +577,9 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
     "spawn_agent",
     "Start a new Naru-managed agent session in a project (visible and controllable in Naru). Use it " +
       "for separate, long, shared-write or human-facing work instead of a native subagent; then " +
-      "give it work with `delegate`.",
+      "give it work with `delegate`. Pass `task_id` for a worker or reviewer: it then belongs to " +
+      "that task's job (its workspace in Naru) and starts in the task's worktree, so create the " +
+      "worktree first.",
     z.strictObject({
       project_id: Id.optional(),
       role: z.enum(["project-orchestrator", "worker", "reviewer", "specialist"]),
@@ -584,12 +587,16 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
         .enum(["claude", "codex"])
         .default("claude")
         .describe("Which coding agent runs it; pick what the work and the user ask for."),
+      task_id: Id.optional().describe(
+        "The task it will work on or review; it starts in that task's worktree if there is one.",
+      ),
     }),
     (core, context, input, runtime) =>
       requireRuntime(runtime, "agents").spawn(context, {
         projectId: ownProject(core, context.actor, input.project_id),
         role: input.role,
         runtime: input.runtime,
+        ...(input.task_id === undefined ? {} : { taskId: input.task_id }),
       }),
   ),
   readTool(

@@ -657,7 +657,9 @@ export type WorkspaceViewLayoutNode =
   WorkspaceViewPaneNode | WorkspaceViewSlotNode | WorkspaceViewSplitNode;
 
 export const WORKSPACE_VIEW_LAYOUT_SCHEMA_VERSION = 1;
+/** Workspaces the person makes per project; job workspaces have their own limit (AP-D049). */
 export const WORKSPACE_VIEW_LIMIT = 32;
+export const JOB_WORKSPACE_VIEW_LIMIT = 32;
 
 export const WorkspaceViewLayoutNodeSchema: z.ZodType<WorkspaceViewLayoutNode> = z.lazy(() =>
   z.discriminatedUnion("type", [
@@ -680,10 +682,15 @@ export const WorkspaceViewLayoutNodeSchema: z.ZodType<WorkspaceViewLayoutNode> =
 
 export const WorkspaceViewNameSchema = z.string().trim().min(1).max(60);
 
-/** A workspace the person made: a named arrangement of existing Panes (AP-D027, AP-D031). */
+/**
+ * A named arrangement of existing Panes (AP-D027, AP-D031): one the person made (`user`) or the
+ * one Naru keeps for a job the person gave (`job`, AP-D049), which goes away when the job completes.
+ */
 export const WorkspaceViewSchema = z.object({
   id: z.string().uuid(),
-  kind: z.literal("user"),
+  kind: z.enum(["user", "job"]),
+  /** The job's goal instruction for a `job` workspace; null or absent otherwise. */
+  jobGoalId: z.string().uuid().nullable().optional(),
   name: WorkspaceViewNameSchema,
   layout: WorkspaceViewLayoutNodeSchema.nullable(),
   activePaneId: z.string().uuid().nullable(),
@@ -701,7 +708,10 @@ export const WorkspaceSchema = z.object({
   activePaneId: z.string().uuid().nullable(),
   panes: z.array(PaneSchema),
   /** The project's workspaces in list order (AP-D031); absent from older servers. */
-  views: z.array(WorkspaceViewSchema).max(WORKSPACE_VIEW_LIMIT).optional(),
+  views: z
+    .array(WorkspaceViewSchema)
+    .max(WORKSPACE_VIEW_LIMIT + JOB_WORKSPACE_VIEW_LIMIT)
+    .optional(),
   updatedAt: z.string().datetime(),
 });
 export type Workspace = z.infer<typeof WorkspaceSchema>;

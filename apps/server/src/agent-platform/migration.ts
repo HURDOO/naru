@@ -1,6 +1,24 @@
 import type { DatabaseMigration } from "../database.js";
 
 /**
+ * v24 (AP-D049): the task an agent was started for and the worktree it works in, and the job a
+ * workspace belongs to with the Panes Naru already placed in it. All nullable; no row changes.
+ */
+export const AGENT_JOB_WORKSPACES_MIGRATION: DatabaseMigration = {
+  version: 24,
+  migrate(database) {
+    database.exec(`
+      ALTER TABLE agent_sessions ADD COLUMN task_id TEXT REFERENCES agent_tasks(id) ON DELETE SET NULL;
+      ALTER TABLE agent_sessions ADD COLUMN work_project_id TEXT REFERENCES projects(id) ON DELETE SET NULL;
+      ALTER TABLE workspace_views ADD COLUMN job_goal_id TEXT;
+      ALTER TABLE workspace_views ADD COLUMN job_members_json TEXT;
+      CREATE UNIQUE INDEX workspace_views_job ON workspace_views(project_id, job_goal_id)
+        WHERE job_goal_id IS NOT NULL;
+    `);
+  },
+};
+
+/**
  * v23 (AP-D036): a job the person completed or reopened, keyed by the goal it serves. A job without
  * a row is open. `retired_json` lists the agents its completion cleaned up, so reopening resumes
  * exactly those.

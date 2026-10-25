@@ -197,6 +197,10 @@ export const AgentSessionSchema = z.strictObject({
   launchMode: AgentLaunchModeSchema,
   /** When the person cleaned up this stopped agent (AP-D033); its records stay. Absent before. */
   retiredAt: Timestamp.nullable().optional(),
+  /** The task it was started for (AP-D049); it belongs to that task's job. Absent before. */
+  taskId: Id.nullable().optional(),
+  /** The Naru-made worktree it works in, fixed at its start (AP-D049); null works in its project. */
+  workProjectId: Id.nullable().optional(),
   createdAt: Timestamp,
   updatedAt: Timestamp,
 });

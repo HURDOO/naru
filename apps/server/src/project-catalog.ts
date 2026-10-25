@@ -65,10 +65,18 @@ export class ProjectCatalogService {
       inspected.map((result) => [result.target.id, result] as const),
     );
     const connectedPaths = new Set(targets.map((target) => target.path));
+    // A worktree Naru made for a job belongs to that job's workspace, not the list (AP-D049).
+    const jobWorktrees = new Set(this.#repository.agentPlatform.listWorktreeProjectIds());
 
+    // A group left with only such worktrees is not shown either.
+    const shown = groups.filter((group) =>
+      targets.some((target) => target.groupId === group.id && !jobWorktrees.has(target.id)),
+    );
     return Promise.all(
-      groups.map(async (group) => {
-        const groupTargets = targets.filter((target) => target.groupId === group.id);
+      shown.map(async (group) => {
+        const groupTargets = targets.filter(
+          (target) => target.groupId === group.id && !jobWorktrees.has(target.id),
+        );
         const connected = groupTargets.map((target) =>
           this.#connectedTarget(group, inspectionsByProject.get(target.id)!),
         );
@@ -89,9 +97,13 @@ export class ProjectCatalogService {
     );
   }
 
-  async register(realPath: string, name: string): Promise<Project> {
+  async register(
+    realPath: string,
+    name: string,
+    options: { readonly panes?: boolean } = {},
+  ): Promise<Project> {
     const inspection = await this.#requiredInspection(realPath);
-    const project = this.#repository.createProject(realPath, name);
+    const project = this.#repository.createProject(realPath, name, undefined, options);
     if (inspection.kind !== "non-git") {
       this.#repository.assignProjectToGitGroup(
         project.id,

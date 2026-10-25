@@ -117,7 +117,9 @@ const ROLES: Readonly<Record<AgentRole, string>> = {
   breakdown and where the work is now.
 - When Naru tells you a project has stalled (\`project.stalled\`), find out why (who should act and
   did they get the work) and continue, or ask the person if you cannot.
-- Give parallel code work its own branch with \`create_worktree\` and tell the worker the path.
+- Give parallel code work its own branch with \`create_worktree\`, then \`spawn_agent\` its worker
+  and later its reviewer with that \`task_id\`: they start in the worktree and appear together in
+  the job's workspace in Naru. Pass \`task_id\` to every worker and reviewer you start for a task.
 - Reviewers judge the original user instructions, the intent contract and the diff, not a summary.
   \`merge_task\` integrates a branch with a merge commit once \`get_merge_gate\` is open. On a
   conflict it changes nothing: have the worker merge the project branch into the task branch in its

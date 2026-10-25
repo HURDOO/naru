@@ -338,32 +338,13 @@ function WorkspaceList(
         <Glyph name="chevronDown" />
         <span className="ws-list-project-hint">프로젝트</span>
       </button>
-      <ul className="ws-list-views" aria-label="작업공간">
-        {views.map((candidate) => {
-          const current = view?.id === candidate.id;
-          const count = viewPaneIds(candidate.layout).length;
-          return (
-            <li key={candidate.id}>
-              <button
-                type="button"
-                className="ws-list-view"
-                aria-current={current ? "true" : undefined}
-                onClick={() => props.onSelect({ type: "view", id: candidate.id })}
-              >
-                <Thumbnail view={candidate} active={current} />
-                <span className="ws-list-name">{candidate.name}</span>
-                {current && editing ? (
-                  <Glyph name="pen" className="ws-accent" />
-                ) : (
-                  <span className="ws-list-count" aria-label={`Pane ${count}개`}>
-                    {count}
-                  </span>
-                )}
-              </button>
-            </li>
-          );
-        })}
-      </ul>
+      <ViewList
+        label="작업공간"
+        views={views.filter((candidate) => candidate.kind !== "job")}
+        view={view}
+        editing={editing}
+        onSelect={props.onSelect}
+      />
       <button
         type="button"
         className="ws-list-add"
@@ -372,6 +353,20 @@ function WorkspaceList(
       >
         <Glyph name="plus" /> 작업공간 추가
       </button>
+      {views.some((candidate) => candidate.kind === "job") && (
+        <>
+          <h3 className="ws-list-section" id="ws-list-jobs">
+            맡긴 일
+          </h3>
+          <ViewList
+            labelledBy="ws-list-jobs"
+            views={views.filter((candidate) => candidate.kind === "job")}
+            view={view}
+            editing={editing}
+            onSelect={props.onSelect}
+          />
+        </>
+      )}
       <hr className="ws-list-divider" />
       <ul className="ws-list-panes" aria-label="개별 Pane">
         {props.workspace.panes.map((pane) => {
@@ -452,6 +447,46 @@ function WorkspaceList(
         })}
       </ul>
     </nav>
+  );
+}
+
+/** Workspaces the person made, or the job workspaces Naru keeps (AP-D049), in list order. */
+function ViewList(props: {
+  readonly label?: string;
+  readonly labelledBy?: string;
+  readonly views: readonly WorkspaceView[];
+  readonly view: WorkspaceView | undefined;
+  readonly editing: boolean;
+  readonly onSelect: (selection: WorkspaceSelection) => void;
+}): React.JSX.Element {
+  return (
+    <ul className="ws-list-views" aria-label={props.label} aria-labelledby={props.labelledBy}>
+      {props.views.map((candidate) => {
+        const current = props.view?.id === candidate.id;
+        const count = viewPaneIds(candidate.layout).length;
+        return (
+          <li key={candidate.id}>
+            <button
+              type="button"
+              className="ws-list-view"
+              aria-current={current ? "true" : undefined}
+              onClick={() => props.onSelect({ type: "view", id: candidate.id })}
+              title={candidate.name}
+            >
+              <Thumbnail view={candidate} active={current} />
+              <span className="ws-list-name">{candidate.name}</span>
+              {current && props.editing ? (
+                <Glyph name="pen" className="ws-accent" />
+              ) : (
+                <span className="ws-list-count" aria-label={`Pane ${count}개`}>
+                  {count}
+                </span>
+              )}
+            </button>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -643,9 +678,13 @@ function ViewStage(
         <div className="ws-stage-actions">
           {editing ? (
             <>
-              <DeleteViewButton
-                onDelete={async () => (await actions.deleteView(view.id)) && props.onDeleted()}
-              />
+              {view.kind === "job" ? (
+                <span className="ws-stage-note">일을 완료하면 함께 정리됩니다</span>
+              ) : (
+                <DeleteViewButton
+                  onDelete={async () => (await actions.deleteView(view.id)) && props.onDeleted()}
+                />
+              )}
               <button
                 type="button"
                 className="ws-button primary"

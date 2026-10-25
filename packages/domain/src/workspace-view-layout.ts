@@ -85,6 +85,43 @@ export function insertIntoView(
   return replace(root);
 }
 
+/**
+ * Adds a Pane Naru placed in a job workspace (AP-D049): agents side by side on top, processes in
+ * a row below them. Whatever the person arranged keeps its shape; the new Pane joins at its edge.
+ */
+export function addToJobView(
+  root: WorkspaceViewLayoutNode | null,
+  paneId: string,
+  place: "agent" | "process",
+  splitId: string = globalThis.crypto.randomUUID(),
+): WorkspaceViewLayoutNode {
+  const pane = viewPaneNode(paneId);
+  if (root === null) return pane;
+  if (viewContainsPane(root, paneId)) return root;
+  const beside = (node: WorkspaceViewLayoutNode): WorkspaceViewLayoutNode => {
+    const count = viewPaneIds(node).length + viewSlots(node).length;
+    return {
+      type: "split",
+      id: splitId,
+      direction: "horizontal",
+      ratio: Math.min(0.9, Math.max(0.1, count / (count + 1))),
+      first: node,
+      second: pane,
+    };
+  };
+  const stacked = root.type === "split" && root.direction === "vertical";
+  if (place === "agent") return stacked ? { ...root, first: beside(root.first) } : beside(root);
+  if (stacked) return { ...root, second: beside(root.second) };
+  return {
+    type: "split",
+    id: splitId,
+    direction: "vertical",
+    ratio: 0.65,
+    first: root,
+    second: pane,
+  };
+}
+
 /** Takes a Pane out of the workspace; the split that held it collapses into its sibling. */
 export function removePaneFromView(
   root: WorkspaceViewLayoutNode | null,

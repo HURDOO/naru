@@ -33,10 +33,12 @@ import {
   LAYOUT_SCHEMA_VERSION,
   PaneViewStateSchema,
   PUSH_INACTIVITY_DELAY_MINUTES,
+  JOB_WORKSPACE_VIEW_LIMIT,
   WORKSPACE_VIEW_LIMIT,
 } from "@naru/contracts";
 import type { DurableSessionErrorCode, SessionView } from "@naru/contracts/durable-session/v0";
 import {
+  addToJobView,
   fillViewSlot,
   firstViewPaneId,
   insertCollapsedPane,
@@ -54,10 +56,12 @@ import { AppError } from "./errors.js";
 import { createPreMigrationBackupIfNeeded } from "./database-backup.js";
 import {
   AGENT_CLEANUP_MIGRATION,
+  AGENT_JOB_WORKSPACES_MIGRATION,
   AGENT_JOBS_MIGRATION,
   AGENT_PLATFORM_MIGRATION,
 } from "./agent-platform/migration.js";
 import { AgentPlatformStore } from "./agent-platform/store.js";
+import type { JobWorkspaceMembers } from "./agent-platform/core.js";
 import { CLAUDE_AGENT_LAUNCH_PROFILE, CODEX_AGENT_LAUNCH_PROFILE } from "./launch-profiles.js";
 import { WORKSPACE_VIEWS_MIGRATION, WorkspaceViewStore } from "./workspace-views.js";
 
@@ -766,6 +770,7 @@ export const DATABASE_MIGRATIONS: readonly DatabaseMigration[] = [
   WORKSPACE_VIEWS_MIGRATION,
   AGENT_CLEANUP_MIGRATION,
   AGENT_JOBS_MIGRATION,
+  AGENT_JOB_WORKSPACES_MIGRATION,
 ];
 
 export function runDatabaseMigrations(
@@ -1237,8 +1242,18 @@ export class NaruRepository {
     return row === undefined ? undefined : mapProject(row, this.getProjectActivity(row.id));
   }
 
-  createProject(realPath: string, name: string, groupId?: string): Project {
+  /**
+   * `panes: false` connects a worktree Naru made for a job (AP-D049): no default Panes or
+   * workspace, since the job's agents work there from their own Panes.
+   */
+  createProject(
+    realPath: string,
+    name: string,
+    groupId?: string,
+    options: { readonly panes?: boolean } = {},
+  ): Project {
     const now = new Date().toISOString();
+    const withPanes = options.panes ?? true;
     const project: Project = {
       id: randomUUID(),
       name,
@@ -1276,7 +1291,7 @@ export class NaruRepository {
           project.createdAt,
           project.updatedAt,
         );
-      for (const pane of defaultWorkspace.panes) this.#insertPane(pane);
+      if (withPanes) for (const pane of defaultWorkspace.panes) this.#insertPane(pane);
       this.#database
         .prepare(
           `INSERT INTO workspaces
@@ -1286,11 +1301,11 @@ export class NaruRepository {
         .run(
           project.id,
           LAYOUT_SCHEMA_VERSION,
-          JSON.stringify(defaultWorkspace.layout),
-          defaultWorkspace.activePaneId,
+          withPanes ? JSON.stringify(defaultWorkspace.layout) : null,
+          withPanes ? defaultWorkspace.activePaneId : null,
           now,
         );
-      this.#views.insertDefault(project.id, defaultWorkspace.panes, now);
+      if (withPanes) this.#views.insertDefault(project.id, defaultWorkspace.panes, now);
     });
 
     try {
@@ -1472,7 +1487,8 @@ export class NaruRepository {
     this.#database
       .transaction(() => {
         const workspace = this.getWorkspace(projectId);
-        if ((workspace.views?.length ?? 0) >= WORKSPACE_VIEW_LIMIT) {
+        const own = (workspace.views ?? []).filter((view) => view.kind === "user");
+        if (own.length >= WORKSPACE_VIEW_LIMIT) {
           throw new AppError(
             "REQUEST_INVALID",
             409,
@@ -1517,6 +1533,13 @@ export class NaruRepository {
     this.#database
       .transaction(() => {
         const view = requireView(this.getWorkspace(projectId), viewId);
+        if (view.kind === "job") {
+          throw new AppError(
+            "REQUEST_INVALID",
+            409,
+            "맡긴 일 작업공간은 그 일을 완료하면 함께 정리됩니다.",
+          );
+        }
         assertWorkspaceVersion(view.version, version);
         assertWorkspaceUpdated(this.#views.delete(projectId, viewId, version) ? 1 : 0);
       })
@@ -1575,6 +1598,88 @@ export class NaruRepository {
         );
         assertWorkspaceUpdated(saved ? 1 : 0);
         return pane;
+      })
+      .immediate();
+  }
+
+  /**
+   * Keeps a project's job workspaces in step with its open jobs (AP-D049). A job gets one when its
+   * first Pane appears; Naru adds each Pane once, so what the person moved or took out stays so.
+   * A job that is no longer open loses its workspace; no Pane is touched. True when anything changed.
+   */
+  syncJobWorkspaceViews(projectId: string, jobs: readonly JobWorkspaceMembers[]): boolean {
+    return this.#database
+      .transaction(() => {
+        if (this.getProject(projectId) === undefined) return false;
+        const workspace = this.getWorkspace(projectId);
+        const paneIds = paneIdsOf(workspace);
+        const jobViews = (workspace.views ?? []).filter((view) => view.kind === "job");
+        const wanted = new Set(jobs.map((job) => job.goalId));
+        const now = new Date().toISOString();
+        let changed = false;
+        for (const view of jobViews) {
+          if (
+            view.jobGoalId !== null &&
+            view.jobGoalId !== undefined &&
+            wanted.has(view.jobGoalId)
+          ) {
+            continue;
+          }
+          this.#views.deleteJob(projectId, view.id);
+          changed = true;
+        }
+        let count = jobViews.filter((view) => wanted.has(view.jobGoalId ?? "")).length;
+        for (const job of jobs) {
+          const placed: Array<{ readonly id: string; readonly place: "agent" | "process" }> = [
+            ...job.agentPaneIds.map((id) => ({ id, place: "agent" as const })),
+            ...job.processPaneIds.map((id) => ({ id, place: "process" as const })),
+          ].filter((item) => paneIds.has(item.id));
+          const view = jobViews.find((candidate) => candidate.jobGoalId === job.goalId);
+          const known = view === undefined ? [] : this.#views.jobMembers(projectId, view.id);
+          const fresh = placed.filter((item) => !known.includes(item.id));
+          if (fresh.length === 0) continue;
+          let layout = view?.layout ?? null;
+          for (const item of fresh) {
+            const next = addToJobView(layout, item.id, item.place);
+            try {
+              validateViewLayout(next, paneIds);
+              layout = next;
+            } catch {
+              // Too deep to place another; the Pane stays in the list of Panes.
+            }
+          }
+          const members = [
+            ...known.filter((id) => paneIds.has(id)),
+            ...fresh.map((item) => item.id),
+          ];
+          if (view === undefined) {
+            if (count >= JOB_WORKSPACE_VIEW_LIMIT) continue;
+            this.#views.insertJob({
+              projectId,
+              goalId: job.goalId,
+              name: job.name,
+              layout,
+              activePaneId: firstViewPaneId(layout),
+              members,
+              now,
+            });
+            count += 1;
+          } else {
+            const active =
+              view.activePaneId !== null && viewContainsPane(layout, view.activePaneId)
+                ? view.activePaneId
+                : firstViewPaneId(layout);
+            this.#views.updateJob(
+              projectId,
+              view.id,
+              view.version,
+              { layout, activePaneId: active, members },
+              now,
+            );
+          }
+          changed = true;
+        }
+        return changed;
       })
       .immediate();
   }
@@ -2095,16 +2200,27 @@ export class NaruRepository {
     assertWorkspaceState(layout, nextActivePaneId, remainingPaneIds);
   }
 
+  /**
+   * A Pane with the directory it runs in: its project, or for an agent's Pane and the shared
+   * processes that agent started, the worktree the agent works in (AP-D049).
+   */
   getPaneContext(paneId: string): PaneContext | undefined {
     const row = this.#database
       .prepare(
-        `SELECT panes.*, projects.real_path
+        `SELECT panes.*, projects.real_path,
+           (SELECT work.real_path
+              FROM agent_sessions agent JOIN projects work ON work.id = agent.work_project_id
+             WHERE agent.project_id = panes.project_id
+               AND (agent.pane_id = panes.id OR agent.id = (
+                 SELECT process.agent_session_id FROM agent_shared_processes process
+                  WHERE process.pane_id = panes.id))
+             LIMIT 1) AS work_path
          FROM panes JOIN projects ON projects.id = panes.project_id
          WHERE panes.id = ?`,
       )
-      .get(paneId) as (PaneRow & { real_path: string }) | undefined;
+      .get(paneId) as (PaneRow & { real_path: string; work_path: string | null }) | undefined;
     if (!row) return undefined;
-    return { pane: mapPane(row), projectPath: row.real_path };
+    return { pane: mapPane(row), projectPath: row.work_path ?? row.real_path };
   }
 
   setPaneStatus(

@@ -380,7 +380,7 @@ export function useWorkspace(
         (projectId) => api.createWorkspaceView(projectId, input),
         "작업공간을 만들지 못했습니다.",
       );
-      return next?.views?.find((view) => !before.has(view.id)) ?? null;
+      return next?.views?.find((view) => view.kind === "user" && !before.has(view.id)) ?? null;
     },
     [api, mutate],
   );

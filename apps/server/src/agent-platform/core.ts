@@ -971,6 +971,9 @@ export class AgentPlatformCore {
       readonly native: boolean;
       readonly observation: AgentSession["observation"];
       readonly conversationWriter: AgentSession["conversationWriter"];
+      /** The task it is started for and the worktree it works in (AP-D049). */
+      readonly taskId?: string;
+      readonly workProjectId?: string;
     },
   ): AgentSession {
     const agent = this.#authorize(context.actor, "agent_session.register", input.projectId);
@@ -1011,6 +1014,8 @@ export class AgentPlatformCore {
           status: "starting",
           paneId: null,
           launchMode: "runner",
+          taskId: input.taskId ?? null,
+          workProjectId: input.workProjectId ?? null,
           createdAt: now,
           updatedAt: now,
         };
@@ -1082,16 +1087,19 @@ export class AgentPlatformCore {
       readonly projectId: string;
       readonly role: AgentRole;
       readonly runtime?: "claude" | "codex";
+      /** The task it will work on or review (AP-D049): its job, and its worktree if it has one. */
+      readonly taskId?: string;
     },
   ): AgentSession {
     const agent = this.#authorize(context.actor, "agent.spawn", input.projectId);
+    const place = this.#workPlace(input.projectId, input.role, input.taskId);
     // One orchestrator per project (AP-D037): one that is down comes back when work is sent to it.
     if (
       agent?.role === "main-orchestrator" &&
       input.role === "project-orchestrator" &&
       !this.commandRecorded(context.actor, context.idempotencyKey) &&
       this.#store
-        .listAgentSessions(input.projectId)
+        .listAgentSessions(place.projectId)
         .some((session) => session.role === "project-orchestrator")
     ) {
       throw new AgentPlatformError(
@@ -1100,14 +1108,51 @@ export class AgentPlatformCore {
       );
     }
     return this.registerAgentSession(context, {
-      projectId: input.projectId,
+      projectId: place.projectId,
       role: input.role,
       runtime: input.runtime ?? "claude",
       native: false,
       observation: "transcript",
       conversationWriter: "orchestrator",
       ...(agent === null ? {} : { parentAgentSessionId: agent.id }),
+      ...(place.taskId === null ? {} : { taskId: place.taskId }),
+      ...(place.workProjectId === null ? {} : { workProjectId: place.workProjectId }),
     });
+  }
+
+  /**
+   * Where a new agent belongs and works (AP-D049). A worktree Naru made stands for its parent
+   * project: the agent belongs there and works in the worktree. A task places it in that task's
+   * job and in the task's worktree when there is one. Orchestrators take many jobs and stay in
+   * the project.
+   */
+  #workPlace(
+    projectId: string,
+    role: AgentRole,
+    taskId: string | undefined,
+  ): {
+    readonly projectId: string;
+    readonly taskId: string | null;
+    readonly workProjectId: string | null;
+  } {
+    const worktree = this.#store.getWorktree(projectId);
+    const parentId = worktree?.parentProjectId ?? projectId;
+    if (role === "main-orchestrator" || role === "project-orchestrator") {
+      if (taskId !== undefined) {
+        throw new AgentPlatformError(
+          "AGENT_INVALID_REFERENCE",
+          "Orchestrators take many jobs; start them without a task.",
+        );
+      }
+      return { projectId: parentId, taskId: null, workProjectId: null };
+    }
+    const task = taskId ?? worktree?.taskId ?? null;
+    if (task !== null) this.#requireTaskInProject(task, parentId);
+    let workProjectId = worktree === null ? null : projectId;
+    if (workProjectId === null && task !== null) {
+      workProjectId = this.#store.listTaskWorktrees([task]).at(-1)?.projectId ?? null;
+    }
+    return { projectId: parentId, taskId: task, workProjectId };
   }
 
   // Shared processes (AP-D006, AP-D005) ----------------------------------------------------------
@@ -1802,16 +1847,7 @@ export class AgentPlatformCore {
   jobCompletionPlan(actor: Actor, goalId: string): JobCompletionPlan {
     this.#requireHuman(actor);
     const { goal, tasks, delegations } = this.#jobWork(goalId);
-    const linked = new Set<string>();
-    for (const task of tasks) {
-      if (task.assigneeAgentSessionId !== null) linked.add(task.assigneeAgentSessionId);
-      for (const review of this.#store.listReviews(task.id)) {
-        if (review.reviewerAgentSessionId !== null) linked.add(review.reviewerAgentSessionId);
-      }
-    }
-    for (const delegation of delegations) {
-      if (delegation.scope.kind === "agent") linked.add(delegation.scope.agentSessionId);
-    }
+    const linked = this.#jobAgentIds(tasks, delegations);
     const ownTaskIds = new Set(tasks.map((task) => task.id));
     const agents: JobCompletionPlan["agents"][number][] = [];
     for (const id of linked) {
@@ -1951,16 +1987,7 @@ export class AgentPlatformCore {
         const cleanedByJobs = new Set(this.#store.listJobRetiredAgentIds());
         const linked = new Set([
           ...state.retiredAgentSessionIds,
-          ...tasks.flatMap((task) => [
-            ...(task.assigneeAgentSessionId === null ? [] : [task.assigneeAgentSessionId]),
-            ...this.#store
-              .listReviews(task.id)
-              .map((review) => review.reviewerAgentSessionId)
-              .filter((id): id is string => id !== null),
-          ]),
-          ...delegations.flatMap((delegation) =>
-            delegation.scope.kind === "agent" ? [delegation.scope.agentSessionId] : [],
-          ),
+          ...this.#jobAgentIds(tasks, delegations),
         ]);
         const followUp = this.#instruction({
           scope: goal.scope,
@@ -2012,6 +2039,80 @@ export class AgentPlatformCore {
   }
 
   /** A person's goal and everything that serves it, across its rounds. */
+  /**
+   * Who worked on a job (AP-D036, AP-D049): its tasks' assignees and reviewers, the agents its
+   * delegations went to, and the agents started for its tasks. Callers leave out orchestrators.
+   */
+  #jobAgentIds(tasks: readonly AgentTask[], delegations: readonly Instruction[]): Set<string> {
+    const linked = new Set<string>();
+    for (const task of tasks) {
+      if (task.assigneeAgentSessionId !== null) linked.add(task.assigneeAgentSessionId);
+      for (const review of this.#store.listReviews(task.id)) {
+        if (review.reviewerAgentSessionId !== null) linked.add(review.reviewerAgentSessionId);
+      }
+    }
+    for (const delegation of delegations) {
+      if (delegation.scope.kind === "agent") linked.add(delegation.scope.agentSessionId);
+    }
+    for (const agent of this.#store.listAgentSessionsForTasks(tasks.map((task) => task.id))) {
+      linked.add(agent.id);
+    }
+    return linked;
+  }
+
+  /**
+   * The open jobs with Panes in a project, and those Panes (AP-D049): the job's workers and
+   * reviewers, then its shared processes. Naru keeps one job workspace for each.
+   */
+  jobWorkspaceMembers(actor: Actor, projectId: string): JobWorkspaceMembers[] {
+    if (actor.kind === "agent") {
+      throw new AgentPlatformError("AGENT_ROLE_DENIED", "Only Naru arranges job workspaces.");
+    }
+    const goals = this.#store.listHumanGoals(40);
+    const states = new Map(
+      this.#store.listJobStates(goals.map((goal) => goal.id)).map((state) => [state.goalId, state]),
+    );
+    const open = goals.filter((goal) => !states.get(goal.id)?.completedAt);
+    const work = this.#store.listGoalWork(open.map((goal) => goal.id));
+    const agents = this.#store
+      .listAgentSessions(projectId)
+      .filter(
+        (agent) =>
+          !agent.native &&
+          agent.paneId !== null &&
+          agent.role !== "main-orchestrator" &&
+          agent.role !== "project-orchestrator",
+      );
+    const processes = this.#store
+      .listSharedProcesses({ projectId })
+      .filter((process) => process.paneId !== null);
+    const members: JobWorkspaceMembers[] = [];
+    // Oldest first, so a job's workspace keeps its place among the others.
+    for (const goal of [...open].reverse()) {
+      const tasks = work.tasks.filter((item) => item.goalId === goal.id).map((item) => item.task);
+      const delegations = work.delegations
+        .filter((item) => item.goalId === goal.id)
+        .map((item) => item.instruction);
+      const linked = this.#jobAgentIds(tasks, delegations);
+      const own = agents.filter((agent) => linked.has(agent.id));
+      const ownIds = new Set(own.map((agent) => agent.id));
+      const taskIds = new Set(tasks.map((task) => task.id));
+      const ownProcesses = processes.filter((process) =>
+        process.taskId !== null
+          ? taskIds.has(process.taskId)
+          : process.agentSessionId !== null && ownIds.has(process.agentSessionId),
+      );
+      if (own.length === 0 && ownProcesses.length === 0) continue;
+      members.push({
+        goalId: goal.id,
+        name: jobWorkspaceName(goal.verbatim ?? ""),
+        agentPaneIds: own.map((agent) => agent.paneId!),
+        processPaneIds: ownProcesses.map((process) => process.paneId!),
+      });
+    }
+    return members;
+  }
+
   #jobWork(goalId: string): {
     readonly goal: Instruction;
     readonly tasks: AgentTask[];
@@ -2036,6 +2137,14 @@ export class AgentPlatformCore {
   /** Agent Platform rows in a project; a worktree project with any stays connected (AP-D036). */
   countProjectAgentRecords(projectId: string): number {
     return this.#store.countProjectAgentRecords(projectId);
+  }
+
+  /** Projects with any agent session, task or handoff, for Naru's own sweeps. */
+  listAgentProjectIds(actor: Actor): string[] {
+    if (actor.kind === "agent") {
+      throw new AgentPlatformError("AGENT_ROLE_DENIED", "Only Naru lists these projects.");
+    }
+    return this.#store.listAgentProjectIds();
   }
 
   /** Projects with open tasks, for the stall check. */
@@ -3188,6 +3297,35 @@ function retiredAgent(): AgentPlatformError {
 }
 
 /** What completing a job would clean up (AP-D036). */
+/** A job's Panes in one project, for its job workspace (AP-D049). */
+export interface JobWorkspaceMembers {
+  readonly goalId: string;
+  /** The goal's first line, as a workspace name. */
+  readonly name: string;
+  readonly agentPaneIds: readonly string[];
+  readonly processPaneIds: readonly string[];
+}
+
+const JOB_WORKSPACE_NAME_LIMIT = 60;
+
+/** The first non-empty line of a goal, within the workspace name limit. */
+export function jobWorkspaceName(verbatim: string): string {
+  const line =
+    verbatim
+      .split(/\r?\n/u)
+      .map((part) => part.trim().replace(/\s+/gu, " "))
+      .find((part) => part !== "") ?? "";
+  if (line === "") return "맡긴 일";
+  const characters = Array.from(line);
+  if (line.length <= JOB_WORKSPACE_NAME_LIMIT) return line;
+  let name = "";
+  for (const character of characters) {
+    if (name.length + character.length > JOB_WORKSPACE_NAME_LIMIT - 1) break;
+    name += character;
+  }
+  return `${name.trimEnd()}…`;
+}
+
 export interface JobCompletionPlan {
   readonly goal: Instruction;
   readonly openTasks: number;

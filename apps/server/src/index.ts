@@ -39,6 +39,7 @@ import { ProjectDocumentReader } from "./project-documents.js";
 import { ProjectFileService } from "./project-files.js";
 import { HoldMonitor } from "./agent-runtime/hold-monitor.js";
 import { StallMonitor } from "./agent-platform/stalls.js";
+import { JobWorkspaceSync } from "./agent-runtime/job-workspaces.js";
 import { LeaseManager } from "./lease.js";
 import type { NaruSessionFacade } from "./session-facade.js";
 
@@ -208,7 +209,9 @@ const agentWorkspace =
         repository,
         pathPolicy,
         git: new SystemGitCommandRunner(undefined, AGENT_GIT_TIMEOUT_MS),
-        registerProject: (realPath, name) => projectCatalog.register(realPath, name),
+        // A job's worktree gets no default Panes; its agents work there from their own (AP-D049).
+        registerProject: (realPath, name) =>
+          projectCatalog.register(realPath, name, { panes: false }),
         paneRunning: (paneId) => supervisor.isRunning(paneId),
         // Merge commits carry the person's git identity, as their own agent's merge would (AP-D019).
         personGitConfigFiles: [
@@ -287,7 +290,25 @@ const stallMonitor =
         },
       });
 stallMonitor?.start();
+// Each open job keeps a workspace of its agents and processes (AP-D049).
+const jobWorkspaces =
+  agentPlatform === undefined
+    ? undefined
+    : new JobWorkspaceSync({
+        core: agentPlatform,
+        repository,
+        onError: (_projectId, error) =>
+          app.log.warn(
+            {
+              timestamp: new Date().toISOString(),
+              event: "job_workspace.sync_failed",
+              ...safeErrorFields(error),
+            },
+            "job workspace sync failed",
+          ),
+      });
 const closeAgents = async (): Promise<void> => {
+  jobWorkspaces?.close();
   holdMonitor?.close();
   stallMonitor?.close();
   sharedProcesses?.close();
@@ -325,6 +346,7 @@ try {
   throw error;
 }
 app.addHook("onClose", closeAgents);
+jobWorkspaces?.start();
 agentSocket?.useErrorSink((tool, error) =>
   app.log.warn(
     {

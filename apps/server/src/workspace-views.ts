@@ -29,6 +29,9 @@ interface WorkspaceViewRow {
   layout_json: string | null;
   active_pane_id: string | null;
   version: number;
+  /** v24 (AP-D049); absent while the v21 migration itself runs. */
+  job_goal_id?: string | null;
+  job_members_json?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -134,6 +137,77 @@ export class WorkspaceViewStore {
       .prepare("SELECT COUNT(*) FROM workspace_views WHERE project_id = ?")
       .pluck()
       .get(projectId) as number;
+  }
+
+  /** The Panes Naru already placed in a job workspace (AP-D049), so it never places them again. */
+  jobMembers(projectId: string, viewId: string): string[] {
+    const serialized = this.#database
+      .prepare("SELECT job_members_json FROM workspace_views WHERE project_id = ? AND id = ?")
+      .pluck()
+      .get(projectId, viewId) as string | null | undefined;
+    if (serialized === null || serialized === undefined) return [];
+    const parsed = JSON.parse(serialized) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
+  }
+
+  /** A job workspace (AP-D049) with the Panes Naru placed in it. */
+  insertJob(input: {
+    readonly projectId: string;
+    readonly goalId: string;
+    readonly name: string;
+    readonly layout: WorkspaceViewLayoutNode | null;
+    readonly activePaneId: string | null;
+    readonly members: readonly string[];
+    readonly now: string;
+  }): string {
+    const id = this.insert(input);
+    this.#database
+      .prepare(
+        `UPDATE workspace_views SET kind = 'job', job_goal_id = ?, job_members_json = ?
+          WHERE id = ?`,
+      )
+      .run(input.goalId, JSON.stringify(input.members), id);
+    return id;
+  }
+
+  /** Naru's own change to a job workspace: its layout and the Panes it has placed (AP-D049). */
+  updateJob(
+    projectId: string,
+    viewId: string,
+    expectedVersion: number,
+    next: {
+      readonly layout: WorkspaceViewLayoutNode | null;
+      readonly activePaneId: string | null;
+      readonly members: readonly string[];
+    },
+    now: string,
+  ): boolean {
+    return (
+      this.#database
+        .prepare(
+          `UPDATE workspace_views
+              SET schema_version = ?, layout_json = ?, active_pane_id = ?, job_members_json = ?,
+                  version = version + 1, updated_at = ?
+            WHERE project_id = ? AND id = ? AND version = ? AND kind = 'job'`,
+        )
+        .run(
+          WORKSPACE_VIEW_LAYOUT_SCHEMA_VERSION,
+          next.layout === null ? null : JSON.stringify(next.layout),
+          next.activePaneId,
+          JSON.stringify(next.members),
+          now,
+          projectId,
+          viewId,
+          expectedVersion,
+        ).changes === 1
+    );
+  }
+
+  /** Naru removes a job workspace when its job completes; its Panes are not touched. */
+  deleteJob(projectId: string, viewId: string): void {
+    this.#database
+      .prepare("DELETE FROM workspace_views WHERE project_id = ? AND id = ? AND kind = 'job'")
+      .run(projectId, viewId);
   }
 
   insert(input: {
@@ -242,20 +316,26 @@ export class WorkspaceViewStore {
   delete(projectId: string, viewId: string, expectedVersion: number): boolean {
     return (
       this.#database
-        .prepare("DELETE FROM workspace_views WHERE project_id = ? AND id = ? AND version = ?")
+        .prepare(
+          `DELETE FROM workspace_views
+            WHERE project_id = ? AND id = ? AND version = ? AND kind = 'user'`,
+        )
         .run(projectId, viewId, expectedVersion).changes === 1
     );
   }
 }
 
 function mapView(row: WorkspaceViewRow): WorkspaceView {
-  if (row.kind !== "user") throw new Error(`Unknown workspace kind ${row.kind}.`);
+  if (row.kind !== "user" && row.kind !== "job") {
+    throw new Error(`Unknown workspace kind ${row.kind}.`);
+  }
   if (row.schema_version !== WORKSPACE_VIEW_LAYOUT_SCHEMA_VERSION) {
     throw new Error(`Unsupported workspace layout schema version ${row.schema_version}.`);
   }
   return {
     id: row.id,
-    kind: "user",
+    kind: row.kind,
+    jobGoalId: row.job_goal_id ?? null,
     name: row.name,
     layout:
       row.layout_json === null

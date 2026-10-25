@@ -179,6 +179,7 @@ export class ManagedAgentSupervisor implements RuntimeChannelHandlers, Orchestra
       readonly projectId: string;
       readonly role: AgentSession["role"];
       readonly runtime?: "claude" | "codex";
+      readonly taskId?: string;
     },
   ): Promise<AgentSession> {
     const replayed = this.#core.commandRecorded(context.actor, context.idempotencyKey);

@@ -164,6 +164,43 @@ describe("ProjectCatalogService", () => {
     }
   });
 
+  it("leaves out a worktree Naru made for a job and gives it no Panes (AP-D049)", async () => {
+    const fixture = await createFixture();
+    try {
+      const repositoryPath = await createGitRepository(fixture.root, "repository");
+      const primary = await fixture.catalog.register(repositoryPath, "Repository");
+      const linkedPath = join(fixture.root, "repository-tags-0001");
+      runGit(repositoryPath, ["worktree", "add", "-b", "naru/tags-0001", linkedPath]);
+      const worktree = await fixture.catalog.register(await realpath(linkedPath), "tags", {
+        panes: false,
+      });
+      expect(fixture.repository.getWorkspace(worktree.id)).toMatchObject({
+        panes: [],
+        layout: null,
+        views: [],
+      });
+      // A worktree the person connected shows like before.
+      expect((await fixture.catalog.list())[0]?.targets).toHaveLength(2);
+
+      fixture.repository.agentPlatform.insertWorktree({
+        projectId: worktree.id,
+        parentProjectId: primary.id,
+        taskId: null,
+        branch: "naru/tags-0001",
+        createdByAgentSessionId: null,
+        createdAt: new Date().toISOString(),
+      });
+      const groups = await fixture.catalog.list();
+      expect(groups).toHaveLength(1);
+      // Neither connected nor offered to connect.
+      expect(groups[0]?.targets).toEqual([
+        expect.objectContaining({ registration: "connected", projectId: primary.id }),
+      ]);
+    } finally {
+      fixture.repository.close();
+    }
+  });
+
   it("keeps non-Git folders standalone and rejects paths not currently discovered", async () => {
     const fixture = await createFixture();
     try {
