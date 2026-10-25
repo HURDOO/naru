@@ -453,3 +453,23 @@ sandbox(stand-in Claude SDK와 stand-in Claude TUI)에서 `.local/ap-t22/agent-p
 - Pane 머리의 "끼어들기/놓기" 표시는 작업공간 board를 5초마다 읽어서, 채팅에서 붙잡거나 놓은 뒤 최대 5초 늦게 바뀐다. 전부터
   있던 지연이고 서버 상태는 바로 바뀐다.
 - 실제 Codex에 차례 중 보내면 진행 중 차례에 합쳐진다(VALIDATION.md). 테스트 앱에 올린 뒤 실제 Claude·Codex로 확인한다.
+
+# AP-T23 2단계 검증: 맡긴 일 작업공간과 작업 위치 (AP-D049)
+
+- 날짜: 2026-10-25. 격리 UI sandbox(Node 24), 저장소의 Playwright Chromium. 검사 script는 `.local/ap-d049/job-workspace.mjs`(git
+  밖). `@sample PLAN …`으로 작업자 둘·리뷰어 하나가 일하는 일을 만들고 확인했다.
+
+| 항목                                                                                                             | 근거                           | 결과     |
+| ---------------------------------------------------------------------------------------------------------------- | ------------------------------ | -------- |
+| 일을 맡기면 세로 목록 "맡긴 일" 아래에 그 일의 작업공간이 생기고, 열면 작업자 1·작업자 2·리뷰어 1이 함께 보임    | Playwright, sandbox            | **PASS** |
+| 맡긴 일 작업공간 편집에는 지우기가 없고 "일을 완료하면 함께 정리됩니다"를 보임(휴대폰 폭에서는 숨김)             | 같은 검사                      | **PASS** |
+| 키보드로 맡긴 일 작업공간에 닿고 focus 표시가 보임                                                               | 같은 검사                      | **PASS** |
+| 768·360 화면: 목록과 연 화면, 가로 넘침 0, 콘솔 오류 0(로그인 전 401 하나는 기존)                                | 같은 검사                      | **PASS** |
+| `spawn_agent`의 task·worktree 프로젝트로 작업 위치를 정하고, 그 에이전트와 그 에이전트 프로세스의 cwd가 worktree | `agent-job-workspaces.test.ts` | **PASS** |
+| 작업공간이 첫 Pane과 함께 생기고, 새 Pane은 한 번만 넣고, 사람이 뺀 Pane은 다시 넣지 않고, 일 완료 때 정리됨     | 같은 테스트                    | **PASS** |
+| 두 일에 속한 에이전트는 두 작업공간에 보이고, 오케스트레이터는 빠짐. 지우기 API는 409                            | 같은 테스트                    | **PASS** |
+| Naru가 만든 worktree는 프로젝트 목록에서 빠지고(연결 제안도 없음) 기본 Pane이 없음                               | `project-catalog.test.ts`      | **PASS** |
+| 배치 규칙(에이전트는 옆, 프로세스는 아래), DB v24, SKILL.md가 지침과 같음                                        | domain·database·skill 테스트   | **PASS** |
+| format, lint, typecheck, vitest 전체(1087 통과, 7 skip)                                                          | 명령 결과                      | **PASS** |
+
+- 실제 Claude·Codex가 worktree에서 시작하는 것은 테스트 앱에 올린 뒤 확인한다. sandbox의 계획은 worktree를 만들지 않는다.

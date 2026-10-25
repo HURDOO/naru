@@ -328,6 +328,17 @@ AP-T17의 목록·상세 카드 화면을 Figma 시안 v1 구조로 바꿨다. �
     layout에 접힌 채 더해져, legacy layout은 계속 모든 Pane을 담는다.
   - 관제실과 흐름의 에이전트 이름: `GET /api/agent/board`의 `paneNames`(사람이 바꾼 이름)가 있으면 그
     이름을 쓴다.
+- 맡긴 일 작업공간(AP-D049, DB v24):
+  - `workspace_views.kind = job`, `job_goal_id`, `job_members_json`(Naru가 이미 넣은 Pane).
+  - 소속은 core의 `jobWorkspaceMembers`가 정한다. 열린 일마다 그 일의 작업자·리뷰어 Pane, 그다음 공유 프로세스 Pane이다.
+  - `JobWorkspaceSync`(`agent-runtime/job-workspaces.ts`)는 core 이벤트가 난 프로젝트를 다음 event loop에서 맞춘다.
+    project가 없는 이벤트와 30초마다 도는 확인은 에이전트가 있는 모든 프로젝트를 맞춘다.
+  - 실제 반영은 `NaruRepository.syncJobWorkspaceViews`가 한다. 작업공간을 만들고, 새 Pane을 넣고(domain
+    `addToJobView`), 열려 있지 않은 일의 작업공간을 지운다. Pane은 건드리지 않는다.
+  - 작업 위치: `agent_sessions.work_project_id`. `getPaneContext`가 그 에이전트 Pane과 그 에이전트가 띄운 공유
+    프로세스 Pane의 `projectPath`를 그 worktree로 준다. Host 명령의 cwd, runner plan, Claude hook의 cwd 확인이
+    모두 이 값을 쓴다.
+  - Naru가 만든 worktree는 `createProject(..., { panes: false })`로 연결하고 `/api/project-groups`에서 뺀다.
 - 화면 조건: agent API를 제공하는 server(`NARU_AGENT_PLATFORM=1`)에서만 새 화면을 켠다. 그렇지 않으면 가로
   탭 화면 그대로다(e2e가 이 화면을 지킨다).
 - 위쪽 메뉴(`MainNav`): `관제실 | 작업공간 | 흐름`, 관제실의 숫자 배지와 "나를 기다림 N". 처음 여는 화면은
@@ -336,8 +347,9 @@ AP-T17의 목록·상세 카드 화면을 Figma 시안 v1 구조로 바꿨다. �
   - 대화는 관제실 위에 열리는 화면으로도 남는다. 메뉴를 누르면 닫힌다. 작업공간의 에이전트 Pane은 AP-D039로
     대화를 보인다(아래).
 - 작업공간 화면(`WorkspaceScreen`, lazy):
-  - 세로 목록: project 이름(누르면 프로젝트 메뉴), 작업공간들(배치 그림, Pane 수), 작업공간 추가, 구분선,
-    개별 Pane(이름, `나`/`에이전트`와 상태, 쓰는 사람 표시, ⋯ 메뉴).
+  - 세로 목록: project 이름(누르면 프로젝트 메뉴), 작업공간들(배치 그림, Pane 수), 작업공간 추가, "맡긴 일"
+    작업공간들, 구분선, 개별 Pane(이름, `나`/`에이전트`와 상태, 쓰는 사람 표시, ⋯ 메뉴). 맡긴 일 작업공간은
+    편집에서 지우기 대신 "일을 완료하면 함께 정리됩니다"를 보인다.
   - 1101px 이상은 목록이 왼쪽에 늘 있다. 601~1100px은 목록을 서랍으로 연다. 600px 이하는 목록과 연
     화면을 번갈아 보여 주고, 위쪽 메뉴로 들어오면 목록부터 보인다.
   - 작업공간 화면: 이름, Pane 넣기(새 Pane 또는 이미 있는 Pane), 편집, 집중·분할 보기. 집중 보기와 휴대폰은

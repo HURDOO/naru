@@ -1207,3 +1207,38 @@ job`)에 들어가고, 머리줄에 작업 브랜치를 보인다.
 - 남은 위험:
   - 사람과 오케스트레이터의 메시지가 한 대화에 섞인다. 막아야 하면 사람이 끼어들기를 누른다.
   - (3)은 naru-agent 계약과 DB를 바꾸므로 테스트 앱 반영 때 데이터 마이그레이션 승인과 Host 재시작이 따른다.
+
+## AP-D049. 맡긴 일 작업공간과 작업 위치의 구현 기준
+
+- 상태: accepted (2026-10-25, AP-T23 2단계 구현 기준). AP-D043의 "구현 때 정할 것"과 AP-D048 (2)의 기준이다.
+  앞의 결정은 고치지 않는다.
+- 소속:
+  - 일의 작업자·리뷰어: 그 일 작업의 담당자와 리뷰어, 그 일을 가리키는 에이전트 위임을 받은 에이전트, `spawn_agent`에
+    그 일의 작업을 받은 에이전트. 오케스트레이터와 정리된 에이전트는 빠진다. 한 에이전트가 두 일에 속하면 두 작업공간
+    모두에 보인다. 일 완료 정리(AP-D036)도 이 소속을 쓴다.
+  - 일의 공유 프로세스: 작업이 그 일의 것인 프로세스, 그리고 작업 없이 그 일의 작업자·리뷰어가 띄운 프로세스.
+- 맡긴 일 작업공간:
+  - `workspace_views.kind = job`, `job_goal_id`. 프로젝트마다 일 하나에 하나이고 이름은 일의 첫 줄이다.
+  - 일에 속한 Pane이 처음 생기면 만들고, 일을 완료하면 지운다. 다시 열어 에이전트가 다시 뜨면 다시 생긴다.
+  - Naru는 새로 속한 Pane을 더한다. 에이전트는 옆에, 프로세스는 아래에 놓는다. 한 번 넣은 Pane은 기억하고
+    (`job_members_json`), 사람이 빼거나 옮겨도 다시 넣지 않는다.
+  - 사람은 이름과 배치를 바꿀 수 있고 지우지는 못한다. 일을 완료하면 정리된다.
+  - 사람이 만든 작업공간 32개 한도와 따로 32개까지다.
+- 작업 위치:
+  - `spawn_agent`에 `task_id`(선택)를 더한다. 주면 그 에이전트는 그 작업의 일에 속하고, 그 작업의 worktree가 있으면
+    거기서 시작한다(`agent_sessions.work_project_id`). 리뷰어도 같다. worktree가 없으면 프로젝트에서 시작한다.
+  - 오케스트레이터가 Naru가 만든 worktree를 `project_id`로 주면 부모 프로젝트의 에이전트로 만들고 그 worktree에서
+    시작한다. Pane은 부모 프로젝트에 있다.
+  - 작업 위치는 처음 정한 뒤 바꾸지 않는다(Claude 대화 기록이 cwd별로 저장됨). 그 에이전트가 띄운 공유 프로세스도 같은
+    위치에서 시작한다. 이미 있는 에이전트는 그대로다.
+- 표시: Naru가 만든 worktree는 프로젝트 목록(`/api/project-groups`)에서 빠진다. 새로 만들 때 기본 Pane과 작업공간을
+  만들지 않는다. 이미 있는 worktree 프로젝트의 Pane은 그대로 둔다. 지우는 것은 데이터 변경이라 배포 때 따로 묻는다.
+- 계약(모두 추가형):
+  - naru-agent v1 `AgentSession.taskId`, `workProjectId`. 없으면 null이다.
+  - MCP `spawn_agent.task_id`.
+  - `WorkspaceView.kind`에 `job`을 더하고 `jobGoalId`를 둔다. `Workspace.views`는 최대 64개다.
+  - 이전 화면은 kind `job`을 읽지 못한다. server와 web은 같은 artifact로 함께 올라간다. 열려 있던 탭은 새로 고치면 된다.
+- 마이그레이션 v24: `agent_sessions.task_id`, `agent_sessions.work_project_id`, `workspace_views.job_goal_id`,
+  `workspace_views.job_members_json`. 모두 null을 허용하는 추가 열이다.
+  - 적용 뒤 Naru가 뜨면 열린 일마다 작업공간을 만든다. 기존 Pane과 사람이 만든 작업공간은 바꾸지 않는다.
+  - 되돌릴 때는 업그레이드 전 자동 백업을 쓴다.
