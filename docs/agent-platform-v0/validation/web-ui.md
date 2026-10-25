@@ -473,3 +473,23 @@ sandbox(stand-in Claude SDK와 stand-in Claude TUI)에서 `.local/ap-t22/agent-p
 | format, lint, typecheck, vitest 전체(1087 통과, 7 skip)                                                          | 명령 결과                      | **PASS** |
 
 - 실제 Claude·Codex가 worktree에서 시작하는 것은 테스트 앱에 올린 뒤 확인한다. sandbox의 계획은 worktree를 만들지 않는다.
+
+# AP-T23 3단계 검증: 확인 요청 확장 (AP-D050)
+
+- 날짜: 2026-10-25. 격리 UI sandbox(Node 24), 저장소의 Playwright Chromium. 검사 script는 `.local/ap-d050/check-request.mjs`(git
+  밖). sandbox의 대역 SDK에 `CHECK`(체크리스트·첨부가 있는 확인 요청)와 `FIX`(피드백 뒤 다음 차수)를 더했다.
+
+| 항목                                                                                                                | 근거                           | 결과     |
+| ------------------------------------------------------------------------------------------------------------------- | ------------------------------ | -------- |
+| 작업자의 확인 요청이 대화 카드에 체크리스트, 첨부(미리보기 서버, URL, 문서), [진행]과 함께 보임                     | Playwright, sandbox            | **PASS** |
+| 체크는 화면에만 남고("1/2 · 참고용") 닫지 않음. URL은 새 탭(noopener), 프로세스는 그 Pane을 엶                      | 같은 검사                      | **PASS** |
+| 채팅 피드백 뒤 에이전트가 같은 요청을 고쳐 2차로 올리고, 카드·창이 새 내용과 "2차"를 보임                           | 같은 검사                      | **PASS** |
+| 창에서 키보드로 [진행]을 누르면 "진행"으로 닫히고 카드가 닫힌 상태가 됨. 360px 넘침 0, 768px 표시                   | 같은 검사                      | **PASS** |
+| 일 연결: 지정한 일, 막힌 작업의 일, 시작할 때 받은 작업의 일, 하나뿐인 열린 일. 오케스트레이터는 지정·막힌 작업만   | `agent-handoff-checks.test.ts` | **PASS** |
+| 첨부: 다른 프로젝트의 프로세스 거부, 상대 경로만, http·https만. 파일·문서는 작업 위치에서 읽히는지 확인한 뒤에 기록 | 같은 테스트                    | **PASS** |
+| 차수: 요청한 에이전트만, 열린 요청만, 재시도는 같은 차수, `handoff.updated` 한 번                                   | 같은 테스트                    | **PASS** |
+| format, lint, typecheck, vitest 전체(1092 통과, 7 skip), DB v25, SKILL.md가 지침과 같음                             | 명령 결과                      | **PASS** |
+
+- focus 표시는 전역 `button:focus-visible` 규칙을 따른다. 검사가 focus를 코드로 줘서 outline 값은 `none`으로 읽혔다(AP-D048
+  검증과 같음).
+- 파일·문서 첨부는 경로만 보인다. 작업 위치에서 여는 것은 4단계의 확인 배치에서 한다.

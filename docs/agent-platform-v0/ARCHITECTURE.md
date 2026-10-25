@@ -339,6 +339,13 @@ AP-T17의 목록·상세 카드 화면을 Figma 시안 v1 구조로 바꿨다. �
     프로세스 Pane의 `projectPath`를 그 worktree로 준다. Host 명령의 cwd, runner plan, Claude hook의 cwd 확인이
     모두 이 값을 쓴다.
   - Naru가 만든 worktree는 `createProject(..., { panes: false })`로 연결하고 `/api/project-groups`에서 뺀다.
+- 확인 요청(AP-D050, DB v25): handoff의 `jobGoalId`·`round`·`updatedAt`과 payload의 `checklist`·`attachments`.
+  - core `requestHandoff`가 일을 정하고(`#handoffJob`) 첨부 프로세스를 확인한다. 파일·문서 첨부는 MCP 도구가
+    기록 전에 `AgentWorkspace.checkAttachments`로 요청한 에이전트의 작업 위치에서 읽히는지 확인한다.
+  - `update_handoff`(core `updateHandoff`)는 요청한 에이전트의 다음 차수다. 이벤트 `handoff.updated`는 사람에게 알림으로
+    가고 오케스트레이터를 깨우지 않는다.
+  - 화면: `AgentInbox`의 `CheckDetails`(체크리스트·첨부)와 `ProceedButton`([진행] = 답 "진행")을 질문 창과 대화 속
+    질문 카드(`AgentChat`의 `AskCard`)가 같이 쓴다. 열린 카드는 지금 내용(차수)을 보인다.
 - 화면 조건: agent API를 제공하는 server(`NARU_AGENT_PLATFORM=1`)에서만 새 화면을 켠다. 그렇지 않으면 가로
   탭 화면 그대로다(e2e가 이 화면을 지킨다).
 - 위쪽 메뉴(`MainNav`): `관제실 | 작업공간 | 흐름`, 관제실의 숫자 배지와 "나를 기다림 N". 처음 여는 화면은
