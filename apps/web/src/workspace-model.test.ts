@@ -7,6 +7,7 @@ import type { AgentBoard } from "./api";
 import {
   addPaneToView,
   activeViewPaneId,
+  applyViewChanges,
   nextViewName,
   ownerLabel,
   ownerOf,
@@ -170,6 +171,25 @@ describe("workspaces in the list (AP-D027, AP-D031)", () => {
     });
     const filled = addPaneToView(onlyPlaces, id(3));
     expect(viewPaneIds(filled.layout)).toEqual([id(3)]);
+  });
+
+  it("makes this device's changes again over a newer save, leaving out what no longer fits", () => {
+    // Naru added a process below while this device chose a Pane and resized a split (AP-D049).
+    const newer = addPaneToView({ ...view(), version: 3 }, id(1));
+    const changes = [
+      (current: WorkspaceView) => ({ ...current, activePaneId: id(1) }),
+      () => {
+        throw new Error("the split is gone");
+      },
+      (current: WorkspaceView) => ({ ...current, name: "확인" }),
+    ];
+    expect(applyViewChanges(newer, changes)).toMatchObject({
+      version: 3,
+      name: "확인",
+      activePaneId: id(1),
+      layout: newer.layout,
+    });
+    expect(applyViewChanges(newer, [])).toBe(newer);
   });
 
   it("finds the active Pane and names new workspaces and empty places", () => {

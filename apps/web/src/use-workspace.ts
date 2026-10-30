@@ -10,6 +10,7 @@ import { isPaneCollapsed, resizeSplit, setPaneCollapsed, visiblePaneIds } from "
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiFailure, type NaruApi } from "./api";
 import { mergePaneRuntimeSnapshot, mergeWorkspaceRuntimeSnapshot } from "./pane-runtime";
+import { applyViewChanges, type ViewChange } from "./workspace-model";
 
 const SAVE_DEBOUNCE_MS = 300;
 
@@ -22,6 +23,8 @@ interface PendingWorkspaceSave {
 interface PendingViewSave {
   projectId: string;
   view: WorkspaceView;
+  /** This device's changes since the last save, to make again over a newer saved workspace. */
+  changes: readonly ViewChange[];
 }
 
 interface WorkspaceController {
@@ -128,25 +131,44 @@ export function useWorkspace(
       const [next] = pendingViewsRef.current.values();
       if (next === undefined) return true;
       pendingViewsRef.current.delete(next.view.id);
+      const save = (view: WorkspaceView, version: number): Promise<Workspace> =>
+        api.saveWorkspaceView(next.projectId, view.id, {
+          version,
+          name: view.name,
+          layout: view.layout,
+          activePaneId: view.activePaneId,
+        });
+      const settle = (saved: Workspace): void => {
+        // Later local changes to this workspace now build on what was saved.
+        const savedView = saved.views?.find((view) => view.id === next.view.id);
+        const later = pendingViewsRef.current.get(next.view.id);
+        if (later !== undefined && savedView !== undefined) {
+          later.view = applyViewChanges(savedView, later.changes);
+        }
+        if (workspaceRef.current?.projectId === saved.projectId) accept(saved);
+      };
       const request = (async (): Promise<boolean> => {
         try {
-          const saved = await api.saveWorkspaceView(next.projectId, next.view.id, {
-            version: next.view.version,
-            name: next.view.name,
-            layout: next.view.layout,
-            activePaneId: next.view.activePaneId,
-          });
-          // Later local changes to this workspace now build on the saved version.
-          const savedView = saved.views?.find((view) => view.id === next.view.id);
-          const later = pendingViewsRef.current.get(next.view.id);
-          if (later !== undefined && savedView !== undefined) {
-            later.view = { ...later.view, version: savedView.version };
-          }
-          if (workspaceRef.current?.projectId === saved.projectId) accept(saved);
+          settle(await save(next.view, next.view.version));
           return true;
         } catch (error) {
-          pendingViewsRef.current.clear();
           const conflict = error instanceof ApiFailure && error.code === "LAYOUT_CONFLICT";
+          if (conflict) {
+            // Another save came first, such as Naru adding a job's new Pane to its workspace
+            // (AP-D049): make this device's changes again over it, once.
+            try {
+              const latest = await api.workspace(next.projectId);
+              const base = latest.views?.find((view) => view.id === next.view.id);
+              if (base !== undefined) {
+                const view = applyViewChanges(base, next.changes);
+                settle(view === base ? latest : await save(view, base.version));
+                return true;
+              }
+            } catch {
+              // Reload below and ask the person to make the change again.
+            }
+          }
+          pendingViewsRef.current.clear();
           try {
             const latest = await api.workspace(next.projectId);
             if (workspaceRef.current?.projectId === latest.projectId) accept(latest);
@@ -336,7 +358,12 @@ export function useWorkspace(
       workspaceRef.current = next;
       setWorkspace(next);
       if (!writableRef.current) return;
-      pendingViewsRef.current.set(viewId, { projectId: next.projectId, view: changed });
+      const earlier = pendingViewsRef.current.get(viewId);
+      pendingViewsRef.current.set(viewId, {
+        projectId: next.projectId,
+        view: changed,
+        changes: [...(earlier?.changes ?? []), change],
+      });
       if (viewTimerRef.current !== null) clearTimeout(viewTimerRef.current);
       viewTimerRef.current = setTimeout(() => {
         viewTimerRef.current = null;

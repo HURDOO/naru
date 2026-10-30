@@ -115,6 +115,23 @@ export function nextViewName(views: readonly WorkspaceView[]): string {
 }
 
 /** Adds a Pane next to the active one (or alone in an empty workspace); keeps it if present. */
+/** A change a device makes to a workspace, kept so it can be made again over a newer save. */
+export type ViewChange = (view: WorkspaceView) => WorkspaceView;
+
+/** Makes changes again in order; one that no longer fits the workspace is left out. */
+export function applyViewChanges(
+  view: WorkspaceView,
+  changes: readonly ViewChange[],
+): WorkspaceView {
+  return changes.reduce((current, change) => {
+    try {
+      return change(current);
+    } catch {
+      return current;
+    }
+  }, view);
+}
+
 export function addPaneToView(view: WorkspaceView, paneId: string): WorkspaceView {
   if (viewContainsPane(view.layout, paneId)) return { ...view, activePaneId: paneId };
   const target = view.activePaneId ?? viewPaneIds(view.layout).at(-1) ?? null;
