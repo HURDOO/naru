@@ -164,9 +164,30 @@ describe("WebPushNotificationService", () => {
       });
       expect(options.urgency).toBe("high");
 
+      // A job's result report reaches the same devices, with IDs only (AP-D052).
+      sender.mockClear();
+      const goalId = randomUUID();
+      service.notifyJobReport({ projectId, goalId });
+      await service.close();
+      expect(sender).toHaveBeenCalledTimes(2);
+      const [, reportBody, reportOptions] = sender.mock.calls[0] as [
+        unknown,
+        string,
+        { urgency: string },
+      ];
+      expect(JSON.parse(reportBody)).toEqual({
+        version: 1,
+        type: "job-report",
+        eventId: expect.any(String) as string,
+        projectId,
+        goalId,
+      });
+      expect(reportOptions.urgency).toBe("high");
+
       here = true;
       sender.mockClear();
       service.notifyHandoff({ projectId, handoffId: randomUUID(), kind: "product-decision" });
+      service.notifyJobReport({ projectId, goalId });
       await service.close();
       expect(sender).not.toHaveBeenCalled();
     } finally {

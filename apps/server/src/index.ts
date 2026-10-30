@@ -38,8 +38,10 @@ import { ProjectCatalogService } from "./project-catalog.js";
 import { ProjectDocumentReader } from "./project-documents.js";
 import { ProjectFileService } from "./project-files.js";
 import { HoldMonitor } from "./agent-runtime/hold-monitor.js";
+import { JobReportMonitor } from "./agent-platform/job-reports.js";
 import { StallMonitor } from "./agent-platform/stalls.js";
 import { JobWorkspaceSync } from "./agent-runtime/job-workspaces.js";
+import { answersHttp, privateIPv4 } from "./agent-runtime/lan-address.js";
 import { LeaseManager } from "./lease.js";
 import type { NaruSessionFacade } from "./session-facade.js";
 
@@ -235,6 +237,7 @@ agentSocket?.useRuntime({
         },
       }),
   ...(agentWorkspace === undefined ? {} : { workspace: agentWorkspace }),
+  network: { privateAddress: () => privateIPv4(), answers: (url) => answersHttp(url) },
 });
 const leaseManager = new LeaseManager();
 const holdMonitor =
@@ -290,6 +293,21 @@ const stallMonitor =
         },
       });
 stallMonitor?.start();
+// A job whose work is done without a result report asks its orchestrator for one (AP-D052).
+const jobReports =
+  agentPlatform === undefined || managedAgents === undefined
+    ? undefined
+    : new JobReportMonitor({
+        core: agentPlatform,
+        working: (agentSessionId) => {
+          try {
+            return managedAgents.runtimeState(agentSessionId).turnActive;
+          } catch {
+            return false;
+          }
+        },
+      });
+jobReports?.start();
 // Each open job keeps a workspace of its agents and processes (AP-D049).
 const jobWorkspaces =
   agentPlatform === undefined
@@ -311,6 +329,7 @@ const closeAgents = async (): Promise<void> => {
   jobWorkspaces?.close();
   holdMonitor?.close();
   stallMonitor?.close();
+  jobReports?.close();
   sharedProcesses?.close();
   wakeups?.close();
   managedAgents?.close();

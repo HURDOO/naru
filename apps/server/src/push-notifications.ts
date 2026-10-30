@@ -5,12 +5,14 @@ import type {
   PushClearPayload,
   PushConfiguration,
   PushHandoffPayload,
+  PushJobReportPayload,
   PushNotificationPayload,
   PushStallPayload,
 } from "@naru/contracts";
 import {
   PushClearPayloadSchema,
   PushHandoffPayloadSchema,
+  PushJobReportPayloadSchema,
   PushStallPayloadSchema,
   PushNotificationPayloadSchema,
 } from "@naru/contracts";
@@ -54,6 +56,8 @@ export interface PushNotificationService {
     readonly projectId: string;
     readonly cause: PushStallPayload["cause"];
   }): void;
+  /** A job's result was reported for the person to check (AP-D052). */
+  notifyJobReport?(input: { readonly projectId: string; readonly goalId: string }): void;
   close(): Promise<void>;
 }
 
@@ -203,12 +207,36 @@ export class WebPushNotificationService implements PushNotificationService {
     this.#track(this.#deliverHandoff(payload, `stall-${input.projectId}`));
   }
 
+  notifyJobReport(input: { readonly projectId: string; readonly goalId: string }): void {
+    if (this.config === undefined) return;
+    const eventId = randomUUID();
+    const inactivityDelayMinutes = this.repository.getPushInactivityDelayMinutes();
+    if (this.hasRecentlyActiveClient(inactivityDelayMinutes)) {
+      this.eventSink?.("info", "push.suppressed", {
+        eventId,
+        projectId: input.projectId,
+        eventKind: "job-report",
+        reason: "active_client",
+        inactivityDelayMinutes,
+      });
+      return;
+    }
+    const payload = PushJobReportPayloadSchema.parse({
+      version: 1,
+      type: "job-report",
+      eventId,
+      projectId: input.projectId,
+      goalId: input.goalId,
+    });
+    this.#track(this.#deliverHandoff(payload, `job-${input.goalId}`));
+  }
+
   async close(): Promise<void> {
     await Promise.allSettled([...this.#pending]);
   }
 
   async #deliverHandoff(
-    payload: PushHandoffPayload | PushStallPayload,
+    payload: PushHandoffPayload | PushStallPayload | PushJobReportPayload,
     topic: string = (payload as PushHandoffPayload).handoffId,
   ): Promise<void> {
     await Promise.all(
@@ -278,7 +306,12 @@ export class WebPushNotificationService implements PushNotificationService {
 
   async #send(
     subscription: PushSubscriptionDeliveryRecord,
-    payload: PushNotificationPayload | PushClearPayload | PushHandoffPayload | PushStallPayload,
+    payload:
+      | PushNotificationPayload
+      | PushClearPayload
+      | PushHandoffPayload
+      | PushStallPayload
+      | PushJobReportPayload,
     projectId: string,
     urgency: "normal" | "high",
   ): Promise<void> {

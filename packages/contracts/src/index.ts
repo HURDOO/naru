@@ -278,6 +278,18 @@ export const PushStallPayloadSchema = z
   .strict();
 export type PushStallPayload = z.infer<typeof PushStallPayloadSchema>;
 
+/** A job's orchestrator reported its result for the person to check (AP-D052). */
+export const PushJobReportPayloadSchema = z
+  .object({
+    version: z.literal(1),
+    type: z.literal("job-report"),
+    eventId: z.string().uuid(),
+    projectId: z.string().uuid(),
+    goalId: z.string().uuid(),
+  })
+  .strict();
+export type PushJobReportPayload = z.infer<typeof PushJobReportPayloadSchema>;
+
 export const PUSH_CLEAR_MAX_ALERT_EVENT_IDS = 32;
 
 /** Tells a device to close the listed alerts of a project whose attention states were resolved. */

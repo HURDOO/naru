@@ -9,6 +9,8 @@
 //   DEMO: starts a shared process and asks for a manual test; SLOW: a long turn
 //   CHECK: a check request with a checklist and attachments; FIX in a later reply sends its next
 //   round (AP-D050)
+//   REPORT (with PLAN FINISH), or Naru's job.report_requested: serves the result on the internal
+//   network and reports it with report_job_result (AP-D052)
 //   with PLAN (AP-D034): QUIET workers never ask (the team can stall), LIVE workers stay on one
 //   tool call for a while, MISDELEGATE sends a review the wrong way and records the refusal,
 //   FINISH marks every task done at once
@@ -189,6 +191,72 @@ async function mainOrchestrator(options, goal, origin) {
   );
 }
 
+/** AP-D052: serve the merged result on the internal network and report it for the person. */
+async function reportJob(options, goalId) {
+  think("맡긴 일이 끝났다. 병합본을 내부망에 띄우고, 사람이 확인할 순서와 정할 것을 보고한다.");
+  const cwd = options?.cwd ?? process.cwd();
+  mkdirSync(join(cwd, "preview"), { recursive: true });
+  writeFileSync(
+    join(cwd, "preview", "index.html"),
+    '<!doctype html><meta charset="utf-8"><title>로그인</title><h1>passkey로 로그인</h1>',
+  );
+  writeFileSync(
+    join(cwd, "preview", "tags.html"),
+    '<!doctype html><meta charset="utf-8"><title>태그</title><ul><li>astro (7)</li><li>naru (5)</li></ul>',
+  );
+  const port = 41000 + Math.floor(Math.random() * 8000);
+  const started = await act(options, "start_process", {
+    purpose: "결과 미리보기",
+    command: `python3 -m http.server ${port} --bind 0.0.0.0 --directory preview`,
+    ports: [port],
+    keep: "keep",
+  });
+  if (started?.id === undefined) return false;
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    await sleep(1500);
+    const report = await act(options, "report_job_result", {
+      job_goal_id: goalId,
+      summary:
+        "로그인 화면을 passkey로 바꾸고 세션 API와 등록을 나눠 만들었습니다. 병합본을 내부망에 띄워 두었습니다.",
+      check: { kind: "process", process_id: started.id, path: "/" },
+      test_flow: [
+        { action: "로그인 화면 열기", link: "/", expect: "비밀번호 칸 없이 passkey 버튼만 보인다" },
+        { action: "태그 목록 열기", link: "/tags.html", expect: "글이 많은 태그가 위에 온다" },
+        { action: "휴대폰에서 같은 주소 열기", expect: "글자가 잘리지 않는다" },
+      ],
+      decisions: [
+        {
+          question: "세션 만료를 30분으로 둘까요?",
+          context: "지금은 30분 동안 쓰지 않으면 다시 로그인해야 합니다.",
+          options: [
+            { label: "30분 그대로", description: "지금 설정" },
+            { label: "2시간", description: "덜 자주 로그인합니다" },
+          ],
+          recommended: "30분 그대로",
+        },
+        {
+          question: "예전 비밀번호 로그인 화면을 지울까요?",
+          options: [
+            { label: "지우기", description: "쓰는 곳이 없습니다" },
+            { label: "숨겨 두기", description: "설정에서 다시 켤 수 있게 둡니다" },
+          ],
+          recommended: "지우기",
+        },
+      ],
+      changed: ["로그인 화면에서 비밀번호 입력 제거", "세션 API(발급·갱신·만료)", "passkey 등록"],
+      verified: ["단위 테스트 12개 통과", "리뷰어: 정확성·의도 통과"],
+      notes: ["원격 저장소에는 올리지 않았습니다"],
+    });
+    if (report?.id !== undefined) {
+      answer(
+        "결과를 보고했습니다. 관제실의 결과 확인에서 직접 열어 보고, 정할 것 두 가지를 골라 주세요.",
+      );
+      return true;
+    }
+  }
+  return false;
+}
+
 async function plan(options, goal, origin, projectId) {
   think("요구를 화면, 세션, 등록, 통합 검증으로 나누고 의존 관계를 정한다.");
   tool("Glob", { pattern: "src/**/*.ts" }, "src/app.ts\nsrc/login.ts\nsrc/session.ts");
@@ -247,6 +315,7 @@ async function plan(options, goal, origin, projectId) {
       });
     }
     answer("나눈 일을 모두 끝냈습니다.");
+    if (goal.includes("REPORT")) await reportJob(options, origin.id);
     return;
   }
   const quiet = goal.includes("QUIET");
@@ -383,7 +452,16 @@ export function query({ prompt, options }) {
               : (delegated.origins.find((item) => item.id === latest.originUserInstructionId) ??
                 latest);
       }
-      if (role === "main-orchestrator" && origin !== undefined) {
+      const reportRequests = [
+        ...new Set(
+          [...text.matchAll(/job\.report_requested subject=([0-9a-f-]{36})/gu)].map(
+            (match) => match[1],
+          ),
+        ),
+      ];
+      if (role === "project-orchestrator" && reportRequests.length > 0) {
+        for (const goalId of reportRequests) await reportJob(options, goalId);
+      } else if (role === "main-orchestrator" && origin !== undefined) {
         think("목표에 나온 프로젝트를 찾고, 프로젝트마다 오케스트레이터에게 계획부터 맡긴다.");
         await mainOrchestrator(options, goal, origin);
       } else if (goal.includes("PLAN") && origin !== undefined) {

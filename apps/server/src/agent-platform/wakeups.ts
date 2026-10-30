@@ -264,6 +264,9 @@ const INFORMATIONAL_EVENTS: ReadonlySet<AgentEventType> = new Set([
   "job.reopened",
   // An agent's next round of its own request is for the person (AP-D050).
   "handoff.updated",
+  // A result report is for the person; changes they ask for wake through their instruction (AP-D052).
+  "job.reported",
+  "job.follow_up",
 ]);
 const NOTABLE_PROCESS_STATES = new Set<unknown>(["failed", "unknown"]);
 
@@ -329,6 +332,9 @@ function relevantTo(
       return core.eventConcernsAgent(event, orchestrator.id);
     case "agent_session.hold_released":
       return event.subjectId === orchestrator.id;
+    // A global job no project took: its report is the main orchestrator's to give (AP-D052).
+    case "job.report_requested":
+      return event.projectId === null;
     default:
       return false;
   }

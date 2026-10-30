@@ -8,6 +8,11 @@ import {
   HANDOFF_ATTACHMENT_LIMIT,
   HandoffAttachmentSchema,
   HandoffKindSchema,
+  HandoffOptionSchema,
+  JOB_DECISION_LIMIT,
+  JOB_TEST_STEP_LIMIT,
+  JobReportCheckSchema,
+  JobTestStepSchema,
   NARU_AGENT_LIMITS,
   ReviewKindSchema,
   ReviewVerdictSchema,
@@ -21,7 +26,12 @@ import {
   type InstructionScope,
   type SharedProcess,
 } from "@naru/contracts/naru-agent/v1";
-import { AgentPlatformError, type AgentPlatformCore, type CommandContext } from "./core.js";
+import {
+  AgentPlatformError,
+  type AgentPlatformCore,
+  type CommandContext,
+  type JobReportCheckInput,
+} from "./core.js";
 
 /**
  * Runtime-backed operations (AP-D004 L2/L3) that need the Host or a runtime, not only Core. Absent
@@ -75,6 +85,11 @@ export interface AgentToolRuntime {
       projectId: string | null,
       attachments: readonly HandoffAttachment[],
     ): Promise<void>;
+  };
+  /** This computer on the internal network, where the person opens a job's result (AP-D052). */
+  readonly network?: {
+    privateAddress(): string | null;
+    answers(url: string): Promise<boolean>;
   };
 }
 
@@ -248,6 +263,85 @@ async function requestHandoff(
     payload,
     ...(input.job_goal_id === undefined ? {} : { jobGoalId: input.job_goal_id }),
   });
+}
+
+/**
+ * Where the person opens a reported result (AP-D052): a shared process gets this computer's
+ * internal-network address and its port; an address must answer before the report is recorded, so
+ * the person never gets a link that does not open.
+ */
+async function resolveCheck(
+  core: AgentPlatformCore,
+  actor: Actor,
+  runtime: AgentToolRuntime | undefined,
+  check:
+    | { kind: "process"; process_id: string; path?: string | undefined; port?: number | undefined }
+    | { kind: "url"; url: string }
+    | { kind: "command"; command: string }
+    | { kind: "file"; path: string },
+): Promise<{ readonly url: string | null; readonly checkedAt: string | null }> {
+  if (check.kind === "command") return { url: null, checkedAt: null };
+  if (check.kind === "file") {
+    const parsed = JobReportCheckSchema.parse(check);
+    if (parsed.kind === "file") {
+      const session =
+        actor.kind === "agent" ? core.getAgentSession(actor, actor.agentSessionId) : null;
+      await runtime?.workspace?.checkAttachments(actor, session?.projectId ?? null, [
+        { kind: "file", path: parsed.path },
+      ]);
+    }
+    return { url: null, checkedAt: null };
+  }
+  const network = runtime?.network;
+  if (network === undefined) {
+    throw new AgentPlatformError(
+      "AGENT_RUNTIME_UNAVAILABLE",
+      "Naru cannot check addresses here; report a command or a file to check instead.",
+    );
+  }
+  let url: string;
+  if (check.kind === "process") {
+    const process = core.getSharedProcess(actor, check.process_id);
+    const port = check.port ?? process.ports[0];
+    if (port === undefined) {
+      throw new AgentPlatformError(
+        "AGENT_INVALID_REFERENCE",
+        "The process declares no port; pass `port`, or start it with its port in `ports`.",
+      );
+    }
+    const host = network.privateAddress();
+    if (host === null) {
+      throw new AgentPlatformError(
+        "AGENT_RUNTIME_UNAVAILABLE",
+        "This computer has no internal-network address; report a command or a file instead.",
+      );
+    }
+    const path = check.path === undefined || check.path === "" ? "/" : check.path;
+    if (!path.startsWith("/") || path.startsWith("//")) {
+      throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "`path` starts with a single /.");
+    }
+    url = `http://${host}:${port}${path}`;
+    if (!(await network.answers(url))) {
+      throw new AgentPlatformError(
+        "AGENT_INVALID_STATE",
+        `Nothing answers at ${url}. Serve the merged result bound to 0.0.0.0 (or ${host}), not ` +
+          "localhost, so the user can open it from another device; then report again.",
+      );
+    }
+  } else {
+    url = check.url;
+    const host = URL.canParse(url) ? new URL(url).hostname : "";
+    if (host === "localhost" || host.startsWith("127.") || host === "[::1]" || host === "0.0.0.0") {
+      throw new AgentPlatformError(
+        "AGENT_INVALID_REFERENCE",
+        "A localhost address opens only on this computer; serve it on the internal network.",
+      );
+    }
+    if (!(await network.answers(url))) {
+      throw new AgentPlatformError("AGENT_INVALID_STATE", `Nothing answers at ${url}.`);
+    }
+  }
+  return { url, checkedAt: new Date().toISOString() };
 }
 
 function ownProject(core: AgentPlatformCore, actor: Actor, projectId: string | undefined): string {
@@ -513,6 +607,85 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
     "Withdraw a handoff you requested that is no longer needed.",
     z.strictObject({ handoff_id: Id }),
     (core, context, input) => core.cancelHandoff(context, { handoffId: input.handoff_id }),
+  ),
+  writeTool(
+    "report_job_result",
+    "Once a job's work is merged, report its result for the user to check, the way you would end " +
+      "your own work: summary, where to check, the test steps you recommend (each with a link and " +
+      "what to expect), the decisions the user must make (options and your recommendation), what " +
+      "changed, what agents verified, and notes. `check` is required. By default serve the merged " +
+      "result from a shared process bound to 0.0.0.0 and give its process_id and path; Naru makes " +
+      "the internal-network address and checks that it answers. Use a command or a file only when " +
+      "the result is not something to open in a browser.",
+    z.strictObject({
+      job_goal_id: Id.describe("The job: the user's goal instruction id."),
+      summary: Text().describe("Two or three sentences on what is done, for the user."),
+      check: z.discriminatedUnion("kind", [
+        z.strictObject({
+          kind: z.literal("process"),
+          process_id: Id,
+          path: z.string().trim().max(1_024).optional().describe("Path to open, such as /tags."),
+          port: z.number().int().min(1).max(65_535).optional(),
+        }),
+        z.strictObject({ kind: z.literal("url"), url: z.string().trim().max(1_024) }),
+        z.strictObject({ kind: z.literal("command"), command: Text(1_024) }),
+        z.strictObject({ kind: z.literal("file"), path: z.string().trim().max(1_024) }),
+      ]),
+      test_flow: z
+        .array(JobTestStepSchema)
+        .min(1)
+        .max(JOB_TEST_STEP_LIMIT)
+        .describe("Steps in order; `link` is a path on the check address or a whole address."),
+      decisions: z
+        .array(
+          z.strictObject({
+            question: Text(NARU_AGENT_LIMITS.titleCharacters),
+            context: z.string().trim().max(NARU_AGENT_LIMITS.listItemCharacters).optional(),
+            options: z.array(HandoffOptionSchema).min(2).max(6),
+            recommended: Text(NARU_AGENT_LIMITS.titleCharacters).describe("One option's label."),
+          }),
+        )
+        .max(JOB_DECISION_LIMIT)
+        .optional(),
+      changed: List.optional(),
+      verified: List.optional(),
+      notes: List.optional(),
+    }),
+    async (core, context, input, runtime) => {
+      const check: JobReportCheckInput =
+        input.check.kind === "process"
+          ? {
+              kind: "process",
+              processId: input.check.process_id,
+              ...(input.check.path === undefined || input.check.path === ""
+                ? {}
+                : { path: input.check.path }),
+            }
+          : input.check;
+      const report = {
+        goalId: input.job_goal_id,
+        summary: input.summary,
+        check,
+        testFlow: input.test_flow,
+        changed: input.changed ?? [],
+        verified: input.verified ?? [],
+        notes: input.notes ?? [],
+        decisions: (input.decisions ?? []).map((decision) => ({
+          question: decision.question,
+          ...(decision.context === undefined ? {} : { context: decision.context }),
+          options: decision.options,
+          recommended: decision.recommended,
+        })),
+      };
+      if (core.commandRecorded(context.actor, context.idempotencyKey)) {
+        return core.reportJob(context, report, { url: null, checkedAt: null });
+      }
+      return core.reportJob(
+        context,
+        report,
+        await resolveCheck(core, context.actor, runtime, input.check),
+      );
+    },
   ),
   readTool(
     "get_handoff_status",

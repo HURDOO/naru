@@ -1,6 +1,27 @@
 import type { DatabaseMigration } from "../database.js";
 
 /**
+ * v26 (AP-D052): an orchestrator's result report for a round of a job, for the person to check.
+ * A new table; no row changes.
+ */
+export const AGENT_JOB_REPORTS_MIGRATION: DatabaseMigration = {
+  version: 26,
+  migrate(database) {
+    database.exec(`
+      CREATE TABLE agent_job_reports (
+        id TEXT PRIMARY KEY,
+        goal_instruction_id TEXT NOT NULL REFERENCES agent_instructions(id) ON DELETE CASCADE,
+        round INTEGER NOT NULL CHECK (round > 0),
+        reported_by TEXT NOT NULL,
+        report_json TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX agent_job_reports_goal ON agent_job_reports(goal_instruction_id, created_at);
+    `);
+  },
+};
+
+/**
  * v25 (AP-D050): the job a handoff belongs to, its round and when its agent last updated it.
  * Existing handoffs are round 1 of no job.
  */

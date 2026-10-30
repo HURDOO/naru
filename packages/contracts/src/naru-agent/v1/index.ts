@@ -279,6 +279,73 @@ export const HandoffSchema = z.strictObject({
 });
 export type Handoff = z.infer<typeof HandoffSchema>;
 
+/** An http or https address. */
+const HttpUrl = Reference.url().refine((url) => /^https?:\/\//iu.test(url), "http or https only.");
+/** A path on the result's address, such as `/tags/astro`. */
+const UrlPath = z
+  .string()
+  .trim()
+  .min(1)
+  .max(NARU_AGENT_LIMITS.referenceCharacters)
+  .refine(
+    (path) =>
+      path.startsWith("/") &&
+      !path.startsWith("//") &&
+      ![...path].some((character) => character.charCodeAt(0) < 0x21),
+    "A path starting with /.",
+  );
+
+/**
+ * Where the person opens a job's result (AP-D052). The default is the merged result served by a
+ * shared process on the internal network; Naru makes its address from the host's private address
+ * and the process's port, and checks that it answers before the report is recorded.
+ */
+export const JobReportCheckSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("process"),
+    processId: Id,
+    path: UrlPath.optional(),
+    url: HttpUrl,
+  }),
+  z.strictObject({ kind: z.literal("url"), url: HttpUrl }),
+  z.strictObject({ kind: z.literal("command"), command: Reference }),
+  z.strictObject({ kind: z.literal("file"), path: RelativePath }),
+]);
+export type JobReportCheck = z.infer<typeof JobReportCheckSchema>;
+
+/** One step of the test the reporting agent recommends: what to do, where, and what to expect. */
+export const JobTestStepSchema = z.strictObject({
+  action: z.string().trim().min(1).max(NARU_AGENT_LIMITS.listItemCharacters),
+  /** A path on the check address, or a whole http(s) address. */
+  link: z.union([UrlPath, HttpUrl]).optional(),
+  expect: z.string().trim().min(1).max(NARU_AGENT_LIMITS.listItemCharacters),
+});
+export type JobTestStep = z.infer<typeof JobTestStepSchema>;
+export const JOB_TEST_STEP_LIMIT = 12;
+export const JOB_DECISION_LIMIT = 6;
+
+/**
+ * An orchestrator's result report for one round of a job (AP-D052), in the order the person reads
+ * it. Decisions it asked the person are product-decision handoffs of the job.
+ */
+export const JobReportSchema = z.strictObject({
+  id: Id,
+  goalId: Id,
+  round: z.number().int().positive(),
+  reportedBy: Id,
+  summary: z.string().trim().min(1).max(NARU_AGENT_LIMITS.freeTextCharacters),
+  check: JobReportCheckSchema,
+  /** When Naru saw the check address answer; null for a command or a file. */
+  checkedAt: Timestamp.nullable(),
+  testFlow: z.array(JobTestStepSchema).min(1).max(JOB_TEST_STEP_LIMIT),
+  changed: TextList,
+  verified: TextList,
+  notes: TextList,
+  decisionHandoffIds: z.array(Id).max(JOB_DECISION_LIMIT),
+  createdAt: Timestamp,
+});
+export type JobReport = z.infer<typeof JobReportSchema>;
+
 export const ReviewKindSchema = z.enum(["correctness", "intent"]);
 export const ReviewVerdictSchema = z.enum(["pass", "needs-changes", "fail"]);
 export const ReviewSchema = z.strictObject({
@@ -345,6 +412,12 @@ export const AgentEventTypeSchema = z.enum([
   /** The person completed a job, or reopened it for another round (AP-D036). */
   "job.completed",
   "job.reopened",
+  /** An orchestrator reported a job's result for the person to check (AP-D052). */
+  "job.reported",
+  /** A job's work is done without a result report: Naru, or the person, asks for one (AP-D052). */
+  "job.report_requested",
+  /** The person asked for changes to a job that is still open (AP-D052). */
+  "job.follow_up",
 ]);
 export type AgentEventType = z.infer<typeof AgentEventTypeSchema>;
 
@@ -431,6 +504,7 @@ export const AgentCommandNameSchema = z.enum([
   "pane.open",
   "workspace.worktree",
   "task.merge",
+  "job.report",
 ]);
 export type AgentCommandName = z.infer<typeof AgentCommandNameSchema>;
 
@@ -457,6 +531,7 @@ export const AGENT_ROLE_COMMANDS: Readonly<Record<AgentRole, readonly AgentComma
     "handoff.request",
     "handoff.cancel",
     "handoff.update",
+    "job.report",
   ],
   "project-orchestrator": [
     "state.read",
@@ -479,6 +554,7 @@ export const AGENT_ROLE_COMMANDS: Readonly<Record<AgentRole, readonly AgentComma
     "pane.open",
     "workspace.worktree",
     "task.merge",
+    "job.report",
     ...PROCESS_COMMANDS,
   ],
   worker: [
@@ -640,6 +716,9 @@ export const ReopenJobRequestSchema = z.strictObject({
   verbatim: z.string().trim().min(1).max(NARU_AGENT_LIMITS.instructionCharacters),
   idempotencyKey: IdempotencyKeySchema,
 });
+
+/** The person asks for changes to an open job after reading its result (AP-D052). */
+export const FollowUpJobRequestSchema = ReopenJobRequestSchema;
 
 /** Writer generation the browser last saw; a stale one is fenced (INV-05). */
 const WriterGeneration = z.number().int().positive();

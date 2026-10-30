@@ -11,6 +11,7 @@ import {
   type Instruction,
   type InstructionScope,
   type IntentContract,
+  type JobReport,
   type Plan,
   type Review,
   type Run,
@@ -18,6 +19,7 @@ import {
   HandoffPayloadSchema,
   HandoffResolutionSchema,
   IntentContractBodySchema,
+  JobReportSchema,
 } from "@naru/contracts/naru-agent/v1";
 import { z } from "zod";
 
@@ -1292,6 +1294,75 @@ export class AgentPlatformStore {
         JSON.stringify(state.retiredAgentSessionIds),
         state.updatedAt,
       );
+  }
+
+  // Job result reports (AP-D052) --------------------------------------------------------------
+
+  insertJobReport(report: JobReport): void {
+    this.#database
+      .prepare(
+        `INSERT INTO agent_job_reports (
+           id, goal_instruction_id, round, reported_by, report_json, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        report.id,
+        report.goalId,
+        report.round,
+        report.reportedBy,
+        JSON.stringify(report),
+        report.createdAt,
+      );
+  }
+
+  getJobReport(id: string): JobReport | null {
+    const json = this.#database
+      .prepare("SELECT report_json FROM agent_job_reports WHERE id = ?")
+      .pluck()
+      .get(id) as string | undefined;
+    return json === undefined ? null : JobReportSchema.parse(JSON.parse(json));
+  }
+
+  /** A job's reports, oldest first. */
+  listJobReports(goalId: string): JobReport[] {
+    return (
+      this.#database
+        .prepare(
+          `SELECT report_json FROM agent_job_reports WHERE goal_instruction_id = ?
+           ORDER BY created_at, rowid`,
+        )
+        .pluck()
+        .all(goalId) as string[]
+    ).map((json) => JobReportSchema.parse(JSON.parse(json)));
+  }
+
+  /** The newest report of each job. */
+  listLatestJobReports(goalIds: readonly string[]): JobReport[] {
+    if (goalIds.length === 0) return [];
+    return (
+      this.#database
+        .prepare(
+          `SELECT report_json FROM agent_job_reports AS report
+           WHERE goal_instruction_id IN (${goalIds.map(() => "?").join(", ")})
+             AND NOT EXISTS (
+               SELECT 1 FROM agent_job_reports AS later
+               WHERE later.goal_instruction_id = report.goal_instruction_id
+                 AND (later.created_at > report.created_at
+                   OR (later.created_at = report.created_at AND later.rowid > report.rowid))
+             )`,
+        )
+        .pluck()
+        .all(...goalIds) as string[]
+    ).map((json) => JobReportSchema.parse(JSON.parse(json)));
+  }
+
+  /** Every handoff of a job, oldest first (AP-D052 shows its questions and checks). */
+  listJobHandoffs(goalId: string): Handoff[] {
+    return (
+      this.#database
+        .prepare("SELECT * FROM agent_handoffs WHERE job_goal_id = ? ORDER BY created_at")
+        .all(goalId) as HandoffRow[]
+    ).map(handoffFromRow);
   }
 
   /** Agents the completion of any job cleaned up, so another job's reopening may bring them back. */

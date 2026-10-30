@@ -9,6 +9,7 @@ import {
   CleanupAgentsRequestSchema,
   CompleteJobRequestSchema,
   CreateHumanInstructionRequestSchema,
+  FollowUpJobRequestSchema,
   CreateManagedAgentRequestSchema,
   IdempotentRequestSchema,
   ReopenJobRequestSchema,
@@ -291,6 +292,35 @@ export function registerAgentPlatformRoutes(
       { actor: HUMAN, idempotencyKey: input.idempotencyKey },
       id,
       input.verbatim,
+    );
+  });
+
+  /** Everything a job left, for the person to read before completing it (AP-D052). */
+  app.get("/api/agent/jobs/:id/record", (request) => {
+    guards.requireSession(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    return core.getJobRecord(HUMAN, id);
+  });
+
+  /** The person asks for changes to an open job after reading its result (AP-D052). */
+  app.post("/api/agent/jobs/:id/follow-up", (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    const input = FollowUpJobRequestSchema.parse(request.body);
+    return core.followUpJob(
+      { actor: HUMAN, idempotencyKey: input.idempotencyKey },
+      { goalId: id, verbatim: input.verbatim },
+    );
+  });
+
+  /** The person asks the job's orchestrators for its result report again (AP-D052). */
+  app.post("/api/agent/jobs/:id/report-request", (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    const input = IdempotentRequestSchema.parse(request.body);
+    return core.requestJobReport(
+      { actor: HUMAN, idempotencyKey: input.idempotencyKey },
+      { goalId: id },
     );
   });
 

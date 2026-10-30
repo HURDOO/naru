@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   AGENT_ROLE_COMMANDS,
   AgentTaskStatusSchema,
+  JobReportSchema,
   NARU_AGENT_LIMITS,
   StallCauseSchema,
   WORKER_TASK_STATUSES,
@@ -24,6 +25,9 @@ import {
   type Instruction,
   type InstructionScope,
   type IntentContract,
+  type JobReport,
+  type JobReportCheck,
+  type JobTestStep,
   type Plan,
   type ProjectStall,
   type Review,
@@ -1794,6 +1798,11 @@ export class AgentPlatformCore {
     const states = new Map(
       this.#store.listJobStates(goals.map((goal) => goal.id)).map((state) => [state.goalId, state]),
     );
+    const reports = new Map(
+      this.#store
+        .listLatestJobReports(goals.map((goal) => goal.id))
+        .map((report) => [report.goalId, report]),
+    );
     const now = Date.parse(this.#timestamp());
     const jobs: AgentJob[] = [];
     for (const goal of goals) {
@@ -1816,24 +1825,16 @@ export class AgentPlatformCore {
           ].filter((id): id is string => id !== null),
         ),
       ];
-      const state = states.get(goal.id);
-      jobs.push({
-        goal,
-        projectIds,
-        delegatedAt: delegations[0]?.createdAt ?? null,
-        followUps,
-        round: state?.round ?? 1,
-        completedAt: state?.completedAt ?? null,
-        cleanedUpAgentSessionIds: state?.completedAt ? state.retiredAgentSessionIds : [],
-        tasks: tasks.map((task) => {
-          const verdicts: AgentJob["tasks"][number]["reviews"] = {};
-          for (const review of this.#store.listReviews(task.id)) {
-            verdicts[review.kind] = { verdict: review.verdict, at: review.createdAt };
-          }
-          const runs = this.#store.listRuns(task.id);
-          return { task, reviews: verdicts, latestRun: runs.at(-1) ?? null };
+      jobs.push(
+        this.#jobView(goal, {
+          projectIds,
+          delegations,
+          followUps,
+          tasks,
+          state: states.get(goal.id),
+          report: reports.get(goal.id),
         }),
-      });
+      );
       if (jobs.length === 12) break;
     }
     return jobs;
@@ -2036,6 +2037,381 @@ export class AgentPlatformCore {
       .map((event) => this.#store.getAgentSession(event.subjectId))
       .filter((agent): agent is AgentSession => agent !== null && !agent.retiredAt);
     return { instruction, resumed };
+  }
+
+  /** One job as the screens show it (AP-D034, AP-D036, AP-D052). */
+  #jobView(
+    goal: Instruction,
+    work: {
+      readonly projectIds: readonly string[];
+      readonly delegations: readonly Instruction[];
+      readonly followUps: readonly Instruction[];
+      readonly tasks: readonly AgentTask[];
+      readonly state: JobState | undefined;
+      readonly report: JobReport | undefined;
+    },
+  ): AgentJob {
+    const round = work.state?.round ?? 1;
+    const requested = this.#store
+      .listCorrelatedEvents(goal.id, "job.report_requested")
+      .filter((event) => event.data.round === round)
+      .at(-1);
+    return {
+      goal,
+      projectIds: work.projectIds,
+      delegatedAt: work.delegations[0]?.createdAt ?? null,
+      followUps: work.followUps,
+      round,
+      completedAt: work.state?.completedAt ?? null,
+      cleanedUpAgentSessionIds: work.state?.completedAt ? work.state.retiredAgentSessionIds : [],
+      report: work.report !== undefined && work.report.round === round ? work.report : null,
+      reportRequestedAt: requested?.createdAt ?? null,
+      tasks: work.tasks.map((task) => {
+        const verdicts: AgentJob["tasks"][number]["reviews"] = {};
+        for (const review of this.#store.listReviews(task.id)) {
+          verdicts[review.kind] = { verdict: review.verdict, at: review.createdAt };
+        }
+        const runs = this.#store.listRuns(task.id);
+        return { task, reviews: verdicts, latestRun: runs.at(-1) ?? null };
+      }),
+    };
+  }
+
+  /**
+   * Everything a job left, for the person to read before completing it (AP-D052): its rounds, its
+   * tasks with their runs, reviews and artifacts, its questions and checks, and its result reports.
+   */
+  getJobRecord(actor: Actor, goalId: string): JobRecord {
+    this.#requireHuman(actor);
+    const { goal, tasks, delegations } = this.#jobWork(goalId);
+    const work = this.#store.listGoalWork([goal.id]);
+    const followUps = work.followUps.map((item) => item.instruction);
+    const reports = this.#store.listJobReports(goal.id);
+    const projectIds = [
+      ...new Set(
+        [
+          scopeProjectId(goal.scope),
+          ...tasks.map((task) => task.projectId),
+          ...delegations.map((delegation) => scopeProjectId(delegation.scope)),
+        ].filter((id): id is string => id !== null),
+      ),
+    ];
+    const planIds = [
+      ...new Set(tasks.flatMap((task) => (task.planId === null ? [] : [task.planId]))),
+    ];
+    return {
+      job: this.#jobView(goal, {
+        projectIds,
+        delegations,
+        followUps,
+        tasks,
+        state: this.#store.getJobState(goal.id) ?? undefined,
+        report: reports.at(-1),
+      }),
+      delegations,
+      plans: planIds
+        .map((id) => this.#store.getPlan(id))
+        .filter((plan): plan is Plan => plan !== null),
+      tasks: tasks.map((task) => ({
+        task,
+        runs: this.#store.listRuns(task.id),
+        reviews: this.#store.listReviews(task.id),
+        artifacts: this.#store.listArtifacts(task.id),
+        mergeGate: this.mergeGate(actor, task.id),
+      })),
+      handoffs: this.#store.listJobHandoffs(goal.id),
+      reports,
+    };
+  }
+
+  /**
+   * An orchestrator reports a job's result for the person to check (AP-D052). Where to check was
+   * resolved and seen to answer before this (the MCP tool); decisions become product-decision
+   * handoffs of the job, so they are answered the way every question is.
+   */
+  reportJob(
+    context: CommandContext,
+    input: JobReportInput,
+    /** What Naru made of `input.check`; not part of the command, so a retry stays the same. */
+    checked: { readonly url: string | null; readonly checkedAt: string | null },
+  ): JobReport {
+    if (context.actor.kind !== "agent") {
+      throw new AgentPlatformError("AGENT_ROLE_DENIED", "An orchestrator reports a job.");
+    }
+    const reporter = this.#requireAgentSession(context.actor.agentSessionId);
+    const projectId = reporter.role === "main-orchestrator" ? null : reporter.projectId;
+    this.#authorize(context.actor, "job.report", projectId);
+    return this.#command(
+      context,
+      "job.report",
+      input,
+      "job_report",
+      (events) => {
+        const { goal, tasks, delegations } = this.#jobWork(input.goalId);
+        if (projectId !== null && !this.#jobTouches(goal, tasks, delegations, projectId)) {
+          throw notFound("job");
+        }
+        const state = this.#store.getJobState(goal.id);
+        if (state?.completedAt) {
+          throw new AgentPlatformError("AGENT_INVALID_STATE", "The job is already completed.");
+        }
+        if (input.check.kind === "process") {
+          if (checked.url === null) {
+            throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "The process has no address.");
+          }
+          const process = this.#requireSharedProcess(input.check.processId);
+          const own =
+            projectId === null
+              ? this.#jobTouches(goal, tasks, delegations, process.projectId)
+              : this.#inAgentProject(reporter, process.projectId);
+          if (!own) throw notFound("shared process");
+          if (process.status !== "running" && process.status !== "starting") {
+            throw new AgentPlatformError("AGENT_INVALID_STATE", "The process is not running.");
+          }
+        }
+        const now = this.#timestamp();
+        const decisionHandoffIds: string[] = [];
+        for (const decision of input.decisions) {
+          if (!decision.options.some((option) => option.label === decision.recommended)) {
+            throw new AgentPlatformError(
+              "AGENT_INVALID_REFERENCE",
+              "A decision recommends one of its options.",
+            );
+          }
+          const handoff: Handoff = {
+            id: this.#newId(),
+            projectId,
+            kind: "product-decision",
+            status: "open",
+            requestedBy: context.actor,
+            payload: {
+              reason:
+                decision.context === undefined || decision.context.trim() === ""
+                  ? decision.question
+                  : `${decision.question}\n\n${decision.context}`,
+              blockingTaskIds: [],
+              independentWorkToContinue: [],
+              options: [...decision.options],
+              recommendation: decision.recommended,
+              risks: [],
+              preparedEnvironment: [],
+              resumeCondition: "결과 확인에서 고르면 전합니다.",
+            },
+            resolution: null,
+            jobGoalId: goal.id,
+            round: 1,
+            createdAt: now,
+            updatedAt: null,
+            resolvedAt: null,
+          };
+          this.#store.insertHandoff(handoff);
+          decisionHandoffIds.push(handoff.id);
+          events.push({
+            type: "handoff.requested",
+            projectId,
+            subjectId: handoff.id,
+            correlationId: goal.id,
+            // The person hears of the report itself, not of each question in it.
+            data: { kind: handoff.kind, blockingTasks: 0, report: true },
+          });
+        }
+        const round = state?.round ?? 1;
+        const report = JobReportSchema.parse({
+          id: this.#newId(),
+          goalId: goal.id,
+          round,
+          reportedBy: reporter.id,
+          summary: input.summary,
+          check:
+            input.check.kind === "process"
+              ? {
+                  kind: "process",
+                  processId: input.check.processId,
+                  ...(input.check.path === undefined ? {} : { path: input.check.path }),
+                  url: checked.url,
+                }
+              : input.check,
+          checkedAt: checked.checkedAt,
+          testFlow: input.testFlow,
+          changed: input.changed,
+          verified: input.verified,
+          notes: input.notes,
+          decisionHandoffIds,
+          createdAt: now,
+        });
+        this.#store.insertJobReport(report);
+        events.push({
+          type: "job.reported",
+          projectId: scopeProjectId(goal.scope) ?? projectId,
+          subjectId: goal.id,
+          correlationId: goal.id,
+          data: { round, decisions: decisionHandoffIds.length, check: report.check.kind },
+        });
+        return report.id;
+      },
+      (id) => this.#store.getJobReport(id)!,
+    );
+  }
+
+  /**
+   * Asks for a job's result report (AP-D052): Naru when the job's work is done without one, or the
+   * person. Each project the job touches gets the event, so its orchestrator is woken.
+   */
+  requestJobReport(context: CommandContext, input: { readonly goalId: string }): AgentJob {
+    if (context.actor.kind === "agent") {
+      throw new AgentPlatformError("AGENT_ROLE_DENIED", "Naru or the person asks for a report.");
+    }
+    const goalId = this.#command(
+      context,
+      "job.request_report",
+      input,
+      "job",
+      (events) => {
+        const { goal, tasks, delegations } = this.#jobWork(input.goalId);
+        const state = this.#store.getJobState(goal.id);
+        if (state?.completedAt) {
+          throw new AgentPlatformError("AGENT_INVALID_STATE", "The job is already completed.");
+        }
+        const projects = [
+          ...new Set(
+            [
+              scopeProjectId(goal.scope),
+              ...tasks.map((task) => task.projectId),
+              ...delegations.map((delegation) => scopeProjectId(delegation.scope)),
+            ].filter((id): id is string => id !== null),
+          ),
+        ];
+        for (const projectId of projects.length === 0 ? [null] : projects) {
+          events.push({
+            type: "job.report_requested",
+            projectId,
+            subjectId: goal.id,
+            correlationId: goal.id,
+            data: { round: state?.round ?? 1, by: context.actor.kind },
+          });
+        }
+        return goal.id;
+      },
+      (id) => id,
+    );
+    return this.getJobRecord(HUMAN_ACTOR, goalId).job;
+  }
+
+  /**
+   * Open jobs whose tasks are all finished with no result report for this round and none asked
+   * for yet (AP-D052), with when their last task settled, for Naru to ask once.
+   */
+  jobsAwaitingReport(actor: Actor): JobAwaitingReport[] {
+    if (actor.kind !== "system") {
+      throw new AgentPlatformError("AGENT_ROLE_DENIED", "Only Naru looks for missing reports.");
+    }
+    const goals = this.#store.listHumanGoals(40);
+    const states = new Map(
+      this.#store.listJobStates(goals.map((goal) => goal.id)).map((state) => [state.goalId, state]),
+    );
+    const open = goals.filter((goal) => !states.get(goal.id)?.completedAt);
+    const work = this.#store.listGoalWork(open.map((goal) => goal.id));
+    const reports = new Map(
+      this.#store
+        .listLatestJobReports(open.map((goal) => goal.id))
+        .map((report) => [report.goalId, report]),
+    );
+    const waiting: JobAwaitingReport[] = [];
+    for (const goal of open) {
+      const tasks = work.tasks.filter((item) => item.goalId === goal.id).map((item) => item.task);
+      if (tasks.length === 0 || tasks.some((task) => OPEN_TASK_STATUSES.has(task.status))) continue;
+      const round = states.get(goal.id)?.round ?? 1;
+      if (reports.get(goal.id)?.round === round) continue;
+      const asked = this.#store
+        .listCorrelatedEvents(goal.id, "job.report_requested")
+        .some((event) => event.data.round === round);
+      if (asked) continue;
+      const projectIds = [
+        ...new Set(
+          [scopeProjectId(goal.scope), ...tasks.map((task) => task.projectId)].filter(
+            (id): id is string => id !== null,
+          ),
+        ),
+      ];
+      waiting.push({
+        goalId: goal.id,
+        round,
+        projectIds,
+        settledAt: tasks
+          .map((task) => task.updatedAt)
+          .sort()
+          .at(-1)!,
+      });
+    }
+    return waiting;
+  }
+
+  /**
+   * The person asks for changes to a job that is still open, after reading its result (AP-D052):
+   * recorded verbatim as a user instruction that continues the goal, for its orchestrators. The
+   * job's next round starts, so the result reported before no longer counts.
+   */
+  followUpJob(
+    context: CommandContext,
+    input: { readonly goalId: string; readonly verbatim: string },
+  ): Instruction {
+    this.#requireHuman(context.actor);
+    return this.#command(
+      context,
+      "job.follow_up",
+      input,
+      "instruction",
+      (events) => {
+        const { goal } = this.#jobWork(input.goalId);
+        const state = this.#store.getJobState(goal.id);
+        if (state?.completedAt) {
+          throw new AgentPlatformError("AGENT_INVALID_STATE", "Reopen a completed job instead.");
+        }
+        this.#assertScope(goal.scope);
+        const now = this.#timestamp();
+        const followUp = this.#instruction({
+          scope: goal.scope,
+          author: { kind: "human" },
+          channel: "naru-ui",
+          originUserInstructionId: goal.id,
+          supersedesId: null,
+          verbatim: input.verbatim,
+        });
+        const round = (state?.round ?? 1) + 1;
+        this.#store.saveJobState({
+          goalId: goal.id,
+          round,
+          completedAt: null,
+          retiredAgentSessionIds: state?.retiredAgentSessionIds ?? [],
+          updatedAt: now,
+        });
+        events.push({
+          type: "job.follow_up",
+          projectId: scopeProjectId(goal.scope),
+          subjectId: goal.id,
+          correlationId: followUp.id,
+          data: { round },
+        });
+        events.push(instructionCreated(followUp));
+        return followUp.id;
+      },
+      (id) => this.#requireInstruction(id),
+    );
+  }
+
+  /** Whether a job's goal, tasks or delegations reach a project. */
+  #jobTouches(
+    goal: Instruction,
+    tasks: readonly AgentTask[],
+    delegations: readonly Instruction[],
+    projectId: string | null,
+  ): boolean {
+    return (
+      goal.scope.kind === "global" ||
+      scopeProjectId(goal.scope) === projectId ||
+      tasks.some((task) => task.projectId === projectId) ||
+      delegations.some((delegation) => scopeProjectId(delegation.scope) === projectId)
+    );
   }
 
   /** A person's goal and everything that serves it, across its rounds. */
@@ -2500,12 +2876,7 @@ export class AgentPlatformCore {
   ): string | null {
     if (named !== undefined) {
       const { goal, tasks, delegations } = this.#jobWork(named);
-      const touches =
-        goal.scope.kind === "global" ||
-        scopeProjectId(goal.scope) === projectId ||
-        tasks.some((task) => task.projectId === projectId) ||
-        delegations.some((delegation) => scopeProjectId(delegation.scope) === projectId);
-      if (!touches) throw notFound("job");
+      if (!this.#jobTouches(goal, tasks, delegations, projectId)) throw notFound("job");
       return goal.id;
     }
     const blocking = blockingTaskIds[0];
@@ -3058,7 +3429,8 @@ export class AgentPlatformCore {
       command !== "agent.spawn" &&
       command !== "handoff.request" &&
       command !== "handoff.cancel" &&
-      command !== "handoff.update"
+      command !== "handoff.update" &&
+      command !== "job.report"
     ) {
       throw new AgentPlatformError(
         "AGENT_ROLE_DENIED",
@@ -3394,6 +3766,8 @@ function throwNotFound(what: string): never {
 }
 
 /** Task states with work still to do; a job completes only without them (AP-D036). */
+const HUMAN_ACTOR: Actor = { kind: "human" };
+
 const OPEN_TASK_STATUSES: ReadonlySet<AgentTask["status"]> = new Set([
   "pending",
   "ready",
@@ -3495,6 +3869,10 @@ export interface AgentJob {
   readonly completedAt: string | null;
   /** The agents its completion cleaned up; reopening resumes them. */
   readonly cleanedUpAgentSessionIds: readonly string[];
+  /** The orchestrator's result report for this round; null until it reports (AP-D052). */
+  readonly report: JobReport | null;
+  /** When Naru or the person asked for this round's report; null if nobody asked. */
+  readonly reportRequestedAt: string | null;
   readonly tasks: readonly {
     readonly task: AgentTask;
     /** The latest verdict of each review kind. */
@@ -3503,4 +3881,47 @@ export interface AgentJob {
     >;
     readonly latestRun: Run | null;
   }[];
+}
+
+/** One decision a result report asks the person (AP-D052). */
+export interface JobDecisionInput {
+  readonly question: string;
+  readonly context?: string;
+  readonly options: readonly { readonly label: string; readonly description: string }[];
+  /** The label of the option the orchestrator recommends. */
+  readonly recommended: string;
+}
+
+/** Where to check, as the reporting agent gives it; Naru adds a process's address. */
+export type JobReportCheckInput =
+  | { readonly kind: "process"; readonly processId: string; readonly path?: string }
+  | Exclude<JobReportCheck, { kind: "process" }>;
+
+export interface JobReportInput {
+  readonly goalId: string;
+  readonly summary: string;
+  readonly check: JobReportCheckInput;
+  readonly testFlow: readonly JobTestStep[];
+  readonly changed: readonly string[];
+  readonly verified: readonly string[];
+  readonly notes: readonly string[];
+  readonly decisions: readonly JobDecisionInput[];
+}
+
+/** Everything a job left, for the result screen (AP-D052). */
+export interface JobRecord {
+  readonly job: AgentJob;
+  readonly delegations: readonly Instruction[];
+  readonly plans: readonly Plan[];
+  readonly tasks: readonly AgentTaskDetail[];
+  readonly handoffs: readonly Handoff[];
+  readonly reports: readonly JobReport[];
+}
+
+export interface JobAwaitingReport {
+  readonly goalId: string;
+  readonly round: number;
+  readonly projectIds: readonly string[];
+  /** When its last task last changed. */
+  readonly settledAt: string;
 }

@@ -282,7 +282,8 @@ export async function buildApp(
   const unsubscribeHandoffs = dependencies.agentPlatform?.subscribe((event) => {
     // A new round of a check request asks the person to look again (AP-D050).
     if (event.type !== "handoff.requested" && event.type !== "handoff.updated") return;
-    if (event.projectId === null) return;
+    // Questions asked in a result report come with the report's own alert (AP-D052).
+    if (event.projectId === null || event.data.report === true) return;
     const kind = HandoffKindSchema.safeParse(event.data.kind);
     if (!kind.success) return;
     pushNotifications.notifyHandoff({
@@ -290,6 +291,11 @@ export async function buildApp(
       handoffId: event.subjectId,
       kind: kind.data,
     });
+  });
+  // A job's result report is what the person checks next (AP-D052).
+  const unsubscribeReports = dependencies.agentPlatform?.subscribe((event) => {
+    if (event.type !== "job.reported" || event.projectId === null) return;
+    pushNotifications.notifyJobReport?.({ projectId: event.projectId, goalId: event.subjectId });
   });
   // Work that stands still after its orchestrator was woken reaches the person too (AP-D034).
   const unsubscribeStalls = dependencies.agentPlatform?.subscribe((event) => {
@@ -1745,6 +1751,7 @@ export async function buildApp(
     unsubscribeActivity();
     unsubscribeHandoffs?.();
     unsubscribeStalls?.();
+    unsubscribeReports?.();
     unsubscribeCodexIdentity();
     await pushNotifications.close();
     tlsCertificateManager?.stop();
