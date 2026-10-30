@@ -346,6 +346,15 @@ AP-T17의 목록·상세 카드 화면을 Figma 시안 v1 구조로 바꿨다. �
     가고 오케스트레이터를 깨우지 않는다.
   - 화면: `AgentInbox`의 `CheckDetails`(체크리스트·첨부)와 `ProceedButton`([진행] = 답 "진행")을 질문 창과 대화 속
     질문 카드(`AgentChat`의 `AskCard`)가 같이 쓴다. 열린 카드는 지금 내용(차수)을 보인다.
+- 확인 배치(AP-D051): `check-arrangement.ts`가 board의 열린 요청에서 계산한다. 저장하지 않는다.
+  - 목록의 순서와 "확인 필요"는 `orderJobViews`·`jobChecks`, 개별 Pane 줄의 표시는 `panesWithLooseChecks`가 정한다.
+  - `ViewStage`는 작업공간을 열 때의 요청을 기억한다(`useCheckArrangement`). 그 요청이 열려 있는 동안
+    `checkArrangement`의 배치를 그린다. 요청한 채팅, 첨부 자리(slot `check-attachments`), 프로세스 Pane 순서다.
+  - 첨부 자리는 `CheckAttachments`가 그린다. 파일·문서는 요청한 에이전트의 `workProjectId`(없으면 프로젝트)로
+    `/api/projects/:id/file`·`document`를 읽는다.
+  - 관제실 카드는 `openJobWorkspace`로 그 일의 작업공간을 연다.
+  - 작업공간 저장(`useWorkspace.changeView`)은 이 기기의 변경 함수를 모아 둔다. 409면 새 저장 위에 한 번 다시
+    적용한다.
 - 화면 조건: agent API를 제공하는 server(`NARU_AGENT_PLATFORM=1`)에서만 새 화면을 켠다. 그렇지 않으면 가로
   탭 화면 그대로다(e2e가 이 화면을 지킨다).
 - 위쪽 메뉴(`MainNav`): `관제실 | 작업공간 | 흐름`, 관제실의 숫자 배지와 "나를 기다림 N". 처음 여는 화면은
