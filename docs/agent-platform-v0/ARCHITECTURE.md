@@ -346,6 +346,25 @@ AP-T17의 목록·상세 카드 화면을 Figma 시안 v1 구조로 바꿨다. �
     가고 오케스트레이터를 깨우지 않는다.
   - 화면: `AgentInbox`의 `CheckDetails`(체크리스트·첨부)와 `ProceedButton`([진행] = 답 "진행")을 질문 창과 대화 속
     질문 카드(`AgentChat`의 `AskCard`)가 같이 쓴다. 열린 카드는 지금 내용(차수)을 보인다.
+- 결과 보고와 결과 확인(AP-D052, DB v26):
+  - 저장: `agent_job_reports`(일의 라운드마다 보고 JSON).
+  - core:
+    - `reportJob`이 보고를 기록하고 결정을 product-decision handoff(`jobGoalId`)로 만든다.
+    - `requestJobReport`가 일이 닿는 프로젝트마다 `job.report_requested`를 남긴다.
+    - `followUpJob`은 열린 일을 잇는 사람 지시를 만들고 라운드를 올린다.
+    - `getJobRecord`는 결과 화면이 읽는 일의 기록 전부다.
+  - MCP `report_job_result`: 공유 프로세스면 `lan-address.ts`의 사설 IPv4와 포트로 주소를 만들고 `answersHttp`로 열리는지
+    확인한 뒤 core에 넘긴다. 재시도(같은 idempotency key)는 다시 확인하지 않는다.
+  - `JobReportMonitor`(`agent-platform/job-reports.ts`): 30초마다 보고 없는 끝난 일을 찾는다. 오케스트레이터의 차례가
+    끝나고 90초가 지나면 라운드마다 한 번 보고를 요청한다.
+  - 깨우기: `job.reported`, `job.follow_up`은 정보성이다. `job.report_requested`는 프로젝트의 리드 오케스트레이터를,
+    프로젝트가 없으면 메인 오케스트레이터를 깨운다.
+  - 알림: `job.reported`는 `PushJobReportPayload`로 간다. 보고의 결정 질문은 따로 알리지 않는다(`report: true`).
+  - 화면:
+    - `JobResult`(관제실 위의 결과 화면): 보고 카드, 행동, 작업별 기록, 진행 과정. 진행 과정은 `job-record.ts`의
+      `jobTimeline`이 만든다.
+    - `JobFlow`(흐름 화면의 맡긴 일별 보기): `taskStages`로 단계를 나눈다.
+    - 완료 창은 보고의 미리보기 서버를 끌지 함께 묻는다.
 - 확인 배치(AP-D051): `check-arrangement.ts`가 board의 열린 요청에서 계산한다. 저장하지 않는다.
   - 목록의 순서와 "확인 필요"는 `orderJobViews`·`jobChecks`, 개별 Pane 줄의 표시는 `panesWithLooseChecks`가 정한다.
   - `ViewStage`는 작업공간을 열 때의 요청을 기억한다(`useCheckArrangement`). 그 요청이 열려 있는 동안
