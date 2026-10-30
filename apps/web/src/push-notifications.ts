@@ -1,5 +1,6 @@
 import {
   PushHandoffPayloadSchema,
+  PushJobReportPayloadSchema,
   PushNotificationPayloadSchema,
   PushStallPayloadSchema,
   type PushNotificationPayload,
@@ -23,6 +24,12 @@ export interface HandoffNotificationTarget {
 export interface StallNotificationTarget {
   projectId: string;
   eventId: string;
+}
+
+/** A job's result report (AP-D052): opens that job's result to check. */
+export interface JobReportNotificationTarget {
+  projectId: string;
+  goalId: string;
 }
 
 export function browserSupportsPushNotifications(): boolean {
@@ -145,6 +152,41 @@ export function stallTargetFromLocation(): StallNotificationTarget | null {
   const query = parameters.toString();
   window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
   return { projectId, eventId };
+}
+
+export function jobReportTargetFromLocation(): JobReportNotificationTarget | null {
+  const parameters = new URLSearchParams(window.location.search);
+  const projectId = parameters.get("naruProject");
+  const goalId = parameters.get("naruJob");
+  if (!isUuid(projectId) || !isUuid(goalId)) return null;
+  parameters.delete("naruProject");
+  parameters.delete("naruJob");
+  const query = parameters.toString();
+  window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+  return { projectId, goalId };
+}
+
+export function listenForJobReportTargets(
+  listener: (target: JobReportNotificationTarget) => void,
+): () => void {
+  if (!("serviceWorker" in navigator)) return () => undefined;
+  const receive = (event: MessageEvent<unknown>): void => {
+    if (
+      event.data === null ||
+      typeof event.data !== "object" ||
+      !("type" in event.data) ||
+      event.data.type !== "NARU_PUSH_JOB_REPORT" ||
+      !("payload" in event.data)
+    ) {
+      return;
+    }
+    const parsed = PushJobReportPayloadSchema.safeParse(event.data.payload);
+    if (parsed.success) {
+      listener({ projectId: parsed.data.projectId, goalId: parsed.data.goalId });
+    }
+  };
+  navigator.serviceWorker.addEventListener("message", receive);
+  return () => navigator.serviceWorker.removeEventListener("message", receive);
 }
 
 export function listenForStallTargets(

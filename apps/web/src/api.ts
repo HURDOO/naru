@@ -49,6 +49,7 @@ import type {
   Instruction,
   InstructionScope,
   IntentContract,
+  JobReport,
   Plan,
   ProjectStall,
   Review,
@@ -120,6 +121,20 @@ export interface AgentJob {
   readonly completedAt?: string | null;
   /** The agents its completion cleaned up; reopening resumes them. */
   readonly cleanedUpAgentSessionIds?: readonly string[];
+  /** The orchestrator's result report for this round (AP-D052); absent from older servers. */
+  readonly report?: JobReport | null;
+  /** When Naru or the person asked for this round's report. */
+  readonly reportRequestedAt?: string | null;
+}
+
+/** Everything a job left, for the result screen (`GET /api/agent/jobs/:id/record`, AP-D052). */
+export interface JobRecord {
+  readonly job: AgentJob;
+  readonly delegations: readonly Instruction[];
+  readonly plans: readonly Plan[];
+  readonly tasks: readonly AgentTaskDetail[];
+  readonly handoffs: readonly Handoff[];
+  readonly reports: readonly JobReport[];
 }
 
 /** Why an agent of a job stays when the job completes (AP-D036). */
@@ -635,6 +650,23 @@ export class NaruApi {
       keepAgentSessionIds: keep,
       idempotencyKey: key(),
     });
+  }
+
+  jobRecord(goalId: string): Promise<JobRecord> {
+    return this.#request<JobRecord>(`/api/agent/jobs/${goalId}/record`);
+  }
+
+  /** The person asks for changes to an open job after reading its result (AP-D052). */
+  followUpJob(goalId: string, verbatim: string): Promise<Instruction> {
+    return this.#agentWrite(`/api/agent/jobs/${goalId}/follow-up`, {
+      verbatim,
+      idempotencyKey: key(),
+    });
+  }
+
+  /** The person asks the job's orchestrators for its result report again (AP-D052). */
+  requestJobReport(goalId: string): Promise<AgentJob> {
+    return this.#agentWrite(`/api/agent/jobs/${goalId}/report-request`, { idempotencyKey: key() });
   }
 
   /** The person reopens a completed job with what to do next; its sessions resume. */

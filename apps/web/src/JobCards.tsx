@@ -206,29 +206,63 @@ function JobCard({
           {progress.total === 0
             ? "오케스트레이터가 일을 나누는 중입니다"
             : awaiting
-              ? `작업 ${progress.total}개 모두 끝남 · 완료 확인을 기다립니다`
+              ? job.report === null
+                ? `작업 ${progress.total}개 모두 끝남 · 오케스트레이터의 결과 보고를 기다립니다`
+                : `작업 ${progress.total}개 모두 끝남 · 결과 확인을 기다립니다`
               : settling
                 ? `작업 ${progress.total}개 끝남 · 오케스트레이터가 다음 일이 있는지 보는 중입니다`
                 : `작업 ${progress.total}개 중 ${progress.done}개 완료`}
         </p>
       </div>
-      {awaiting && (
-        <div className="ag-job-complete" role="status">
-          <Icon name="check" size={16} />
-          <p>
-            <strong>모든 작업이 끝났습니다.</strong> 확인하고 완료하면 이 일을 한 작업자와 리뷰어를
-            정리합니다.
-          </p>
-          <button
-            className="ag-button"
-            data-variant="primary"
-            type="button"
-            onClick={() => app.openJob(job, "complete")}
-          >
-            완료하기
-          </button>
-        </div>
-      )}
+      {awaiting &&
+        (job.report === undefined || app.openResult === undefined ? (
+          <div className="ag-job-complete" role="status">
+            <Icon name="check" size={16} />
+            <p>
+              <strong>모든 작업이 끝났습니다.</strong> 확인하고 완료하면 이 일을 한 작업자와
+              리뷰어를 정리합니다.
+            </p>
+            <button
+              className="ag-button"
+              data-variant="primary"
+              type="button"
+              onClick={() => app.openJob(job, "complete")}
+            >
+              완료하기
+            </button>
+          </div>
+        ) : job.report === null ? (
+          <div className="ag-job-complete" data-waiting="true" role="status">
+            <Icon name="clock" size={16} />
+            <p>
+              <strong>결과 보고를 기다립니다.</strong> 오케스트레이터가 확인할 곳과 테스트 순서를
+              정리하고 있습니다.
+            </p>
+            <button
+              className="ag-button"
+              type="button"
+              onClick={() => app.openResult?.(job.goal.id)}
+            >
+              기록 보기
+            </button>
+          </div>
+        ) : (
+          <div className="ag-job-complete" role="status">
+            <Icon name="check" size={16} />
+            <p>
+              <strong>결과 보고가 왔습니다.</strong> 직접 열어 보고 완료하거나 고칠 점을 보내
+              주세요.
+            </p>
+            <button
+              className="ag-button"
+              data-variant="primary"
+              type="button"
+              onClick={() => app.openResult?.(job.goal.id)}
+            >
+              결과 확인
+            </button>
+          </div>
+        ))}
       {stalled.map((project) => (
         <StallBanner key={project.projectId} job={job} project={project} numbers={numbers} />
       ))}
@@ -268,9 +302,20 @@ function JobCard({
               ? ` · 에이전트 ${(job.cleanedUpAgentSessionIds ?? []).length}개 정리함`
               : ""}
           </span>
-          <button className="ag-button" type="button" onClick={() => app.openJob(job, "reopen")}>
-            다시 열기
-          </button>
+          <span className="ag-job-foot-actions">
+            {app.openResult !== undefined && (
+              <button
+                className="ag-link"
+                type="button"
+                onClick={() => app.openResult?.(job.goal.id)}
+              >
+                결과 보기
+              </button>
+            )}
+            <button className="ag-button" type="button" onClick={() => app.openJob(job, "reopen")}>
+              다시 열기
+            </button>
+          </span>
         </footer>
       )}
     </article>

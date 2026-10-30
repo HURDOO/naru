@@ -409,6 +409,66 @@ describe("PWA build artifacts", () => {
     );
   });
 
+  it("shows one result alert per job and opens its result (AP-D052)", async () => {
+    const payload = {
+      version: 1,
+      type: "job-report",
+      eventId: "80000000-0000-4000-8000-000000000001",
+      projectId: "80000000-0000-4000-8000-000000000002",
+      goalId: "80000000-0000-4000-8000-000000000003",
+    };
+    const harness = workerHarness();
+    harness.fetcher.mockResolvedValueOnce(
+      summaryResponse({ projectId: payload.projectId }, "idle", 0, false, "blog"),
+    );
+    await harness.dispatch("push", { data: { json: () => payload } });
+    expect(harness.showNotification).toHaveBeenCalledWith(
+      "blog · 결과 확인",
+      expect.objectContaining({
+        body: "맡긴 일의 결과 보고가 왔습니다. 직접 열어 보고 확인해 주세요.",
+        data: payload,
+        tag: `naru:job:${payload.goalId}`,
+      }),
+    );
+
+    harness.notifications.push({
+      data: payload,
+      tag: `naru:job:${payload.goalId}`,
+      close: vi.fn(),
+    });
+    harness.showNotification.mockClear();
+    await harness.dispatch("push", { data: { json: () => payload } });
+    expect(harness.showNotification).not.toHaveBeenCalled();
+    for (const invalid of [
+      { ...payload, goalId: "not-a-uuid" },
+      { ...payload, extra: true },
+    ]) {
+      await harness.dispatch("push", {
+        data: { json: () => ({ ...invalid, eventId: "80000000-0000-4000-8000-000000000009" }) },
+      });
+    }
+    expect(harness.showNotification).not.toHaveBeenCalled();
+
+    const client = {
+      url: "https://naru.example.test:8443/naru/",
+      visibilityState: "visible",
+      focus: vi.fn().mockResolvedValue(undefined),
+      postMessage: vi.fn(),
+    };
+    harness.windows.push(client);
+    await harness.dispatch("notificationclick", {
+      notification: { data: payload, close: vi.fn() },
+    });
+    expect(client.postMessage).toHaveBeenCalledWith({ type: "NARU_PUSH_JOB_REPORT", payload });
+    harness.windows.splice(0);
+    await harness.dispatch("notificationclick", {
+      notification: { data: payload, close: vi.fn() },
+    });
+    expect(harness.openWindow).toHaveBeenCalledWith(
+      "https://naru.example.test:8443/naru/?naruProject=80000000-0000-4000-8000-000000000002&naruJob=80000000-0000-4000-8000-000000000003",
+    );
+  });
+
   it("closes only the listed alerts of a cleared project without querying the server", async () => {
     const projectId = "50000000-0000-4000-8000-000000000002";
     const listed = "50000000-0000-4000-8000-000000000010";

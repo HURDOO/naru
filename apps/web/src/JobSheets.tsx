@@ -42,6 +42,20 @@ function CompleteSheet({
   const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set());
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<JobCompletionResult | null>(null);
+  // The preview the result report points to stays until the job is completed (AP-D052).
+  const check = job.report?.check;
+  const preview_ =
+    check?.kind === "process"
+      ? app.board.projects
+          .flatMap((project) => project.processes)
+          .find(
+            (process) =>
+              process.id === check.processId &&
+              (process.status === "running" || process.status === "starting"),
+          )
+      : undefined;
+  const [stopPreview, setStopPreview] = useState(true);
+  const [previewStopped, setPreviewStopped] = useState(false);
   useEffect(() => {
     let live = true;
     app.api.jobCompletion(job.goal.id).then(
@@ -80,6 +94,7 @@ function CompleteSheet({
                 ? "정리한 에이전트가 없습니다."
                 : `에이전트 ${result.retired.length}개: ${names(app, result.retired)}`}
             </li>
+            {previewStopped && <li>미리보기 서버를 껐습니다.</li>}
             {removed.length > 0 && (
               <li>
                 작업 브랜치와 워크트리 {removed.length}개:{" "}
@@ -122,8 +137,10 @@ function CompleteSheet({
     <Sheet title="완료 확인" onClose={onClose}>
       <p className="ag-sheet-lead">{job.goal.verbatim ?? "잊은 지시"}</p>
       <p className="ag-muted">
-        모든 작업이 끝났습니다. 완료하면 이 일을 한 작업자와 리뷰어를 멈추고 정리합니다. 대화 기록은
-        남고, 다시 열면 같은 대화로 이어 갑니다. 오케스트레이터는 그대로 둡니다.
+        {job.report
+          ? "완료하면 끝난 일로 옮깁니다. 이 일에만 쓴 것 중 정리할 것을 고르세요."
+          : "모든 작업이 끝났습니다. 완료하면 이 일을 한 작업자와 리뷰어를 멈추고 정리합니다."}{" "}
+        대화 기록은 남고, 다시 열면 같은 대화로 이어 갑니다. 오케스트레이터는 그대로 둡니다.
       </p>
       {issue !== null && (
         <p className="ag-issue" role="status">
@@ -166,6 +183,20 @@ function CompleteSheet({
               </ul>
             )}
           </section>
+          {preview_ !== undefined && (
+            <section className="ag-sheet-section">
+              <h3>미리보기</h3>
+              <label className="ag-check-row">
+                <input
+                  type="checkbox"
+                  checked={stopPreview}
+                  onChange={() => setStopPreview((current) => !current)}
+                />
+                <span>{preview_.purpose} 끄기</span>
+                <span className="ag-muted">결과 보고가 가리키던 서버</span>
+              </label>
+            </section>
+          )}
           {preview.worktrees.length > 0 && (
             <section className="ag-sheet-section">
               <h3>작업 브랜치</h3>
@@ -202,6 +233,13 @@ function CompleteSheet({
             void app
               .act("일을 완료했습니다.", async () => {
                 outcome = await app.api.completeJob(job.goal.id, [...kept]);
+                if (preview_ !== undefined && stopPreview) {
+                  // The job is completed either way; a preview that will not stop stays visible.
+                  await app.api.stopProcess(preview_.id).then(
+                    () => setPreviewStopped(true),
+                    () => undefined,
+                  );
+                }
               })
               .then((done) => {
                 setBusy(false);
@@ -209,7 +247,9 @@ function CompleteSheet({
               });
           }}
         >
-          {leaving.length === 0 ? "완료" : `완료하고 ${leaving.length}개 정리`}
+          {leaving.length + (preview_ !== undefined && stopPreview ? 1 : 0) === 0
+            ? "완료"
+            : `완료하고 ${leaving.length + (preview_ !== undefined && stopPreview ? 1 : 0)}개 정리`}
         </button>
       </div>
     </Sheet>

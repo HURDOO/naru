@@ -37,6 +37,8 @@ export interface AgentAppContextValue {
    * Absent where there are no job workspaces (the legacy workspace screen).
    */
   readonly openJobWorkspace?: (projectId: string, jobGoalId: string) => void;
+  /** Opens a job's result to check it (AP-D052); absent where there is no result screen. */
+  readonly openResult?: (goalId: string) => void;
 }
 
 export const AgentAppContext = createContext<AgentAppContextValue | null>(null);

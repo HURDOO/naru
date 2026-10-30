@@ -9,10 +9,11 @@ import { PHONE, useMedia } from "./agent-dom";
 import type { AgentJob, NaruApi } from "./api";
 import { ControlRoom } from "./ControlRoom";
 import { FlowView } from "./FlowView";
+import { JobResult } from "./JobResult";
 import { JobSheet } from "./JobSheets";
 import "./agent-app.css";
 
-type Screen = "control" | "chat" | "flow";
+type Screen = "control" | "chat" | "flow" | "result";
 
 const SCREENS: readonly { readonly id: Screen; readonly label: string; readonly icon: IconName }[] =
   [
@@ -20,6 +21,8 @@ const SCREENS: readonly { readonly id: Screen; readonly label: string; readonly 
     { id: "chat", label: "대화", icon: "chat" },
     { id: "flow", label: "흐름", icon: "flow" },
   ];
+/** Screens that open over the one the top menu chose, until the menu is used again. */
+const OVERLAYS: ReadonlySet<Screen> = new Set(["chat", "result"]);
 
 interface AgentAppProps {
   readonly api: NaruApi;
@@ -34,6 +37,8 @@ interface AgentAppProps {
   readonly onOpenJobWorkspace?: (projectId: string, jobGoalId: string) => void;
   /** Opened from a handoff alert: start on that question. */
   readonly initialHandoffId?: string | null;
+  /** Opened from a result report alert: start on that job's result (AP-D052). */
+  readonly initialResultGoalId?: string | null;
   /** Opened from an input-needed alert on an agent's Pane: start in that agent's chat. */
   readonly initialAgentPaneId?: string | null;
   /** How many things wait for the person, for the top bar. */
@@ -60,6 +65,7 @@ export function AgentApp({
   onOpenPane,
   onOpenJobWorkspace,
   initialHandoffId = null,
+  initialResultGoalId = null,
   initialAgentPaneId = null,
   onWaitingChange,
   view,
@@ -81,11 +87,16 @@ export function AgentApp({
     readonly action: "complete" | "reopen";
   } | null>(null);
   const [ownScreen, setScreen] = useState<Screen>(
-    initialAgentPaneId === null ? (view ?? "control") : "chat",
+    initialResultGoalId !== null
+      ? "result"
+      : initialAgentPaneId === null
+        ? (view ?? "control")
+        : "chat",
   );
   // The top menu owns control room and flow; a conversation sits over them until it is used.
   const controlled = view !== undefined;
-  const screen: Screen = controlled && ownScreen !== "chat" ? view : ownScreen;
+  const screen: Screen = controlled && !OVERLAYS.has(ownScreen) ? view : ownScreen;
+  const [resultGoalId, setResultGoalId] = useState<string | null>(initialResultGoalId);
   const lastNavigation = useRef(navigation);
   useEffect(() => {
     if (!controlled || lastNavigation.current === navigation) return;
@@ -116,8 +127,16 @@ export function AgentApp({
           setDecisionKey(null);
         },
         openDecision: (item: InboxItem) => {
-          if (item.kind === "job") setJobSheet({ job: item.job, action: "complete" });
-          else setDecisionKey(item.key);
+          if (item.kind === "job") {
+            setResultGoalId(item.job.goal.id);
+            setScreen("result");
+            setDecisionKey(null);
+          } else setDecisionKey(item.key);
+        },
+        openResult: (goalId: string) => {
+          setResultGoalId(goalId);
+          setScreen("result");
+          setDecisionKey(null);
         },
         openJob: (job, action) => setJobSheet({ job, action }),
         openPane: onOpenPane,
@@ -221,6 +240,12 @@ export function AgentApp({
               <ControlRoom />
             ) : screen === "chat" ? (
               <AgentChat agentId={chatAgentId} onBack={() => setChatAgentId(null)} />
+            ) : screen === "result" && resultGoalId !== null ? (
+              <JobResult
+                key={resultGoalId}
+                goalId={resultGoalId}
+                onBack={() => setScreen(controlled ? (view ?? "control") : "control")}
+              />
             ) : (
               <FlowView
                 projectId={flow.projectId}

@@ -49,13 +49,16 @@ import {
   defaultPushDeviceName,
   enablePushNotifications,
   handoffTargetFromLocation,
+  jobReportTargetFromLocation,
   listenForHandoffTargets,
+  listenForJobReportTargets,
   listenForNotificationTargets,
   listenForStallTargets,
   notificationTargetFromLocation,
   stallTargetFromLocation,
   unsubscribeCurrentPushSubscription,
   type HandoffNotificationTarget,
+  type JobReportNotificationTarget,
   type NotificationTarget,
   type StallNotificationTarget,
 } from "./push-notifications";
@@ -157,8 +160,13 @@ export default function App(): React.JSX.Element {
   const [stallTarget, setStallTarget] = useState<StallNotificationTarget | null>(() =>
     stallTargetFromLocation(),
   );
+  const [jobReportTarget, setJobReportTarget] = useState<JobReportNotificationTarget | null>(() =>
+    jobReportTargetFromLocation(),
+  );
   /** The Inbox item a handoff alert opened; the agent screen starts on it. */
   const [focusedHandoffId, setFocusedHandoffId] = useState<string | null>(null);
+  /** The job whose result report an alert opened (AP-D052); the agent screen starts on it. */
+  const [focusedResultGoalId, setFocusedResultGoalId] = useState<string | null>(null);
   /** The agent whose Pane an input-needed alert named (an approval); the agent screen opens it. */
   const [focusedAgentPaneId, setFocusedAgentPaneId] = useState<string | null>(null);
   const routingHandoffRef = useRef(false);
@@ -1076,6 +1084,22 @@ export default function App(): React.JSX.Element {
   useEffect(() => listenForNotificationTargets(setNotificationTarget), []);
   useEffect(() => listenForHandoffTargets(setHandoffTarget), []);
   useEffect(() => listenForStallTargets(setStallTarget), []);
+  useEffect(() => listenForJobReportTargets(setJobReportTarget), []);
+
+  // A result report alert (AP-D052) opens that job's result on the agent screen.
+  useEffect(() => {
+    if (authState !== "signed-in" || jobReportTarget === null || !agentsAvailable) return;
+    const timer = window.setTimeout(() => {
+      setSidebarOpen(false);
+      setSidebarPreviewOpen(false);
+      setFocusedHandoffId(null);
+      setFocusedAgentPaneId(null);
+      setFocusedResultGoalId(jobReportTarget.goalId);
+      setMainView("control");
+      setJobReportTarget(null);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [agentsAvailable, authState, jobReportTarget, setMainView]);
 
   // A stall alert (AP-D034) opens the control room: the stalled job and its inbox item say why.
   useEffect(() => {
@@ -1085,6 +1109,7 @@ export default function App(): React.JSX.Element {
       setSidebarPreviewOpen(false);
       setFocusedHandoffId(null);
       setFocusedAgentPaneId(null);
+      setFocusedResultGoalId(null);
       navigate("control");
       setStallTarget(null);
     }, 0);
@@ -1116,6 +1141,7 @@ export default function App(): React.JSX.Element {
         setSidebarOpen(false);
         setSidebarPreviewOpen(false);
         setFocusedAgentPaneId(null);
+        setFocusedResultGoalId(null);
         setFocusedHandoffId(handoffTarget.handoffId);
         setMainView("control");
       } catch (error) {
@@ -1184,6 +1210,7 @@ export default function App(): React.JSX.Element {
         if (agentScreen) {
           setAgentsAvailable(true);
           setFocusedHandoffId(null);
+          setFocusedResultGoalId(null);
           setFocusedAgentPaneId(pane.id);
           setMainView("control");
           return;
@@ -1540,7 +1567,7 @@ export default function App(): React.JSX.Element {
                 }
               >
                 <AgentApp
-                  key={`${focusedHandoffId ?? ""}:${focusedAgentPaneId ?? ""}`}
+                  key={`${focusedHandoffId ?? ""}:${focusedAgentPaneId ?? ""}:${focusedResultGoalId ?? ""}`}
                   api={api}
                   projects={projects}
                   currentProjectId={selectedProject.id}
@@ -1553,6 +1580,7 @@ export default function App(): React.JSX.Element {
                       }
                     : {})}
                   initialHandoffId={focusedHandoffId}
+                  initialResultGoalId={focusedResultGoalId}
                   initialAgentPaneId={focusedAgentPaneId}
                   onWaitingChange={setAgentWaiting}
                   view={mainView}

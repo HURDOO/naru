@@ -24,6 +24,7 @@ import { ContractBody, EmptyNote, InboxCard } from "./AgentInbox";
 import { Avatar, ChatMarkdown, Icon, Pill, Sheet } from "./agent-ui";
 import { autosize, PHONE, submitOnEnter, useMedia } from "./agent-dom";
 import type { AgentBoardProject } from "./api";
+import { JobFlow } from "./JobFlow";
 import { TaskGraph, TaskNode } from "./TaskGraph";
 import { taskLevels } from "./agent-task-graph";
 
@@ -55,6 +56,8 @@ export function FlowView({
     return () => observer.disconnect();
   }, [phone]);
   const [sheet, setSheet] = useState<"plan" | "instruct" | null>(null);
+  // One job at a time reads as a flow; the whole project's graph stays one tap away (AP-D052).
+  const [mode, setMode] = useState<"jobs" | "graph">("jobs");
   const chosen =
     projectId ??
     app.board.projects.find((project) => project.tasks.length > 0)?.projectId ??
@@ -66,7 +69,7 @@ export function FlowView({
   const orchestrator = projectOrchestrator(project);
   const name = app.projectName(project.projectId);
   return (
-    <div className="ag-flow" data-drawer={task !== undefined && !phone}>
+    <div className="ag-flow" data-drawer={mode === "graph" && task !== undefined && !phone}>
       <header className="ag-flow-head">
         <div className="ag-flow-title">
           <label className="ag-crumb">
@@ -92,6 +95,14 @@ export function FlowView({
           </p>
         </div>
         <span className="ag-grow" />
+        <div className="view-mode-control ag-flow-mode" role="group" aria-label="흐름 보기">
+          <button type="button" aria-pressed={mode === "jobs"} onClick={() => setMode("jobs")}>
+            맡긴 일별
+          </button>
+          <button type="button" aria-pressed={mode === "graph"} onClick={() => setMode("graph")}>
+            작업 그래프
+          </button>
+        </div>
         <div className="ag-flow-actions">
           <button className="ag-button" type="button" onClick={() => setSheet("plan")}>
             계획 문서
@@ -107,7 +118,9 @@ export function FlowView({
         </div>
       </header>
       <div className="ag-flow-body">
-        {phone ? (
+        {mode === "jobs" ? (
+          <JobFlow projectId={project.projectId} />
+        ) : phone ? (
           <PhoneStages
             project={project}
             selectedTaskId={task?.id ?? null}
@@ -171,7 +184,8 @@ export function FlowView({
             )}
           </div>
         )}
-        {task !== undefined &&
+        {mode === "graph" &&
+          task !== undefined &&
           (phone ? (
             <Sheet title="작업" onClose={() => onSelect(project.projectId, null)}>
               <TaskDrawer task={task} project={project} />

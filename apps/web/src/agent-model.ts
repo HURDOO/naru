@@ -261,9 +261,12 @@ export function inboxItems(board: AgentBoard, jobs: readonly AgentJob[] = []): I
       orchestrator: projectOrchestrator(project),
     });
   }
+  // A result report's questions are answered in the result itself (AP-D052).
+  const inReports = new Set(jobs.flatMap((job) => job.report?.decisionHandoffIds ?? []));
   for (const handoff of [...board.openHandoffs].sort((left, right) =>
     left.createdAt.localeCompare(right.createdAt),
   )) {
+    if (inReports.has(handoff.id)) continue;
     const requester =
       handoff.requestedBy.kind === "agent"
         ? agents.find(
@@ -292,6 +295,9 @@ export function inboxItems(board: AgentBoard, jobs: readonly AgentJob[] = []): I
   }
   for (const job of jobs) {
     if (!awaitingCompletion(job, orchestratorDeciding(board, job))) continue;
+    // The person checks a job from its result report; until then its orchestrator owes one
+    // (AP-D052). A server without reports keeps the old way.
+    if (job.report === null) continue;
     items.push({
       kind: "job",
       key: `job:${job.goal.id}`,
@@ -383,7 +389,7 @@ export function inboxKindLabel(item: InboxItem): string {
     case "stall":
       return "진행 멈춤";
     case "job":
-      return "완료 확인";
+      return item.job.report ? "결과 확인" : "완료 확인";
   }
 }
 

@@ -295,6 +295,10 @@ async function handlePush(event) {
     await showStallNotification(payload);
     return;
   }
+  if (isPushJobReportPayload(payload)) {
+    await showJobReportNotification(payload);
+    return;
+  }
   if (!isPushPayload(payload)) return;
 
   const tag = "naru:project:" + payload.projectId;
@@ -358,6 +362,23 @@ async function showStallNotification(payload) {
     icon: appPath("/icons/naru-192.png"),
     tag,
     renotify: false,
+    data: payload,
+  });
+}
+
+// One alert per job: a newer report of the same job replaces the older one (AP-D052).
+async function showJobReportNotification(payload) {
+  const tag = "naru:job:" + payload.goalId;
+  const existing = await self.registration.getNotifications({ tag });
+  if (existing.some((notification) => notification.data?.eventId === payload.eventId)) return;
+  const summary = await loadPushProjectSummary(payload.projectId);
+  const projectName = normalizedProjectName(summary?.projectName) ?? "Naru";
+  await self.registration.showNotification(projectName + " · 결과 확인", {
+    body: "맡긴 일의 결과 보고가 왔습니다. 직접 열어 보고 확인해 주세요.",
+    badge: appPath("/icons/naru-192.png"),
+    icon: appPath("/icons/naru-192.png"),
+    tag,
+    renotify: true,
     data: payload,
   });
 }
@@ -482,7 +503,8 @@ function isNotificationCount(value) {
 async function openNotificationTarget(payload) {
   const handoff = isPushHandoffPayload(payload);
   const stall = isPushStallPayload(payload);
-  if (!handoff && !stall && !isPushPayload(payload)) return;
+  const jobReport = isPushJobReportPayload(payload);
+  if (!handoff && !stall && !jobReport && !isPushPayload(payload)) return;
   const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
   const client = windows.find((candidate) => {
     try {
@@ -495,7 +517,13 @@ async function openNotificationTarget(payload) {
   if (client) {
     await client.focus();
     client.postMessage({
-      type: handoff ? "NARU_PUSH_HANDOFF" : stall ? "NARU_PUSH_STALL" : "NARU_PUSH_EVENT",
+      type: handoff
+        ? "NARU_PUSH_HANDOFF"
+        : stall
+          ? "NARU_PUSH_STALL"
+          : jobReport
+            ? "NARU_PUSH_JOB_REPORT"
+            : "NARU_PUSH_EVENT",
       payload,
     });
     return;
@@ -507,6 +535,8 @@ async function openNotificationTarget(payload) {
     url.searchParams.set("naruHandoff", payload.handoffId);
   } else if (stall) {
     url.searchParams.set("naruStall", payload.eventId);
+  } else if (jobReport) {
+    url.searchParams.set("naruJob", payload.goalId);
   } else {
     url.searchParams.set("naruPane", payload.paneId);
     url.searchParams.set("naruEvent", payload.eventId);
@@ -531,6 +561,19 @@ function isPushHandoffPayload(value) {
       "terminal-control",
       "security-or-external",
     ].includes(value.handoffKind)
+  );
+}
+
+function isPushJobReportPayload(value) {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    Object.keys(value).length === 5 &&
+    value.version === 1 &&
+    value.type === "job-report" &&
+    isUuid(value.eventId) &&
+    isUuid(value.projectId) &&
+    isUuid(value.goalId)
   );
 }
 

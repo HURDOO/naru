@@ -130,10 +130,23 @@ export function InboxCard({ item }: { readonly item: InboxItem }): React.JSX.Ele
           <span className="ag-inbox-when">{ago(item.job.goal.createdAt, app.now)} 맡김</span>
         </header>
         <h3>{item.job.goal.verbatim ?? "잊은 지시"}</h3>
-        <p>
-          작업 {progress.total}개가 모두 끝났습니다. 완료하면 이 일을 한 작업자와 리뷰어를
-          정리합니다.
-        </p>
+        {item.job.report ? (
+          <p>
+            {firstLine(item.job.report.summary)}
+            <span className="ag-muted">
+              {" "}
+              · 확인할 곳과 테스트 순서
+              {item.job.report.decisionHandoffIds.length > 0
+                ? ` · 결정 ${item.job.report.decisionHandoffIds.length}개`
+                : ""}
+            </span>
+          </p>
+        ) : (
+          <p>
+            작업 {progress.total}개가 모두 끝났습니다. 완료하면 이 일을 한 작업자와 리뷰어를
+            정리합니다.
+          </p>
+        )}
         <div className="ag-inbox-actions">
           <button
             className="ag-button"
@@ -141,7 +154,7 @@ export function InboxCard({ item }: { readonly item: InboxItem }): React.JSX.Ele
             type="button"
             onClick={() => app.openDecision(item)}
           >
-            확인하기
+            {item.job.report ? "결과 확인" : "확인하기"}
           </button>
         </div>
       </article>
@@ -738,5 +751,14 @@ export function EmptyNote({
       <Icon name={icon} size={15} />
       {children}
     </p>
+  );
+}
+
+function firstLine(text: string): string {
+  return (
+    text
+      .split("\n")
+      .find((line) => line.trim() !== "")
+      ?.trim() ?? ""
   );
 }
