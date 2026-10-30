@@ -30,6 +30,8 @@ interface AgentAppProps {
   /** Changes need the human device lease (AP-D005 first layer). */
   readonly mutationAllowed: boolean;
   readonly onOpenPane: (paneId: string, projectId: string | null) => void;
+  /** Opens a job's workspace with its check requests in front (AP-D048 step 4). */
+  readonly onOpenJobWorkspace?: (projectId: string, jobGoalId: string) => void;
   /** Opened from a handoff alert: start on that question. */
   readonly initialHandoffId?: string | null;
   /** Opened from an input-needed alert on an agent's Pane: start in that agent's chat. */
@@ -56,6 +58,7 @@ export function AgentApp({
   currentProjectId,
   mutationAllowed,
   onOpenPane,
+  onOpenJobWorkspace,
   initialHandoffId = null,
   initialAgentPaneId = null,
   onWaitingChange,
@@ -118,8 +121,9 @@ export function AgentApp({
         },
         openJob: (job, action) => setJobSheet({ job, action }),
         openPane: onOpenPane,
+        ...(onOpenJobWorkspace === undefined ? {} : { openJobWorkspace: onOpenJobWorkspace }),
       }),
-    [context, onOpenPane, onViewChange],
+    [context, onOpenJobWorkspace, onOpenPane, onViewChange],
   );
   const inbox = value?.inbox ?? [];
 

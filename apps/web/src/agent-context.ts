@@ -32,6 +32,11 @@ export interface AgentAppContextValue {
   openJob(job: AgentJob, action: "complete" | "reopen"): void;
   /** Shows an agent's or process's Pane in its workspace (TUI, console, terminal). */
   openPane(paneId: string, projectId: string | null): void;
+  /**
+   * Opens a job's workspace, where its open check requests come to the front (AP-D048 step 4).
+   * Absent where there are no job workspaces (the legacy workspace screen).
+   */
+  readonly openJobWorkspace?: (projectId: string, jobGoalId: string) => void;
 }
 
 export const AgentAppContext = createContext<AgentAppContextValue | null>(null);

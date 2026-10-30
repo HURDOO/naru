@@ -680,6 +680,46 @@ export default function App(): React.JSX.Element {
       setMainView,
     ],
   );
+  /** Opens a job's workspace, where its open check requests come to the front (AP-D048). */
+  const openJobWorkspace = useCallback(
+    async (projectId: string, jobGoalId: string): Promise<void> => {
+      const jobView = () =>
+        currentWorkspace()?.views?.find(
+          (candidate) => candidate.kind === "job" && candidate.jobGoalId === jobGoalId,
+        );
+      try {
+        setMainView("workspace");
+        if (projectId !== selectedProjectId) {
+          if (!(await flushWorkspace())) return;
+          rememberProject(projectId);
+          clearWorkspace();
+          await loadWorkspace(projectId);
+        } else if (jobView() === undefined) {
+          // The job's workspace may have been made after this screen loaded it.
+          await loadWorkspace(projectId);
+        }
+        const view = jobView();
+        if (view === undefined) {
+          setNotice("이 일의 작업공간을 찾지 못했습니다.");
+          return;
+        }
+        setRevealedPane(true);
+        selectWorkspace({ type: "view", id: view.id });
+      } catch (error) {
+        setNotice(messageFrom(error));
+      }
+    },
+    [
+      clearWorkspace,
+      currentWorkspace,
+      flushWorkspace,
+      loadWorkspace,
+      rememberProject,
+      selectWorkspace,
+      selectedProjectId,
+      setMainView,
+    ],
+  );
   // Agents' Panes in the workspace show their conversation (AP-D028).
   const agentPanes = useMemo(
     () => ({
@@ -1506,6 +1546,12 @@ export default function App(): React.JSX.Element {
                   currentProjectId={selectedProject.id}
                   mutationAllowed={mutationAllowed}
                   onOpenPane={(paneId, projectId) => void openAgentPane(paneId, projectId)}
+                  {...(newWorkspaceUi
+                    ? {
+                        onOpenJobWorkspace: (projectId: string, jobGoalId: string) =>
+                          void openJobWorkspace(projectId, jobGoalId),
+                      }
+                    : {})}
                   initialHandoffId={focusedHandoffId}
                   initialAgentPaneId={focusedAgentPaneId}
                   onWaitingChange={setAgentWaiting}

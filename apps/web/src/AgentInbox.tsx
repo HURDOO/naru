@@ -211,14 +211,27 @@ export function InboxCard({ item }: { readonly item: InboxItem }): React.JSX.Ele
             ? "확인하기"
             : "결정하기"}
         </button>
-        {item.requester !== undefined && (
+        {item.handoff.jobGoalId != null &&
+        item.projectId !== null &&
+        app.openJobWorkspace !== undefined ? (
           <button
             className="ag-link"
             type="button"
-            onClick={() => app.openChat(item.requester!.id)}
+            title="이 일의 작업공간에서 요청한 에이전트 대화와 첨부를 함께 봅니다"
+            onClick={() => app.openJobWorkspace?.(item.projectId!, item.handoff.jobGoalId!)}
           >
-            대화 보기
+            작업공간에서 보기
           </button>
+        ) : (
+          item.requester !== undefined && (
+            <button
+              className="ag-link"
+              type="button"
+              onClick={() => app.openChat(item.requester!.id)}
+            >
+              대화 보기
+            </button>
+          )
         )}
       </div>
     </article>

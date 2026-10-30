@@ -18,9 +18,21 @@ import {
   viewSlots,
   type ViewTarget,
 } from "@naru/domain";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { Handoff } from "@naru/contracts/naru-agent/v1";
 import { ActivityStatus } from "./ActivityStatus";
 import { activityLabel } from "./activity-presentation";
+import { AgentAppContext } from "./agent-context";
+import {
+  CHECK_ATTACHMENTS_SLOT_ID,
+  checkArrangement,
+  type CheckArrangement,
+  isAttachmentSlot,
+  jobChecks,
+  orderJobViews,
+  panesWithLooseChecks,
+} from "./check-arrangement";
+import { CheckAttachments } from "./CheckAttachments";
 import type { NaruApi } from "./api";
 import type { ConnectionSnapshot, TerminalConnection } from "./terminal-connection";
 import type { WorkspaceViewMode } from "./workspace-view";
@@ -293,6 +305,8 @@ export function WorkspaceScreen(props: WorkspaceScreenProps): React.JSX.Element 
   );
 }
 
+const NO_HANDOFFS: readonly Handoff[] = [];
+
 function withoutPane(view: WorkspaceView, paneId: string): WorkspaceView {
   const layout = removePaneFromView(view.layout, paneId);
   return {
@@ -322,6 +336,17 @@ function WorkspaceList(
   },
 ): React.JSX.Element {
   const { views, view, editing } = props;
+  // Job workspaces waiting for a check go first, marked (AP-D048 step 4).
+  const app = useContext(AgentAppContext);
+  const handoffs = app?.board.openHandoffs ?? NO_HANDOFFS;
+  const jobViews = orderJobViews(
+    views.filter((candidate) => candidate.kind === "job"),
+    handoffs,
+  );
+  const looseChecks =
+    app === null ? new Set<string>() : panesWithLooseChecks(handoffs, app.agents, views);
+  const checksOf = (candidate: WorkspaceView): number =>
+    jobChecks(handoffs, candidate.jobGoalId ?? null).length;
   return (
     <nav
       className={props.drawer === true && !props.phone ? "ws-list ws-list-drawer" : "ws-list"}
@@ -353,16 +378,17 @@ function WorkspaceList(
       >
         <Glyph name="plus" /> 작업공간 추가
       </button>
-      {views.some((candidate) => candidate.kind === "job") && (
+      {jobViews.length > 0 && (
         <>
           <h3 className="ws-list-section" id="ws-list-jobs">
             맡긴 일
           </h3>
           <ViewList
             labelledBy="ws-list-jobs"
-            views={views.filter((candidate) => candidate.kind === "job")}
+            views={jobViews}
             view={view}
             editing={editing}
+            checksOf={checksOf}
             onSelect={props.onSelect}
           />
         </>
@@ -395,6 +421,12 @@ function WorkspaceList(
                 <span className="ws-list-pane-text">
                   <span className="ws-list-name">{props.nameOf(pane)}</span>
                   <span className="ws-list-sub">
+                    {!editing && looseChecks.has(pane.id) && (
+                      <>
+                        <span className="ws-check-word">확인 필요</span>
+                        {" · "}
+                      </>
+                    )}
                     {editing && inView
                       ? "이 작업공간에 있음"
                       : paneSubtitle(pane, owner, props.owners !== null)}
@@ -457,6 +489,8 @@ function ViewList(props: {
   readonly views: readonly WorkspaceView[];
   readonly view: WorkspaceView | undefined;
   readonly editing: boolean;
+  /** Open check requests of a job workspace (AP-D048 step 4). */
+  readonly checksOf?: (view: WorkspaceView) => number;
   readonly onSelect: (selection: WorkspaceSelection) => void;
 }): React.JSX.Element {
   return (
@@ -464,6 +498,7 @@ function ViewList(props: {
       {props.views.map((candidate) => {
         const current = props.view?.id === candidate.id;
         const count = viewPaneIds(candidate.layout).length;
+        const checks = props.checksOf?.(candidate) ?? 0;
         return (
           <li key={candidate.id}>
             <button
@@ -477,6 +512,13 @@ function ViewList(props: {
               <span className="ws-list-name">{candidate.name}</span>
               {current && props.editing ? (
                 <Glyph name="pen" className="ws-accent" />
+              ) : checks > 0 ? (
+                <span
+                  className="ws-check-mark"
+                  aria-label={checks > 1 ? `확인 필요 ${checks}개` : "확인 필요"}
+                >
+                  확인 필요{checks > 1 && <span aria-hidden="true"> {checks}</span>}
+                </span>
               ) : (
                 <span className="ws-list-count" aria-label={`Pane ${count}개`}>
                   {count}
@@ -629,13 +671,41 @@ function ViewStage(
       }
     });
   };
+  const check = useCheckArrangement(view, panes, editing);
+  const arrangement = check.arrangement;
+  // The check arrangement is shown, never saved: choosing a Pane in it stays on this screen.
+  const [checkActiveId, setCheckActiveId] = useState<string | null>(null);
+  const layout = arrangement?.layout ?? view.layout;
+  const shownActive =
+    arrangement === null
+      ? active
+      : checkActiveId !== null &&
+          (viewContainsPane(arrangement.layout, checkActiveId) ||
+            checkActiveId === CHECK_ATTACHMENTS_SLOT_ID)
+        ? checkActiveId
+        : (arrangement.chatPaneIds[0] ?? null);
+  const activateShown = (paneId: string): void => {
+    if (arrangement === null) {
+      activate(paneId);
+      return;
+    }
+    setCheckActiveId(paneId);
+    props.onPaneActivated(paneId);
+  };
   const focus = props.viewMode === "focus";
   // In focus mode the chips also reach empty places, so a missing Pane can be started (V3-M3).
-  const places = viewPlaces(view.layout);
+  const places = viewPlaces(layout);
   const [focusedSlotId, setFocusedSlotId] = useState<string | null>(null);
+  // Another workspace starts on its first chat again, not on the last one's attachments.
+  const [stageViewId, setStageViewId] = useState(view.id);
+  if (stageViewId !== view.id) {
+    setStageViewId(view.id);
+    setFocusedSlotId(null);
+    setCheckActiveId(null);
+  }
   const focusedSlot =
     (focus || props.phone) && !editing
-      ? viewSlots(view.layout).find((slot) => slot.id === focusedSlotId)
+      ? viewSlots(layout).find((slot) => slot.id === focusedSlotId)
       : undefined;
   const startSlot = (slot: WorkspaceViewSlotNode): void =>
     create({
@@ -643,6 +713,30 @@ function ViewStage(
       launchProfile: slot.pane.launchProfile,
       placement: { type: "slot", slotId: slot.id },
     });
+  const slotContent = (slot: WorkspaceViewSlotNode, inLayout: boolean): ReactNode =>
+    isAttachmentSlot(slot) ? (
+      <CheckAttachments
+        attachments={arrangement?.attachments ?? []}
+        active={!inLayout || shownActive === CHECK_ATTACHMENTS_SLOT_ID}
+        onActivate={() => setCheckActiveId(CHECK_ATTACHMENTS_SLOT_ID)}
+      />
+    ) : (
+      <SlotSurface
+        slot={slot}
+        enabled={props.mutationAllowed}
+        editing={inLayout && editing}
+        onStart={() => {
+          if (!inLayout) setFocusedSlotId(null);
+          startSlot(slot);
+        }}
+        onRemove={() =>
+          actions.changeView(view.id, (current) => ({
+            ...current,
+            layout: removeSlotFromView(current.layout, slot.id),
+          }))
+        }
+      />
+    );
 
   return (
     <>
@@ -730,9 +824,22 @@ function ViewStage(
           )}
         </div>
       </header>
+      {!editing && <CheckBar check={check} />}
       {(focus || props.phone) && places.length > 1 && !editing && (
         <div className="ws-chips" role="group" aria-label={`${view.name}의 Pane`}>
           {places.map((place) => {
+            if (place.type === "slot" && isAttachmentSlot(place.slot)) {
+              return (
+                <button
+                  key={place.slot.id}
+                  type="button"
+                  aria-pressed={focusedSlot?.id === place.slot.id}
+                  onClick={() => setFocusedSlotId(place.slot.id)}
+                >
+                  <Glyph name="paperclip" /> 첨부
+                </button>
+              );
+            }
             if (place.type === "slot") {
               return (
                 <button
@@ -752,10 +859,10 @@ function ViewStage(
               <button
                 key={pane.id}
                 type="button"
-                aria-pressed={focusedSlot === undefined && pane.id === active}
+                aria-pressed={focusedSlot === undefined && pane.id === shownActive}
                 onClick={() => {
                   setFocusedSlotId(null);
-                  activate(pane.id);
+                  activateShown(pane.id);
                 }}
               >
                 <PaneGlyph kind={pane.kind} /> {props.nameOf(pane)}
@@ -766,19 +873,8 @@ function ViewStage(
       )}
       <div className="workspace-content ws-stage-body">
         {focusedSlot !== undefined ? (
-          <div className="focused-workspace">
-            <SlotSurface
-              slot={focusedSlot}
-              enabled={props.mutationAllowed}
-              editing={false}
-              onStart={() => {
-                setFocusedSlotId(null);
-                startSlot(focusedSlot);
-              }}
-              onRemove={() => undefined}
-            />
-          </div>
-        ) : view.layout === null ? (
+          <div className="focused-workspace">{slotContent(focusedSlot, false)}</div>
+        ) : layout === null ? (
           <EmptyView
             editing={editing}
             dragging={props.dragging}
@@ -792,16 +888,25 @@ function ViewStage(
           />
         ) : (
           <WorkspaceLayout
-            layout={view.layout}
+            layout={layout}
             panes={panes}
-            activePaneId={active}
+            activePaneId={shownActive}
             tabPanels={false}
             cells
-            collapse={{
-              label: "작업공간에서 빼기",
-              title: "이 작업공간에서 빼기 (Pane은 계속 실행)",
-              enabled: true,
-            }}
+            collapse={
+              arrangement === null
+                ? {
+                    label: "작업공간에서 빼기",
+                    title: "이 작업공간에서 빼기 (Pane은 계속 실행)",
+                    enabled: true,
+                  }
+                : {
+                    label: "작업공간에서 빼기",
+                    title: "확인 배치에서는 뺄 수 없습니다. 원래 배치에서 빼 주세요",
+                    enabled: false,
+                  }
+            }
+            splitEnabled={arrangement === null}
             paneTitle={props.nameOf}
             paneCover={(pane) => (agentPanes.covered(pane) ? <AgentPaneCover pane={pane} /> : null)}
             agentPane={(pane) => agentPanes.agentFor(pane) !== undefined}
@@ -820,26 +925,15 @@ function ViewStage(
                 onRename={() => props.onRename(pane)}
                 onTakeOver={() => props.onTakeOver(props.ownerFor(pane))}
                 onRelease={() => props.onRelease(props.ownerFor(pane))}
-                onRemoveFromView={() =>
-                  actions.changeView(view.id, (current) => withoutPane(current, pane.id))
+                onRemoveFromView={
+                  arrangement === null
+                    ? () => actions.changeView(view.id, (current) => withoutPane(current, pane.id))
+                    : undefined
                 }
                 onClose={() => void props.onClose(pane)}
               />
             )}
-            renderSlot={(slot) => (
-              <SlotSurface
-                slot={slot}
-                enabled={props.mutationAllowed}
-                editing={editing}
-                onStart={() => startSlot(slot)}
-                onRemove={() =>
-                  actions.changeView(view.id, (current) => ({
-                    ...current,
-                    layout: removeSlotFromView(current.layout, slot.id),
-                  }))
-                }
-              />
-            )}
+            renderSlot={(slot) => slotContent(slot, true)}
             drop={editing && props.dragging ? { onDrop: drop } : null}
             api={props.api}
             connection={props.connection}
@@ -847,12 +941,15 @@ function ViewStage(
             screenReaderMode={props.screenReaderMode}
             viewMode={editing ? "multi" : props.viewMode}
             mutationAllowed={props.mutationAllowed}
-            onActivate={activate}
-            onFocus={activate}
+            onActivate={activateShown}
+            onFocus={activateShown}
             onCollapse={(paneId) =>
+              arrangement === null &&
               actions.changeView(view.id, (current) => withoutPane(current, paneId))
             }
             onResize={(splitId, ratio) =>
+              // Sizes in the check arrangement last while it is shown.
+              arrangement === null &&
               actions.changeView(view.id, (current) =>
                 current.layout === null
                   ? current
@@ -885,6 +982,117 @@ function ViewStage(
         </p>
       )}
     </>
+  );
+}
+
+// The check arrangement of a job workspace (AP-D048 step 4) ----------------------------------------
+
+interface CheckState {
+  /** What the stage shows instead of the workspace's own arrangement, if anything. */
+  readonly arrangement: CheckArrangement | null;
+  /** The job's open requests, blocking ones first, then the oldest. */
+  readonly open: readonly Handoff[];
+  /** The requests the arrangement shows. */
+  readonly shown: readonly Handoff[];
+  /** Requests that came while the workspace was open: they mark it but do not move it. */
+  readonly fresh: readonly Handoff[];
+  readonly canArrange: boolean;
+  /** Shows every open request. */
+  readonly show: () => void;
+  /** Back to the workspace's own arrangement. */
+  readonly hide: () => void;
+  readonly label: (handoff: Handoff) => string;
+}
+
+/**
+ * Opening a job workspace shows the requests open at that moment in front (AP-D048). Requests that
+ * come later only mark the screen. Once the shown requests close, the workspace's own arrangement
+ * is back, since it was never changed.
+ */
+function useCheckArrangement(
+  view: WorkspaceView,
+  panes: readonly Pane[],
+  editing: boolean,
+): CheckState {
+  const app = useContext(AgentAppContext);
+  const open =
+    app === null || view.kind !== "job"
+      ? NO_HANDOFFS
+      : jobChecks(app.board.openHandoffs, view.jobGoalId ?? null);
+  const [captured, setCaptured] = useState<{
+    readonly viewId: string;
+    readonly ids: readonly string[] | null;
+  }>(() => ({ viewId: view.id, ids: app === null ? null : open.map((check) => check.id) }));
+  let ids = captured.viewId === view.id ? captured.ids : null;
+  if (captured.viewId !== view.id || (ids === null && app !== null)) {
+    // Another workspace was opened, or the agent data arrived after it was.
+    ids = app === null ? null : open.map((check) => check.id);
+    setCaptured({ viewId: view.id, ids });
+  }
+  const here = new Set(panes.map((pane) => pane.id));
+  const inHere = (paneId: string | null | undefined): string | null =>
+    paneId != null && here.has(paneId) ? paneId : null;
+  const processes = app?.board.projects.flatMap((project) => project.processes) ?? [];
+  const paneOfAgent = (agentSessionId: string) => inHere(app?.agentById(agentSessionId)?.paneId);
+  const paneOfProcess = (processId: string) =>
+    inHere(processes.find((process) => process.id === processId)?.paneId);
+  const shown = ids === null ? NO_HANDOFFS : open.filter((check) => ids.includes(check.id));
+  const fresh = ids === null ? NO_HANDOFFS : open.filter((check) => !ids.includes(check.id));
+  return {
+    arrangement:
+      editing || shown.length === 0 ? null : checkArrangement(shown, paneOfAgent, paneOfProcess),
+    open,
+    shown,
+    fresh,
+    canArrange: open.length > 0 && checkArrangement(open, paneOfAgent, paneOfProcess) !== null,
+    show: () => setCaptured({ viewId: view.id, ids: open.map((check) => check.id) }),
+    hide: () => setCaptured({ viewId: view.id, ids: [] }),
+    label: (handoff) => {
+      const agent =
+        handoff.requestedBy.kind === "agent"
+          ? app?.agentById(handoff.requestedBy.agentSessionId)
+          : undefined;
+      const name = agent === undefined || app === null ? "요청" : app.identity(agent).name;
+      return (handoff.round ?? 1) > 1 ? `${name} ${handoff.round}차` : name;
+    },
+  };
+}
+
+/** What waits in this job workspace, and the way between the check and the own arrangement. */
+function CheckBar({ check }: { readonly check: CheckState }): React.JSX.Element | null {
+  if (check.open.length === 0) return null;
+  const showing = check.arrangement !== null;
+  const names = [...new Set((showing ? check.shown : check.open).map(check.label))];
+  return (
+    <div className="ws-check-bar" data-showing={showing}>
+      <span className="ws-check-mark">확인 필요</span>
+      <span className="ws-check-text" aria-live="polite">
+        {showing ? names.join(", ") : `요청 ${check.open.length}개 · ${names.join(", ")}`}
+      </span>
+      <span className="ws-check-actions">
+        {showing && check.fresh.length > 0 && (
+          <button type="button" className="ws-button" onClick={check.show}>
+            새 요청 {check.fresh.length}개 함께 보기
+          </button>
+        )}
+        {showing ? (
+          <button
+            type="button"
+            className="ws-button quiet"
+            onClick={check.hide}
+            title="이 작업공간의 원래 배치로 봅니다. 요청은 그대로 열려 있습니다"
+          >
+            원래 배치
+          </button>
+        ) : (
+          check.canArrange && (
+            <button type="button" className="ws-button" onClick={check.show}>
+              확인 배치로 보기
+            </button>
+          )
+        )}
+      </span>
+    </div>
   );
 }
 
@@ -1521,6 +1729,8 @@ const GLYPHS = {
   release: "M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11",
   info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM12 16v-4M12 8h.01",
   list: "M4 6h16M4 12h16M4 18h16",
+  paperclip:
+    "m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5",
 } as const;
 
 type GlyphName = keyof typeof GLYPHS;

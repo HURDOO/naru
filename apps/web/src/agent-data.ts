@@ -21,7 +21,7 @@ const EVENT_WINDOW = 3_000;
 /** Where an agent screen goes for a conversation, a flow, a decision, a job or a Pane. */
 export type AgentNavigation = Pick<
   AgentAppContextValue,
-  "openChat" | "openFlow" | "openDecision" | "openJob" | "openPane"
+  "openChat" | "openFlow" | "openDecision" | "openJob" | "openPane" | "openJobWorkspace"
 >;
 
 export interface AgentData {
