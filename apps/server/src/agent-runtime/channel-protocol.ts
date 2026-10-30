@@ -1,3 +1,4 @@
+import { StringDecoder } from "node:string_decoder";
 import { AgentApprovalDecisionSchema } from "@naru/contracts/naru-agent/v1";
 import { z } from "zod";
 
@@ -157,8 +158,10 @@ export const MAX_CHANNEL_LINE_BYTES = 1024 * 1024;
 /** Splits a byte stream into bounded JSON lines; oversize lines end the connection. */
 export function lineReader(onLine: (line: string) => void, onOverflow: () => void) {
   let buffered = "";
+  // A character can be split between two chunks; decoding each chunk alone breaks it.
+  const decoder = new StringDecoder("utf8");
   return (chunk: Buffer | string): void => {
-    buffered += chunk.toString();
+    buffered += typeof chunk === "string" ? chunk : decoder.write(chunk);
     for (;;) {
       const newline = buffered.indexOf("\n");
       if (newline === -1) break;
