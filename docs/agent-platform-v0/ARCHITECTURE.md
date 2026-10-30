@@ -353,8 +353,9 @@ AP-T17의 목록·상세 카드 화면을 Figma 시안 v1 구조로 바꿨다. �
     - `requestJobReport`가 일이 닿는 프로젝트마다 `job.report_requested`를 남긴다.
     - `followUpJob`은 열린 일을 잇는 사람 지시를 만들고 라운드를 올린다.
     - `getJobRecord`는 결과 화면이 읽는 일의 기록 전부다.
-  - MCP `report_job_result`: 공유 프로세스면 `lan-address.ts`의 사설 IPv4와 포트로 주소를 만들고 `answersHttp`로 열리는지
-    확인한 뒤 core에 넘긴다. 재시도(같은 idempotency key)는 다시 확인하지 않는다.
+  - MCP `report_job_result`: 공유 프로세스면 `open_on`(기본 lan, AP-D053)에 따라 `lan-address.ts`의 사설 IPv4, 127.0.0.1,
+    tailnet IPv4와 포트로 주소를 만든다. `answersHttp`로 열리는지 확인하고, `reachOf`로 누가 열 수 있는지 읽어 core에
+    넘긴다. 재시도(같은 idempotency key)는 다시 확인하지 않는다.
   - `JobReportMonitor`(`agent-platform/job-reports.ts`): 30초마다 보고 없는 끝난 일을 찾는다. 오케스트레이터의 차례가
     끝나고 90초가 지나면 라운드마다 한 번 보고를 요청한다.
   - 깨우기: `job.reported`, `job.follow_up`은 정보성이다. `job.report_requested`는 프로젝트의 리드 오케스트레이터를,

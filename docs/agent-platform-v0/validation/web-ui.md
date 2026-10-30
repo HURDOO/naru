@@ -552,4 +552,8 @@ sandbox(stand-in Claude SDK와 stand-in Claude TUI)에서 `.local/ap-t22/agent-p
 | format, lint, typecheck, vitest 전체(1116 통과, 7 skip), DB v26, SKILL.md가 지침과 같음                                          | 명령 결과                                         | **PASS** |
 
 - 대역 SDK는 네 작업을 같은 초에 끝내서 처음에는 모두 "동시에"로 묶였다. 의존 관계를 먼저 따르게 고쳤다.
+- AP-D053 뒤 다시 확인했다.
+  - 같은 검사가 모두 통과했고, 확인할 곳 옆에 "내부망"이 보인다.
+  - `agent-job-reports.test.ts`가 다음을 확인한다: localhost·Tailscale 선택과 이유, 주고받은 주소의 `reach`(localhost
+    포함), tailnet 주소가 없을 때 거부, `reachOf`·`tailnetIPv4`.
 - 실제 Claude가 지침대로 내부망에 띄우고 보고하는지는 테스트 앱에 올린 뒤 확인한다.
