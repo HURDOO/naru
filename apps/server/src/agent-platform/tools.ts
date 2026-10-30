@@ -89,6 +89,9 @@ export interface AgentToolRuntime {
   /** This computer on the internal network, where the person opens a job's result (AP-D052). */
   readonly network?: {
     privateAddress(): string | null;
+    /** This computer's tailnet address, when it is on one (AP-D053). */
+    tailnetAddress?(): string | null;
+    reachOf(hostname: string): "lan" | "local" | "tailnet" | "other";
     answers(url: string): Promise<boolean>;
   };
 }
@@ -110,6 +113,14 @@ const Text = (max: number = NARU_AGENT_LIMITS.freeTextCharacters) =>
 const List = z
   .array(z.string().trim().min(1).max(NARU_AGENT_LIMITS.listItemCharacters))
   .max(NARU_AGENT_LIMITS.listItems);
+/** Why the result is checked another way than the default, for the user (AP-D053). */
+const CheckNote = z
+  .string()
+  .trim()
+  .min(1)
+  .max(NARU_AGENT_LIMITS.listItemCharacters)
+  .optional()
+  .describe("Why it opens this way, when not on the internal network; in the user's language.");
 const IdempotencyKey = Id.optional().describe(
   "Reuse the same UUID when retrying this exact call so Naru applies it once.",
 );
@@ -266,21 +277,32 @@ async function requestHandoff(
 }
 
 /**
- * Where the person opens a reported result (AP-D052): a shared process gets this computer's
- * internal-network address and its port; an address must answer before the report is recorded, so
- * the person never gets a link that does not open.
+ * Where the person opens a reported result (AP-D052, AP-D053): a shared process gets this
+ * computer's address where the orchestrator chose to open it (the internal network by default) and
+ * its port. Every address must answer before the report is recorded, so the person never gets a
+ * link that does not open.
  */
 async function resolveCheck(
   core: AgentPlatformCore,
   actor: Actor,
   runtime: AgentToolRuntime | undefined,
   check:
-    | { kind: "process"; process_id: string; path?: string | undefined; port?: number | undefined }
+    | {
+        kind: "process";
+        process_id: string;
+        path?: string | undefined;
+        port?: number | undefined;
+        open_on?: "lan" | "localhost" | "tailscale" | undefined;
+      }
     | { kind: "url"; url: string }
     | { kind: "command"; command: string }
     | { kind: "file"; path: string },
-): Promise<{ readonly url: string | null; readonly checkedAt: string | null }> {
-  if (check.kind === "command") return { url: null, checkedAt: null };
+): Promise<{
+  readonly url: string | null;
+  readonly reach: "lan" | "local" | "tailnet" | "other" | null;
+  readonly checkedAt: string | null;
+}> {
+  if (check.kind === "command") return { url: null, reach: null, checkedAt: null };
   if (check.kind === "file") {
     const parsed = JobReportCheckSchema.parse(check);
     if (parsed.kind === "file") {
@@ -290,7 +312,7 @@ async function resolveCheck(
         { kind: "file", path: parsed.path },
       ]);
     }
-    return { url: null, checkedAt: null };
+    return { url: null, reach: null, checkedAt: null };
   }
   const network = runtime?.network;
   if (network === undefined) {
@@ -299,49 +321,59 @@ async function resolveCheck(
       "Naru cannot check addresses here; report a command or a file to check instead.",
     );
   }
-  let url: string;
-  if (check.kind === "process") {
-    const process = core.getSharedProcess(actor, check.process_id);
-    const port = check.port ?? process.ports[0];
-    if (port === undefined) {
-      throw new AgentPlatformError(
-        "AGENT_INVALID_REFERENCE",
-        "The process declares no port; pass `port`, or start it with its port in `ports`.",
-      );
+  if (check.kind === "url") {
+    const hostname = URL.canParse(check.url) ? new URL(check.url).hostname : "";
+    if (!(await network.answers(check.url))) {
+      throw new AgentPlatformError("AGENT_INVALID_STATE", `Nothing answers at ${check.url}.`);
     }
-    const host = network.privateAddress();
-    if (host === null) {
-      throw new AgentPlatformError(
-        "AGENT_RUNTIME_UNAVAILABLE",
-        "This computer has no internal-network address; report a command or a file instead.",
-      );
-    }
-    const path = check.path === undefined || check.path === "" ? "/" : check.path;
-    if (!path.startsWith("/") || path.startsWith("//")) {
-      throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "`path` starts with a single /.");
-    }
-    url = `http://${host}:${port}${path}`;
-    if (!(await network.answers(url))) {
-      throw new AgentPlatformError(
-        "AGENT_INVALID_STATE",
-        `Nothing answers at ${url}. Serve the merged result bound to 0.0.0.0 (or ${host}), not ` +
-          "localhost, so the user can open it from another device; then report again.",
-      );
-    }
-  } else {
-    url = check.url;
-    const host = URL.canParse(url) ? new URL(url).hostname : "";
-    if (host === "localhost" || host.startsWith("127.") || host === "[::1]" || host === "0.0.0.0") {
-      throw new AgentPlatformError(
-        "AGENT_INVALID_REFERENCE",
-        "A localhost address opens only on this computer; serve it on the internal network.",
-      );
-    }
-    if (!(await network.answers(url))) {
-      throw new AgentPlatformError("AGENT_INVALID_STATE", `Nothing answers at ${url}.`);
-    }
+    return {
+      url: check.url,
+      reach: network.reachOf(hostname),
+      checkedAt: new Date().toISOString(),
+    };
   }
-  return { url, checkedAt: new Date().toISOString() };
+  const process = core.getSharedProcess(actor, check.process_id);
+  const port = check.port ?? process.ports[0];
+  if (port === undefined) {
+    throw new AgentPlatformError(
+      "AGENT_INVALID_REFERENCE",
+      "The process declares no port; pass `port`, or start it with its port in `ports`.",
+    );
+  }
+  const openOn = check.open_on ?? "lan";
+  const host =
+    openOn === "localhost"
+      ? "127.0.0.1"
+      : openOn === "tailscale"
+        ? (network.tailnetAddress?.() ?? null)
+        : network.privateAddress();
+  if (host === null) {
+    throw new AgentPlatformError(
+      "AGENT_RUNTIME_UNAVAILABLE",
+      openOn === "tailscale"
+        ? "This computer is not on a tailnet; open it on the internal network instead."
+        : "This computer has no internal-network address; choose another open_on or a command.",
+    );
+  }
+  const path = check.path === undefined || check.path === "" ? "/" : check.path;
+  if (!path.startsWith("/") || path.startsWith("//")) {
+    throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "`path` starts with a single /.");
+  }
+  const url = `http://${host}:${port}${path}`;
+  if (!(await network.answers(url))) {
+    throw new AgentPlatformError(
+      "AGENT_INVALID_STATE",
+      openOn === "localhost"
+        ? `Nothing answers at ${url}. Serve it on 127.0.0.1 or 0.0.0.0; then report again.`
+        : `Nothing answers at ${url}. Serve it bound to 0.0.0.0 (or ${host}), not localhost, so ` +
+            "the user can open it from another device; then report again.",
+    );
+  }
+  return {
+    url,
+    reach: openOn === "localhost" ? "local" : openOn === "tailscale" ? "tailnet" : "lan",
+    checkedAt: new Date().toISOString(),
+  };
 }
 
 function ownProject(core: AgentPlatformCore, actor: Actor, projectId: string | undefined): string {
@@ -614,9 +646,11 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       "your own work: summary, where to check, the test steps you recommend (each with a link and " +
       "what to expect), the decisions the user must make (options and your recommendation), what " +
       "changed, what agents verified, and notes. `check` is required. By default serve the merged " +
-      "result from a shared process bound to 0.0.0.0 and give its process_id and path; Naru makes " +
-      "the internal-network address and checks that it answers. Use a command or a file only when " +
-      "the result is not something to open in a browser.",
+      "result from a shared process bound to 0.0.0.0 and give its process_id and path: the user " +
+      "opens it on the internal network. When the project needs it, open it only on this computer " +
+      "(open_on localhost) or on the tailnet (open_on tailscale), or give a url, and say why in " +
+      "`note`. Naru makes the address and checks that it answers. Use a command or a file only " +
+      "when the result is not something to open in a browser.",
     z.strictObject({
       job_goal_id: Id.describe("The job: the user's goal instruction id."),
       summary: Text().describe("Two or three sentences on what is done, for the user."),
@@ -626,10 +660,25 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
           process_id: Id,
           path: z.string().trim().max(1_024).optional().describe("Path to open, such as /tags."),
           port: z.number().int().min(1).max(65_535).optional(),
+          open_on: z
+            .enum(["lan", "localhost", "tailscale"])
+            .optional()
+            .describe(
+              "Where the user opens it; lan (the internal network) unless the project needs else.",
+            ),
+          note: CheckNote,
         }),
-        z.strictObject({ kind: z.literal("url"), url: z.string().trim().max(1_024) }),
-        z.strictObject({ kind: z.literal("command"), command: Text(1_024) }),
-        z.strictObject({ kind: z.literal("file"), path: z.string().trim().max(1_024) }),
+        z.strictObject({
+          kind: z.literal("url"),
+          url: z.string().trim().max(1_024),
+          note: CheckNote,
+        }),
+        z.strictObject({ kind: z.literal("command"), command: Text(1_024), note: CheckNote }),
+        z.strictObject({
+          kind: z.literal("file"),
+          path: z.string().trim().max(1_024),
+          note: CheckNote,
+        }),
       ]),
       test_flow: z
         .array(JobTestStepSchema)
@@ -652,6 +701,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       notes: List.optional(),
     }),
     async (core, context, input, runtime) => {
+      const note = input.check.note === undefined ? {} : { note: input.check.note };
       const check: JobReportCheckInput =
         input.check.kind === "process"
           ? {
@@ -660,8 +710,14 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
               ...(input.check.path === undefined || input.check.path === ""
                 ? {}
                 : { path: input.check.path }),
+              ...(input.check.open_on === undefined ? {} : { openOn: input.check.open_on }),
+              ...note,
             }
-          : input.check;
+          : input.check.kind === "url"
+            ? { kind: "url", url: input.check.url, ...note }
+            : input.check.kind === "command"
+              ? { kind: "command", command: input.check.command, ...note }
+              : { kind: "file", path: input.check.path, ...note };
       const report = {
         goalId: input.job_goal_id,
         summary: input.summary,
@@ -678,7 +734,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
         })),
       };
       if (core.commandRecorded(context.actor, context.idempotencyKey)) {
-        return core.reportJob(context, report, { url: null, checkedAt: null });
+        return core.reportJob(context, report, { url: null, reach: null, checkedAt: null });
       }
       return core.reportJob(
         context,

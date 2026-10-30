@@ -150,7 +150,13 @@ const report: JobReport = {
   round: 1,
   reportedBy: ORCHESTRATOR,
   summary: "태그 목록 페이지를 만들었습니다.\n\n자세히",
-  check: { kind: "process", processId: id(800), path: "/tags", url: "http://10.0.0.5:4321/tags" },
+  check: {
+    kind: "process",
+    processId: id(800),
+    path: "/tags",
+    url: "http://10.0.0.5:4321/tags",
+    reach: "lan",
+  },
   checkedAt: at(80),
   testFlow: [
     { action: "열기", link: "/tags/astro", expect: "글 7개" },

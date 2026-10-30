@@ -372,6 +372,14 @@ function ReportCard({
 }
 
 /** Where to open the result: an address with buttons, or a command or file to try. */
+/** Who can open the address (AP-D053); the internal network is the default. */
+const REACH_LABEL: Record<"lan" | "local" | "tailnet" | "other", string> = {
+  lan: "내부망",
+  local: "이 컴퓨터에서만",
+  tailnet: "Tailscale 기기에서",
+  other: "외부 주소",
+};
+
 function CheckRow({ report }: { readonly report: JobReport }): React.JSX.Element {
   const app = useAgentApp();
   const [copied, setCopied] = useState(false);
@@ -394,6 +402,7 @@ function CheckRow({ report }: { readonly report: JobReport }): React.JSX.Element
         <button className="ag-button" type="button" onClick={() => copy(text)}>
           {copied ? "복사했습니다" : "복사"}
         </button>
+        {check.note !== undefined && <p className="ag-result-check-note">{check.note}</p>}
       </div>
     );
   }
@@ -411,6 +420,9 @@ function CheckRow({ report }: { readonly report: JobReport }): React.JSX.Element
       <a className="ag-result-url" href={check.url} target="_blank" rel="noopener noreferrer">
         {check.url}
       </a>
+      <span className="ag-result-reach" data-reach={check.reach}>
+        {REACH_LABEL[check.reach]}
+      </span>
       {down ? (
         <span className="ag-result-warn">미리보기 서버가 꺼졌습니다</span>
       ) : (
@@ -440,6 +452,7 @@ function CheckRow({ report }: { readonly report: JobReport }): React.JSX.Element
           서버 로그
         </button>
       )}
+      {check.note !== undefined && <p className="ag-result-check-note">{check.note}</p>}
     </div>
   );
 }

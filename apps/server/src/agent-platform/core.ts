@@ -26,7 +26,7 @@ import {
   type InstructionScope,
   type IntentContract,
   type JobReport,
-  type JobReportCheck,
+  type JobReportReach,
   type JobTestStep,
   type Plan,
   type ProjectStall,
@@ -2133,7 +2133,11 @@ export class AgentPlatformCore {
     context: CommandContext,
     input: JobReportInput,
     /** What Naru made of `input.check`; not part of the command, so a retry stays the same. */
-    checked: { readonly url: string | null; readonly checkedAt: string | null },
+    checked: {
+      readonly url: string | null;
+      readonly reach: JobReportReach | null;
+      readonly checkedAt: string | null;
+    },
   ): JobReport {
     if (context.actor.kind !== "agent") {
       throw new AgentPlatformError("AGENT_ROLE_DENIED", "An orchestrator reports a job.");
@@ -2154,6 +2158,11 @@ export class AgentPlatformCore {
         const state = this.#store.getJobState(goal.id);
         if (state?.completedAt) {
           throw new AgentPlatformError("AGENT_INVALID_STATE", "The job is already completed.");
+        }
+        if (input.check.kind === "process" || input.check.kind === "url") {
+          if (checked.url === null || checked.reach === null) {
+            throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "The address was not checked.");
+          }
         }
         if (input.check.kind === "process") {
           if (checked.url === null) {
@@ -2222,15 +2231,7 @@ export class AgentPlatformCore {
           round,
           reportedBy: reporter.id,
           summary: input.summary,
-          check:
-            input.check.kind === "process"
-              ? {
-                  kind: "process",
-                  processId: input.check.processId,
-                  ...(input.check.path === undefined ? {} : { path: input.check.path }),
-                  url: checked.url,
-                }
-              : input.check,
+          check: reportCheck(input.check, checked),
           checkedAt: checked.checkedAt,
           testFlow: input.testFlow,
           changed: input.changed,
@@ -3894,8 +3895,42 @@ export interface JobDecisionInput {
 
 /** Where to check, as the reporting agent gives it; Naru adds a process's address. */
 export type JobReportCheckInput =
-  | { readonly kind: "process"; readonly processId: string; readonly path?: string }
-  | Exclude<JobReportCheck, { kind: "process" }>;
+  | {
+      readonly kind: "process";
+      readonly processId: string;
+      readonly path?: string;
+      /** Where the person opens it (AP-D053); the internal network unless the project needs else. */
+      readonly openOn?: "lan" | "localhost" | "tailscale";
+      readonly note?: string;
+    }
+  | { readonly kind: "url"; readonly url: string; readonly note?: string }
+  | { readonly kind: "command"; readonly command: string; readonly note?: string }
+  | { readonly kind: "file"; readonly path: string; readonly note?: string };
+
+/** The check as recorded: the agent's choice with the address Naru made and who can open it. */
+function reportCheck(
+  check: JobReportCheckInput,
+  checked: { readonly url: string | null; readonly reach: JobReportReach | null },
+): unknown {
+  const note = check.note === undefined ? {} : { note: check.note };
+  switch (check.kind) {
+    case "process":
+      return {
+        kind: "process",
+        processId: check.processId,
+        ...(check.path === undefined ? {} : { path: check.path }),
+        url: checked.url,
+        reach: checked.reach,
+        ...note,
+      };
+    case "url":
+      return { kind: "url", url: check.url, reach: checked.reach, ...note };
+    case "command":
+      return { kind: "command", command: check.command, ...note };
+    case "file":
+      return { kind: "file", path: check.path, ...note };
+  }
+}
 
 export interface JobReportInput {
   readonly goalId: string;

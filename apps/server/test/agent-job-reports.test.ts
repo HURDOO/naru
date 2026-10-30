@@ -4,13 +4,19 @@ import { AgentPlatformCore, AgentPlatformError } from "../src/agent-platform/cor
 import { JobReportMonitor } from "../src/agent-platform/job-reports.js";
 import { AGENT_TOOLS, type AgentToolRuntime } from "../src/agent-platform/tools.js";
 import { OrchestratorWakeups, type WakeupBatch } from "../src/agent-platform/wakeups.js";
-import { isPrivateIPv4, privateIPv4 } from "../src/agent-runtime/lan-address.js";
+import {
+  isPrivateIPv4,
+  privateIPv4,
+  reachOf,
+  tailnetIPv4,
+} from "../src/agent-runtime/lan-address.js";
 import { NaruRepository } from "../src/database.js";
 
 const HUMAN: Actor = { kind: "human" };
 const SYSTEM: Actor = { kind: "system" };
 const agent = (agentSessionId: string): Actor => ({ kind: "agent", agentSessionId });
 const LAN = "10.20.30.40";
+const TAILNET = "100.90.1.2";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -82,9 +88,15 @@ function fixture() {
   const events: AgentEvent[] = [];
   core.subscribe((event) => events.push(event));
   const answered: string[] = [];
-  const runtime = (answers = true, address: string | null = LAN): AgentToolRuntime => ({
+  const runtime = (
+    answers = true,
+    address: string | null = LAN,
+    tailnet: string | null = TAILNET,
+  ): AgentToolRuntime => ({
     network: {
       privateAddress: () => address,
+      tailnetAddress: () => tailnet,
+      reachOf,
       answers: (url) => {
         answered.push(url);
         return Promise.resolve(answers);
@@ -175,6 +187,7 @@ describe("job result reports (AP-D052)", () => {
         processId: f.preview.id,
         path: "/tags",
         url: `http://${LAN}:4321/tags`,
+        reach: "lan",
       },
       testFlow: [{ link: "/tags" }, { action: "휴대폰에서 열기" }],
       changed: ["태그별 글 수 API", "/tags 페이지"],
@@ -205,6 +218,44 @@ describe("job result reports (AP-D052)", () => {
     expect(record.reports).toHaveLength(1);
   });
 
+  it("opens it only on this computer or on the tailnet when the orchestrator says why", async () => {
+    const f = fixture();
+    const args = reportArgs(f.goal.id, f.preview.id);
+    const report = (check: object) =>
+      tool("report_job_result").run(
+        f.core,
+        agent(f.orchestrator),
+        { ...args, check },
+        f.runtime(),
+      ) as Promise<{ check: Record<string, unknown> }>;
+    const local = await report({
+      ...args.check,
+      open_on: "localhost",
+      note: "관리자 화면이라 이 컴퓨터에서만 엽니다",
+    });
+    expect(local.check).toMatchObject({
+      url: "http://127.0.0.1:4321/tags",
+      reach: "local",
+      note: "관리자 화면이라 이 컴퓨터에서만 엽니다",
+    });
+    const tailnet = await report({
+      ...args.check,
+      open_on: "tailscale",
+      note: "밖에서도 봐야 합니다",
+    });
+    expect(tailnet.check).toMatchObject({ url: `http://${TAILNET}:4321/tags`, reach: "tailnet" });
+    // A url the orchestrator gives is read for who can open it, localhost included.
+    expect((await report({ kind: "url", url: "http://localhost:4321/tags" })).check).toMatchObject({
+      reach: "local",
+    });
+    expect(
+      (await report({ kind: "url", url: "https://preview.example.test/" })).check,
+    ).toMatchObject({
+      reach: "other",
+    });
+    expect((await report(args.check)).check).toMatchObject({ reach: "lan" });
+  });
+
   it("refuses an address nobody can open and needs a running process of its own project", async () => {
     const f = fixture();
     const run = (args: object, runtime = f.runtime()) =>
@@ -214,8 +265,12 @@ describe("job result reports (AP-D052)", () => {
     await expectCode(() => run(args, f.runtime(false)), "AGENT_INVALID_STATE");
     await expectCode(() => run(args, f.runtime(true, null)), "AGENT_RUNTIME_UNAVAILABLE");
     await expectCode(
-      () => run({ ...args, check: { kind: "url", url: "http://localhost:4321/tags" } }),
-      "AGENT_INVALID_REFERENCE",
+      () =>
+        run(
+          { ...args, check: { ...args.check, open_on: "tailscale" } },
+          f.runtime(true, LAN, null),
+        ),
+      "AGENT_RUNTIME_UNAVAILABLE",
     );
     await expectCode(
       () => run({ ...args, decisions: [{ ...args.decisions[0], recommended: "다른 것" }] }),
@@ -399,6 +454,21 @@ describe("internal-network address (AP-D052)", () => {
       }),
     ).toBe("10.20.30.40");
     expect(privateIPv4({ utun4: [entry("100.80.1.2")] })).toBeNull();
+    expect(tailnetIPv4({ en0: [entry("10.20.30.40")], utun4: [entry("100.80.1.2")] })).toBe(
+      "100.80.1.2",
+    );
+    expect(tailnetIPv4({ en0: [entry("10.20.30.40")] })).toBeNull();
+    expect(
+      [
+        "10.0.0.5",
+        "localhost",
+        "127.0.0.1",
+        "[::1]",
+        "100.80.1.2",
+        "box.tail1234.ts.net",
+        "example.test",
+      ].map(reachOf),
+    ).toEqual(["lan", "local", "local", "local", "tailnet", "tailnet", "other"]);
     expect(["10.0.0.1", "172.16.0.1", "172.31.255.1", "192.168.1.1"].every(isPrivateIPv4)).toBe(
       true,
     );

@@ -142,8 +142,12 @@ const ROLES: Readonly<Record<AgentRole, string>> = {
   - \`check\`: where to open the result. By default serve the merged result on the internal
     network: \`start_process\` with \`keep: "keep"\` and its port in \`ports\`, bound to 0.0.0.0
     (not localhost), then give its \`process_id\` and the \`path\` to open. Naru turns it into this
-    computer's internal-network address and checks that it answers. Give a \`command\` to run or a
-    \`file\` to read only when the result is not something to open in a browser.
+    computer's internal-network address and checks that it answers.
+  - Choose another place when the project needs it, and say why in \`note\`:
+    \`open_on: "localhost"\` for something only this computer should reach (an admin screen, real
+    data, a tool that binds only to localhost), \`open_on: "tailscale"\` when the person checks from
+    outside the internal network, or a \`url\` for an address served elsewhere. Give a \`command\` to
+    run or a \`file\` to read only when the result is not something to open in a browser.
   - \`test_flow\`: the steps you recommend, in order, each with what to do, a \`link\` (a path on
     that address) and what to \`expect\`.
   - \`decisions\`: what the person must decide, each with options and your recommendation, instead

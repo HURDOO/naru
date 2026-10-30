@@ -22,6 +22,44 @@ export function privateIPv4(
   return candidates[0]?.address ?? null;
 }
 
+/**
+ * This computer's tailnet address (AP-D053): Tailscale gives each device an IPv4 in 100.64.0.0/10.
+ * Only when the orchestrator chose to open a result there.
+ */
+export function tailnetIPv4(
+  interfaces: NodeJS.Dict<NetworkInterfaceInfo[]> = networkInterfaces(),
+): string | null {
+  for (const entries of Object.values(interfaces)) {
+    for (const entry of entries ?? []) {
+      if (entry.family === "IPv4" && !entry.internal && isTailnetIPv4(entry.address)) {
+        return entry.address;
+      }
+    }
+  }
+  return null;
+}
+
+/** Who can open an address: the internal network, only this computer, the tailnet, or others. */
+export function reachOf(hostname: string): "lan" | "local" | "tailnet" | "other" {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/gu, "");
+  if (host === "localhost" || host === "::1" || host.startsWith("127.")) return "local";
+  if (isPrivateIPv4(host) || host.endsWith(".local")) return "lan";
+  if (isTailnetIPv4(host) || host.endsWith(".ts.net")) return "tailnet";
+  return "other";
+}
+
+export function isTailnetIPv4(address: string): boolean {
+  const parts = address.split(".").map(Number);
+  if (
+    parts.length !== 4 ||
+    parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)
+  ) {
+    return false;
+  }
+  const [first, second] = parts as [number, number, number, number];
+  return first === 100 && second >= 64 && second <= 127;
+}
+
 export function isPrivateIPv4(address: string): boolean {
   const parts = address.split(".").map(Number);
   if (

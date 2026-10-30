@@ -296,9 +296,19 @@ const UrlPath = z
   );
 
 /**
- * Where the person opens a job's result (AP-D052). The default is the merged result served by a
- * shared process on the internal network; Naru makes its address from the host's private address
- * and the process's port, and checks that it answers before the report is recorded.
+ * Who can open a result's address (AP-D053), as Naru reads it from the address: the internal
+ * network (a private IPv4, the default), only this computer, devices on the tailnet, or elsewhere.
+ */
+export const JobReportReachSchema = z.enum(["lan", "local", "tailnet", "other"]);
+export type JobReportReach = z.infer<typeof JobReportReachSchema>;
+/** Why the result is checked another way than the default, in the person's language. */
+const CheckNote = z.string().trim().min(1).max(NARU_AGENT_LIMITS.listItemCharacters);
+
+/**
+ * Where the person opens a job's result (AP-D052, AP-D053). By default the merged result served by
+ * a shared process on the internal network; the orchestrator may open it only on this computer or
+ * on the tailnet when the project needs it, with a note. Naru makes a process's address and checks
+ * that every address answers before the report is recorded.
  */
 export const JobReportCheckSchema = z.discriminatedUnion("kind", [
   z.strictObject({
@@ -306,10 +316,17 @@ export const JobReportCheckSchema = z.discriminatedUnion("kind", [
     processId: Id,
     path: UrlPath.optional(),
     url: HttpUrl,
+    reach: JobReportReachSchema,
+    note: CheckNote.optional(),
   }),
-  z.strictObject({ kind: z.literal("url"), url: HttpUrl }),
-  z.strictObject({ kind: z.literal("command"), command: Reference }),
-  z.strictObject({ kind: z.literal("file"), path: RelativePath }),
+  z.strictObject({
+    kind: z.literal("url"),
+    url: HttpUrl,
+    reach: JobReportReachSchema,
+    note: CheckNote.optional(),
+  }),
+  z.strictObject({ kind: z.literal("command"), command: Reference, note: CheckNote.optional() }),
+  z.strictObject({ kind: z.literal("file"), path: RelativePath, note: CheckNote.optional() }),
 ]);
 export type JobReportCheck = z.infer<typeof JobReportCheckSchema>;
 

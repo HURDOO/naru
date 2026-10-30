@@ -41,7 +41,7 @@ import { HoldMonitor } from "./agent-runtime/hold-monitor.js";
 import { JobReportMonitor } from "./agent-platform/job-reports.js";
 import { StallMonitor } from "./agent-platform/stalls.js";
 import { JobWorkspaceSync } from "./agent-runtime/job-workspaces.js";
-import { answersHttp, privateIPv4 } from "./agent-runtime/lan-address.js";
+import { answersHttp, privateIPv4, reachOf, tailnetIPv4 } from "./agent-runtime/lan-address.js";
 import { LeaseManager } from "./lease.js";
 import type { NaruSessionFacade } from "./session-facade.js";
 
@@ -237,7 +237,12 @@ agentSocket?.useRuntime({
         },
       }),
   ...(agentWorkspace === undefined ? {} : { workspace: agentWorkspace }),
-  network: { privateAddress: () => privateIPv4(), answers: (url) => answersHttp(url) },
+  network: {
+    privateAddress: () => privateIPv4(),
+    tailnetAddress: () => tailnetIPv4(),
+    reachOf,
+    answers: (url) => answersHttp(url),
+  },
 });
 const leaseManager = new LeaseManager();
 const holdMonitor =
