@@ -1486,6 +1486,107 @@ describe("Naru HTTP API", () => {
     }
   });
 
+  it("starts a new Antigravity conversation by forgetting the stored resume target", async () => {
+    const fixture = await createFixture();
+    try {
+      const login = await fixture.app.inject({
+        method: "POST",
+        url: "/api/auth/login",
+        headers: { origin },
+        payload: { password: "naru-test-password" },
+      });
+      const cookie = firstHeader(login.headers["set-cookie"])?.split(";")[0] ?? "";
+      const csrfToken = login.json<{ csrfToken: string }>().csrfToken;
+      const { headers: unsafeHeaders } = await openControllerSurface(
+        fixture.app,
+        cookie,
+        csrfToken,
+      );
+      const created = await fixture.app.inject({
+        method: "POST",
+        url: "/api/projects",
+        headers: unsafeHeaders,
+        payload: { path: fixture.projectPath },
+      });
+      const projectId = created.json<{ id: string }>().id;
+      const workspace = fixture.repository.getWorkspace(projectId);
+      const terminalPane = workspace.panes.find((pane) => pane.kind === "terminal");
+      if (!terminalPane) throw new Error("default terminal Pane is missing");
+
+      const added = await fixture.app.inject({
+        method: "POST",
+        url: `/api/projects/${projectId}/panes`,
+        headers: unsafeHeaders,
+        payload: {
+          kind: "antigravity",
+          workspaceVersion: workspace.version,
+          targetPaneId: terminalPane.id,
+          direction: "horizontal",
+        },
+      });
+      expect(added.statusCode).toBe(201);
+      const antigravityPane = added
+        .json<{ panes: Pane[] }>()
+        .panes.find((pane) => pane.kind === "antigravity");
+      expect(antigravityPane).toMatchObject({
+        title: "Antigravity 1",
+        launchProfile: "antigravity",
+        status: "running",
+      });
+      if (!antigravityPane) throw new Error("Antigravity Pane is missing");
+      const runtimeId = fixture.repository.getPaneContext(antigravityPane.id)?.pane.activity
+        .runtimeId;
+      if (!runtimeId) throw new Error("Antigravity runtime is missing");
+      const conversation = "33333333-3333-4333-8333-333333333333";
+      expect(
+        fixture.repository.setAntigravitySessionForRuntime(
+          antigravityPane.id,
+          runtimeId,
+          conversation,
+        ),
+      ).toBe(true);
+      const listed = await fixture.app.inject({
+        method: "GET",
+        url: `/api/projects/${projectId}/workspace`,
+        headers: { cookie },
+      });
+      expect(
+        listed.json<{ panes: Pane[] }>().panes.find((pane) => pane.id === antigravityPane.id),
+      ).toMatchObject({ antigravitySessionId: conversation });
+
+      const running = await fixture.app.inject({
+        method: "POST",
+        url: `/api/panes/${antigravityPane.id}/new-antigravity`,
+        headers: unsafeHeaders,
+      });
+      expect(running.statusCode).toBe(409);
+
+      fixture.supervisor.stop(antigravityPane.id);
+      const fresh = await fixture.app.inject({
+        method: "POST",
+        url: `/api/panes/${antigravityPane.id}/new-antigravity`,
+        headers: unsafeHeaders,
+      });
+      expect(fresh.statusCode).toBe(200);
+      expect(fresh.json()).toMatchObject({ status: "running", antigravitySessionId: null });
+
+      const wrongKind = await fixture.app.inject({
+        method: "POST",
+        url: `/api/panes/${terminalPane.id}/new-antigravity`,
+        headers: unsafeHeaders,
+      });
+      expect(wrongKind.statusCode).toBe(400);
+      const anonymous = await fixture.app.inject({
+        method: "POST",
+        url: `/api/panes/${antigravityPane.id}/new-antigravity`,
+        headers: { origin },
+      });
+      expect(anonymous.statusCode).toBe(401);
+    } finally {
+      await fixture.app.close();
+    }
+  });
+
   it("keeps a Project usable while exposing a specific Codex availability failure", async () => {
     const launchProfiles: PaneLaunchResolver = {
       resolve(context) {

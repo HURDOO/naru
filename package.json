@@ -28,6 +28,7 @@
     "workstation:mcp:check": "node ops/workstation/dev/run-node24.mjs --import tsx ops/workstation/dev/playwright-mcp.ts --check",
     "workstation:preflight": "node ops/workstation/dev/run-node24.mjs --import tsx ops/workstation/dev/native-preflight.ts",
     "workstation:distribution:test": "vitest run ops/workstation/distribution",
+    "workstation:antigravity:plugin": "node ops/workstation/dev/run-node24.mjs --import tsx ops/workstation/antigravity/hook-plugin-cli.ts",
     "workstation:distribution:build": "node ops/workstation/dev/run-node24.mjs --import tsx ops/workstation/distribution/build-artifact.ts",
     "audit:security": "pnpm audit --audit-level high",
     "public:scan": "node scripts/public-scan.mjs",

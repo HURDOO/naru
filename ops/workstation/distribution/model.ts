@@ -54,6 +54,8 @@ interface WorkstationInstallationIntentCommon {
   readonly codexExecutable: string;
   /** Additive: absent in existing installations until Claude Code is configured. */
   readonly claudeExecutable?: string;
+  /** Additive: absent in existing installations until Antigravity CLI is configured. */
+  readonly antigravityExecutable?: string;
   readonly vapidSubject?: string;
 }
 
@@ -189,6 +191,8 @@ export interface WorkstationInstanceLayout {
     readonly codexHook: string;
     readonly claudeIntegrationLauncher: string;
     readonly claudeIntegrationHook: string;
+    readonly antigravityIntegrationLauncher: string;
+    readonly antigravityIntegrationHook: string;
     readonly workstation: string;
     readonly maintenance: string;
   };
@@ -226,6 +230,7 @@ export function parseInstallationIntent(value: unknown): WorkstationInstallation
     "shellExecutable",
     "codexExecutable",
     "claudeExecutable",
+    "antigravityExecutable",
     "vapidSubject",
     "ingress",
   ]);
@@ -254,6 +259,10 @@ export function parseInstallationIntent(value: unknown): WorkstationInstallation
     value.claudeExecutable === undefined
       ? undefined
       : requireAbsolutePath(value.claudeExecutable, "Claude Code executable");
+  const antigravityExecutable =
+    value.antigravityExecutable === undefined
+      ? undefined
+      : requireAbsolutePath(value.antigravityExecutable, "Antigravity executable");
   const canonicalBrowserOrigin = canonicalHttpsOrigin(value.canonicalBrowserOrigin);
   const naruAppBasePath =
     value.naruAppBasePath === undefined ? undefined : parseNaruAppBasePath(value.naruAppBasePath);
@@ -299,6 +308,7 @@ export function parseInstallationIntent(value: unknown): WorkstationInstallation
     shellExecutable,
     codexExecutable,
     ...(claudeExecutable === undefined ? {} : { claudeExecutable }),
+    ...(antigravityExecutable === undefined ? {} : { antigravityExecutable }),
     ...(vapidSubject === undefined ? {} : { vapidSubject }),
   } as const;
   if (value.version === DISTRIBUTION_SCHEMA_VERSION) {
@@ -528,6 +538,20 @@ export function createInstanceLayout(
         "naru",
         "dist",
         "claude-integration-hook-cli.js",
+      ),
+      antigravityIntegrationLauncher: join(
+        releaseRoot,
+        "components",
+        "naru",
+        "dist",
+        "antigravity-integration-launcher.js",
+      ),
+      antigravityIntegrationHook: join(
+        releaseRoot,
+        "components",
+        "naru",
+        "dist",
+        "antigravity-hook-cli.js",
       ),
       workstation: join(releaseRoot, "bin", "workstation.mjs"),
       maintenance: join(releaseRoot, "bin", "workstation-maintenance.mjs"),

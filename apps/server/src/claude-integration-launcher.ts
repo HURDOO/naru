@@ -1,5 +1,5 @@
-import { spawn } from "node:child_process";
 import { DURABLE_SESSION_INTEGRATION_BOOTSTRAP_ENV } from "@naru/durable-session-integration";
+import { runAgentChild } from "./agent-child-process.js";
 import { requestCodexIntegration } from "./integrations/codex/client.js";
 import { NARU_CODEX_INTEGRATION_SOCKET_ENV } from "./integrations/codex/protocol.js";
 
@@ -24,47 +24,11 @@ if (bootstrap === undefined || socketPath === undefined) {
       NARU_CLAUDE_HOOK_BOOTSTRAP: bootstrap,
     };
     delete environment[DURABLE_SESSION_INTEGRATION_BOOTSTRAP_ENV];
-    process.exitCode = await runClaude(reply.plan.executable, reply.plan.args, environment);
+    process.exitCode = await runAgentChild(
+      reply.plan.executable,
+      reply.plan.args,
+      environment,
+      "NARU_CLAUDE_LAUNCH_FAILED",
+    );
   }
-}
-
-function runClaude(
-  executable: string,
-  args: readonly string[],
-  environment: NodeJS.ProcessEnv,
-): Promise<number> {
-  return new Promise<number>((resolve) => {
-    const child = spawn(executable, [...args], {
-      cwd: process.cwd(),
-      env: environment,
-      stdio: "inherit",
-    });
-    let settled = false;
-    let stopTimer: NodeJS.Timeout | null = null;
-    const stop = (): void => {
-      if (settled || stopTimer !== null) return;
-      child.kill("SIGTERM");
-      stopTimer = setTimeout(() => child.kill("SIGKILL"), 5_000);
-    };
-    const interrupt = (): void => {
-      // The shared PTY delivers interactive input to the Claude child.
-    };
-    const finish = (exitCode: number): void => {
-      if (settled) return;
-      settled = true;
-      if (stopTimer !== null) clearTimeout(stopTimer);
-      process.off("SIGTERM", stop);
-      process.off("SIGHUP", stop);
-      process.off("SIGINT", interrupt);
-      resolve(exitCode);
-    };
-    process.on("SIGTERM", stop);
-    process.on("SIGHUP", stop);
-    process.on("SIGINT", interrupt);
-    child.once("error", () => {
-      process.stderr.write("NARU_CLAUDE_LAUNCH_FAILED\n");
-      finish(1);
-    });
-    child.once("exit", (code) => finish(code ?? 1));
-  });
 }

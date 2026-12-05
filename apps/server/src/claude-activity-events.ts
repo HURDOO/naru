@@ -11,6 +11,7 @@ export const ClaudeActivityEventSchema = z.strictObject({
     "turn-running",
     "turn-completed",
     "turn-failed",
+    "turn-canceled",
     "session-end",
   ]),
   sessionId: z.string().min(1).max(128),

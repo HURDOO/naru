@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import {
+  AntigravitySessionIdSchema,
   ClaudeSessionIdSchema,
   CodexSessionIdSchema,
   type CodexLaunchProfile,
@@ -62,6 +63,7 @@ export type CommandRunner = (
 export interface LaunchProfileRegistryOptions {
   readonly codexExecutable?: string;
   readonly claudeExecutable?: string;
+  readonly antigravityExecutable?: string;
   readonly claudeActivityHookCommand?: string;
   readonly codexSessionHookCommand?: string;
   readonly environment?: NodeJS.ProcessEnv;
@@ -72,6 +74,7 @@ export interface LaunchProfileRegistryOptions {
 export class LaunchProfileRegistry implements PaneLaunchResolver {
   readonly #codexExecutable: string | undefined;
   readonly #claudeExecutable: string | undefined;
+  readonly #antigravityExecutable: string | undefined;
   readonly #claudeActivityHookCommand: string | undefined;
   readonly #codexSessionHookCommand: string | undefined;
   readonly #environment: NodeJS.ProcessEnv;
@@ -82,6 +85,7 @@ export class LaunchProfileRegistry implements PaneLaunchResolver {
   constructor(options: LaunchProfileRegistryOptions = {}) {
     this.#codexExecutable = options.codexExecutable;
     this.#claudeExecutable = options.claudeExecutable;
+    this.#antigravityExecutable = options.antigravityExecutable;
     this.#claudeActivityHookCommand = options.claudeActivityHookCommand;
     this.#codexSessionHookCommand = options.codexSessionHookCommand;
     this.#environment = options.environment ?? process.env;
@@ -120,6 +124,20 @@ export class LaunchProfileRegistry implements PaneLaunchResolver {
           : ["--settings", claudeActivityHookSettings(this.#claudeActivityHookCommand)];
       const sessionId = ClaudeSessionIdSchema.safeParse(context.pane.claudeSessionId);
       if (sessionId.success) args.push("--resume", sessionId.data);
+      return { file: executable, args, environment };
+    }
+
+    if (context.pane.kind === "antigravity") {
+      if (context.pane.launchProfile !== "antigravity") {
+        throw new AppError("REQUEST_INVALID", 409, "허용되지 않은 Antigravity 실행 프로필입니다.");
+      }
+      // agy owns authentication and model selection; Naru only reopens the Pane's conversation.
+      const executable = resolveAntigravityExecutable(
+        this.#antigravityExecutable,
+        this.#environment,
+      );
+      const sessionId = AntigravitySessionIdSchema.safeParse(context.pane.antigravitySessionId);
+      const args = sessionId.success ? ["--conversation", sessionId.data] : [];
       return { file: executable, args, environment };
     }
 
@@ -199,6 +217,26 @@ function resolveClaudeExecutable(
     "CLAUDE_EXECUTABLE_MISSING",
     503,
     "Claude Code CLI 설치 경로를 확인해 주세요.",
+  );
+}
+
+function resolveAntigravityExecutable(
+  configured: string | undefined,
+  environment: NodeJS.ProcessEnv,
+): string {
+  if (configured !== undefined && isAbsolute(configured) && isExecutableFile(configured))
+    return configured;
+  if (configured === undefined) {
+    for (const directory of (environment.PATH ?? "").split(":")) {
+      if (!directory) continue;
+      const candidate = join(directory, "agy");
+      if (isExecutableFile(candidate)) return candidate;
+    }
+  }
+  throw new AppError(
+    "ANTIGRAVITY_EXECUTABLE_MISSING",
+    503,
+    "Antigravity CLI(agy) 설치 경로를 확인해 주세요.",
   );
 }
 

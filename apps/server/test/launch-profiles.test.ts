@@ -106,6 +106,41 @@ describe("LaunchProfileRegistry", () => {
     expect(registry.resolve(fresh).args).not.toContain("--resume");
     expect(registry.resolve(fresh).args).not.toContain("--dangerously-skip-permissions");
   });
+  it("launches agy without auth probes and reopens only a stored UUID conversation", () => {
+    const commandRunner = vi.fn<CommandRunner>();
+    const registry = new LaunchProfileRegistry({
+      antigravityExecutable: "/bin/sh",
+      environment,
+      commandRunner,
+    });
+    const fresh = registry.resolve(context("antigravity", "antigravity"));
+    expect(fresh).toMatchObject({ file: "/bin/sh", args: [] });
+    expect(fresh.environment).not.toHaveProperty("NARU_SESSION_SECRET");
+    expect(commandRunner).not.toHaveBeenCalled();
+
+    const conversation = "33333333-3333-4333-8333-333333333333";
+    const resume = context("antigravity", "antigravity");
+    resume.pane.antigravitySessionId = conversation;
+    expect(registry.resolve(resume).args).toEqual(["--conversation", conversation]);
+    resume.pane.antigravitySessionId = "--dangerously-skip-permissions";
+    expect(registry.resolve(resume).args).toEqual([]);
+
+    expect(() => registry.resolve(context("antigravity", "claude-code"))).toThrow(
+      /Antigravity 실행 프로필/,
+    );
+    expect(() =>
+      new LaunchProfileRegistry({ environment: { PATH: "/nonexistent" } }).resolve(
+        context("antigravity", "antigravity"),
+      ),
+    ).toThrow(expect.objectContaining({ code: "ANTIGRAVITY_EXECUTABLE_MISSING" }));
+    expect(() =>
+      new LaunchProfileRegistry({
+        antigravityExecutable: "/nonexistent/agy",
+        environment,
+      }).resolve(context("antigravity", "antigravity")),
+    ).toThrow(expect.objectContaining({ code: "ANTIGRAVITY_EXECUTABLE_MISSING" }));
+  });
+
   it("inherits the main Codex model while resolving approved profiles as structured arguments", () => {
     const runner = vi.fn<CommandRunner>(() => doctorResult());
     let now = 1_000;

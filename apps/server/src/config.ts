@@ -63,6 +63,7 @@ const RawConfigSchema = z.object({
   NARU_APP_BASE_PATH: z.string().default("/"),
   NARU_CODEX_PATH: z.string().min(1).optional(),
   NARU_CLAUDE_PATH: z.string().min(1).optional(),
+  NARU_ANTIGRAVITY_PATH: z.string().min(1).optional(),
   NARU_DEFAULT_AGENT_PANE_KIND: z.enum(["codex", "claude"]).default("codex"),
   NARU_CODEX_INTEGRATION_SOCKET_PATH: z.string().min(1).optional(),
   NARU_TLS_STATE_DIR: z.string().min(1).optional(),
@@ -135,6 +136,7 @@ interface AppConfigBase {
   appBasePath: string;
   codexExecutable?: string;
   claudeExecutable?: string;
+  antigravityExecutable?: string;
   defaultAgentPaneKind?: "codex" | "claude";
   codexIntegrationSocketPath?: string;
   tls?: TlsConfig;
@@ -236,6 +238,14 @@ export function loadConfig(
     ...(raw.NARU_CLAUDE_PATH === undefined
       ? {}
       : { claudeExecutable: validateExecutablePath(raw.NARU_CLAUDE_PATH, "NARU_CLAUDE_PATH") }),
+    ...(raw.NARU_ANTIGRAVITY_PATH === undefined
+      ? {}
+      : {
+          antigravityExecutable: validateExecutablePath(
+            raw.NARU_ANTIGRAVITY_PATH,
+            "NARU_ANTIGRAVITY_PATH",
+          ),
+        }),
     ...(codexIntegrationSocketPath === undefined ? {} : { codexIntegrationSocketPath }),
     ...(tls === undefined ? {} : { tls }),
     ...(push === undefined ? {} : { push }),

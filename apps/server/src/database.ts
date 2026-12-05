@@ -22,6 +22,7 @@ import type {
   Workspace,
 } from "@naru/contracts";
 import {
+  AntigravitySessionIdSchema,
   ClaudeSessionIdSchema,
   CodexSessionIdSchema,
   PUSH_CLEAR_MAX_ALERT_EVENT_IDS,
@@ -87,6 +88,7 @@ interface PaneRow {
   codex_session_id: string | null;
   codex_session_resumable: 0 | 1;
   claude_session_id: string | null;
+  antigravity_session_id: string | null;
   last_error_code: ErrorCode | null;
   last_exited_at: string | null;
   activity_state: PaneActivityState;
@@ -731,6 +733,100 @@ export const DATABASE_MIGRATIONS: readonly DatabaseMigration[] = [
           cleared_at TEXT NOT NULL,
           PRIMARY KEY (subscription_id, project_id)
         );
+      `);
+    },
+  },
+  {
+    // v17 rebuild with the Antigravity Pane kind and its resumable conversation (D026).
+    version: 20,
+    migrate(database) {
+      database.exec(`
+        CREATE TEMP TABLE retained_pane_session_links AS SELECT * FROM pane_session_links;
+        DROP TABLE pane_session_links;
+        CREATE TABLE panes_v20 (
+          id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL CHECK (kind IN (
+            'terminal', 'codex', 'claude', 'antigravity', 'files', 'docs', 'tasks'
+          )),
+          title TEXT NOT NULL,
+          launch_profile TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('stopped', 'running', 'exited', 'error', 'ready')),
+          exit_code INTEGER,
+          codex_session_id TEXT,
+          codex_session_resumable INTEGER NOT NULL DEFAULT 0
+            CHECK (codex_session_resumable IN (0, 1)),
+          last_error_code TEXT,
+          last_exited_at TEXT,
+          activity_state TEXT NOT NULL DEFAULT 'idle'
+            CHECK (activity_state IN (
+              'idle', 'running', 'interaction-required', 'completed', 'canceled',
+              'server-stopped', 'failed'
+            )),
+          activity_event_id TEXT,
+          activity_updated_at TEXT,
+          view_state_json TEXT NOT NULL
+            DEFAULT '{"selectedDocumentPath":null,"navigationOpen":true,"expandedDirectories":[]}',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          activity_runtime_id TEXT,
+          activity_revision INTEGER NOT NULL DEFAULT 0 CHECK (activity_revision >= 0),
+          claude_session_id TEXT,
+          antigravity_session_id TEXT
+        );
+        INSERT INTO panes_v20
+          (id, project_id, kind, title, launch_profile, status, exit_code, codex_session_id,
+           codex_session_resumable, last_error_code, last_exited_at, activity_state,
+           activity_event_id, activity_updated_at, view_state_json, created_at, updated_at,
+           activity_runtime_id, activity_revision, claude_session_id)
+        SELECT id, project_id, kind, title, launch_profile, status, exit_code, codex_session_id,
+           codex_session_resumable, last_error_code, last_exited_at, activity_state,
+           activity_event_id, activity_updated_at, view_state_json, created_at, updated_at,
+           activity_runtime_id, activity_revision, claude_session_id
+        FROM panes ORDER BY rowid;
+        DROP TABLE panes;
+        ALTER TABLE panes_v20 RENAME TO panes;
+        CREATE INDEX panes_project_id ON panes(project_id);
+        CREATE TABLE pane_session_links (
+          pane_id TEXT PRIMARY KEY REFERENCES panes(id) ON DELETE CASCADE,
+          session_id TEXT UNIQUE,
+          state TEXT NOT NULL CHECK (state IN ('pending', 'linked', 'missing')),
+          pending_operation TEXT CHECK (pending_operation IN ('create', 'start', 'stop', 'forget')),
+          operation_key TEXT UNIQUE,
+          expected_session_revision INTEGER
+            CHECK (expected_session_revision IS NULL OR expected_session_revision >= 0),
+          expected_runtime_id TEXT,
+          last_error_code TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          integration_binding_id TEXT,
+          integration_launch_runtime_id TEXT,
+          CHECK (
+            (state = 'pending' AND pending_operation IS NOT NULL AND operation_key IS NOT NULL)
+            OR (state IN ('linked', 'missing') AND pending_operation IS NULL
+              AND operation_key IS NULL AND expected_session_revision IS NULL
+              AND expected_runtime_id IS NULL)
+          ),
+          CHECK (pending_operation = 'create' OR session_id IS NOT NULL),
+          CHECK (
+            (pending_operation = 'create' AND expected_session_revision IS NULL
+              AND expected_runtime_id IS NULL)
+            OR (pending_operation = 'start' AND expected_session_revision IS NOT NULL
+              AND expected_runtime_id IS NULL)
+            OR (pending_operation = 'stop' AND expected_session_revision IS NOT NULL
+              AND expected_runtime_id IS NOT NULL)
+            OR (pending_operation = 'forget' AND expected_session_revision IS NOT NULL
+              AND expected_runtime_id IS NULL)
+            OR pending_operation IS NULL
+          ),
+          CHECK (state != 'linked' OR session_id IS NOT NULL)
+        );
+        INSERT INTO pane_session_links SELECT * FROM retained_pane_session_links;
+        DROP TABLE retained_pane_session_links;
+        CREATE INDEX pane_session_links_state ON pane_session_links(state);
+        CREATE UNIQUE INDEX pane_session_links_integration_binding
+          ON pane_session_links(integration_binding_id)
+          WHERE integration_binding_id IS NOT NULL;
       `);
     },
   },
@@ -1587,7 +1683,8 @@ export class NaruRepository {
         if (
           context.pane.kind !== "terminal" &&
           context.pane.kind !== "codex" &&
-          context.pane.kind !== "claude"
+          context.pane.kind !== "claude" &&
+          context.pane.kind !== "antigravity"
         ) {
           throw new AppError("REQUEST_INVALID", 400, "이 Pane은 Session을 소유하지 않습니다.");
         }
@@ -1916,6 +2013,37 @@ export class NaruRepository {
       )
       .run(sessionId, timestampAfter(context.pane.updatedAt), paneId, runtimeId);
     return result.changes === 1;
+  }
+
+  /** Remember the latest Antigravity conversation reported by the Pane's current runtime. */
+  setAntigravitySessionForRuntime(paneId: string, runtimeId: string, sessionId: string): boolean {
+    if (!AntigravitySessionIdSchema.safeParse(sessionId).success) return false;
+    const context = this.getPaneContext(paneId);
+    if (context?.pane.kind !== "antigravity" || context.pane.antigravitySessionId === sessionId) {
+      return false;
+    }
+    const result = this.#database
+      .prepare(
+        `UPDATE panes SET antigravity_session_id = ?, updated_at = ?
+         WHERE id = ? AND kind = 'antigravity' AND activity_runtime_id = ?`,
+      )
+      .run(sessionId, timestampAfter(context.pane.updatedAt), paneId, runtimeId);
+    return result.changes === 1;
+  }
+
+  clearAntigravitySession(paneId: string): void {
+    const context = this.getPaneContext(paneId);
+    if (!context) throw new AppError("PANE_MISSING", 404, "Pane을 찾을 수 없습니다.");
+    if (context.pane.kind !== "antigravity") {
+      throw new AppError(
+        "REQUEST_INVALID",
+        400,
+        "Antigravity Pane에서만 새 대화를 시작할 수 있습니다.",
+      );
+    }
+    this.#database
+      .prepare("UPDATE panes SET antigravity_session_id = NULL, updated_at = ? WHERE id = ?")
+      .run(timestampAfter(context.pane.updatedAt), paneId);
   }
 
   clearClaudeSession(paneId: string): void {
@@ -2299,6 +2427,7 @@ function mapPane(row: PaneRow): Pane {
     codexSessionId: row.codex_session_id,
     codexSessionResumable: row.codex_session_resumable === 1,
     claudeSessionId: row.claude_session_id,
+    antigravitySessionId: row.antigravity_session_id,
     lastErrorCode: row.last_error_code,
     lastExitedAt: row.last_exited_at,
     activity: {
@@ -2430,6 +2559,8 @@ function defaultPaneTitle(kind: PaneKind, paneNumber: number): string {
       return `Codex ${paneNumber}`;
     case "claude":
       return `Claude Code ${paneNumber}`;
+    case "antigravity":
+      return `Antigravity ${paneNumber}`;
     case "terminal":
       return `Terminal ${paneNumber}`;
     case "files":
@@ -2447,6 +2578,8 @@ function paneLaunchProfile(input: CreatePaneRequest): string {
       return input.launchProfile ?? "codex-main";
     case "claude":
       return input.launchProfile ?? "claude-code";
+    case "antigravity":
+      return input.launchProfile ?? "antigravity";
     case "terminal":
       return input.launchProfile ?? "shell";
     case "files":

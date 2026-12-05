@@ -1398,6 +1398,7 @@ button:disabled {
 .terminal-pane,
 .codex-pane,
 .claude-pane,
+.antigravity-pane,
 .files-pane,
 .docs-pane,
 .tasks-pane {
@@ -1452,6 +1453,11 @@ button:disabled {
 .claude-glyph {
   color: #e59263;
   font-size: 13px;
+}
+
+.antigravity-glyph {
+  color: #7fb2f0;
+  font-size: 12px;
 }
 
 .docs-glyph,
@@ -4214,6 +4220,7 @@ button:disabled {
   .terminal-pane,
   .codex-pane,
   .claude-pane,
+  .antigravity-pane,
   .files-pane,
   .docs-pane,
   .tasks-pane {

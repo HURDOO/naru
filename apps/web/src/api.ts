@@ -377,6 +377,15 @@ export class NaruApi {
     return this.#request<Pane>(`/api/panes/${paneId}/new-claude`, { method: "POST" }, true, true);
   }
 
+  startNewAntigravity(paneId: string): Promise<Pane> {
+    return this.#request<Pane>(
+      `/api/panes/${paneId}/new-antigravity`,
+      { method: "POST" },
+      true,
+      true,
+    );
+  }
+
   updatePaneViewState(paneId: string, input: Partial<PaneViewState>): Promise<Pane> {
     return this.#request<Pane>(
       `/api/panes/${paneId}/view-state`,

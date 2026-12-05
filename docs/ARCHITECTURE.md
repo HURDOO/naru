@@ -63,6 +63,11 @@ Gateway assertion, Naru app authorization과 Host capability는 서로 대체할
   hook subprocess는 원문 JSON에서 lifecycle 종류·session ID·cwd만 추출해 owner-only UDS로 보낸다.
   Naru는 Pane/runtime capability·cwd·현재 session을 검증한 뒤 기존 activity DB/WS 경로로 투영한다.
   이 경로는 Codex relay·Durable Host integration과 분리하며, 후자의 Claude 지원은 별도 결정으로 둔다.
+- Antigravity Pane은 agy가 실행 인수로 hook을 받지 않으므로 전역 `~/.gemini/config/plugins/naru/`
+  plugin의 정적 handler를 쓴다. handler는 Naru runtime capability(standalone token 또는 Host
+  bootstrap)가 환경에 있을 때만 `antigravity-hook-cli`를 실행하고, 그 외에는 입력을 버리고 `{}`만
+  출력한다. CLI는 대화 ID·cwd·lifecycle 종류만 추출해 Claude와 같은 activity 경로로 보내고, Host에서는
+  `naru-antigravity-v0` integration bootstrap으로 Pane/runtime·cwd를 검증한다(D026).
 - Naru 또는 Gateway가 재시작되면 같은 Host runtime에 재attach한다.
 - Host restart 뒤 process continuity를 주장하지 않고 persisted Session을 stopped로 표시한다.
 

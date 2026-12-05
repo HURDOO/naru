@@ -93,12 +93,27 @@ export type DistributionOperation = "install" | "upgrade" | "reconfigure" | "rol
 export type DistributionPlanStatus = "ready" | "blocked" | "needs-input";
 export type DistributionCheckStatus = "ok" | "warning" | "blocked" | "unavailable";
 
-const HOST_AGENT_ENTRYPOINTS = [
+const CODEX_HOST_ENTRYPOINTS = [
   "components/naru/dist/codex-integration-launcher.js",
   "components/naru/dist/codex-session-hook-cli.js",
+] as const;
+const CLAUDE_HOST_ENTRYPOINTS = [
   "components/naru/dist/claude-integration-launcher.js",
   "components/naru/dist/claude-integration-hook-cli.js",
 ] as const;
+const ANTIGRAVITY_HOST_ENTRYPOINTS = [
+  "components/naru/dist/antigravity-integration-launcher.js",
+  "components/naru/dist/antigravity-hook-cli.js",
+] as const;
+
+/** Naru-packaged launcher/hook entrypoints that the configured Host profiles execute. */
+function configuredHostAgentEntrypoints(intent: WorkstationInstallationIntent): readonly string[] {
+  return [
+    ...CODEX_HOST_ENTRYPOINTS,
+    ...(intent.claudeExecutable === undefined ? [] : CLAUDE_HOST_ENTRYPOINTS),
+    ...(intent.antigravityExecutable === undefined ? [] : ANTIGRAVITY_HOST_ENTRYPOINTS),
+  ];
+}
 
 export interface DistributionCheck {
   readonly id: string;
@@ -380,7 +395,7 @@ export async function planDistribution(
   if (targetIntent.claudeExecutable !== undefined) {
     const hostManifest = verifyDistributionArtifact(runtimeReleases.host.root).manifest;
     const hostPaths = new Set(hostManifest.files.map((file) => file.path));
-    const missing = HOST_AGENT_ENTRYPOINTS.slice(2).filter((path) => !hostPaths.has(path));
+    const missing = CLAUDE_HOST_ENTRYPOINTS.filter((path) => !hostPaths.has(path));
     checks.push({
       id: "artifact.claude-host-entrypoints",
       status: missing.length === 0 ? "ok" : "blocked",
@@ -391,6 +406,24 @@ export async function planDistribution(
         ? {}
         : {
             remediation: "Use an approved upgrade that promotes the Claude-capable Host release.",
+          }),
+    });
+  }
+  if (targetIntent.antigravityExecutable !== undefined) {
+    const hostManifest = verifyDistributionArtifact(runtimeReleases.host.root).manifest;
+    const hostPaths = new Set(hostManifest.files.map((file) => file.path));
+    const missing = ANTIGRAVITY_HOST_ENTRYPOINTS.filter((path) => !hostPaths.has(path));
+    checks.push({
+      id: "artifact.antigravity-host-entrypoints",
+      status: missing.length === 0 ? "ok" : "blocked",
+      expected: "selected immutable Host release contains the Antigravity launcher and hook",
+      actual: missing.length === 0 ? "verified" : "missing Antigravity Host entrypoint",
+      owner: "package",
+      ...(missing.length === 0
+        ? {}
+        : {
+            remediation:
+              "Use an approved upgrade that promotes the Antigravity-capable Host release.",
           }),
     });
   }
@@ -1063,6 +1096,9 @@ function configurationDigest(
       ...(intent.claudeExecutable === undefined
         ? {}
         : { claudeExecutable: intent.claudeExecutable }),
+      ...(intent.antigravityExecutable === undefined
+        ? {}
+        : { antigravityExecutable: intent.antigravityExecutable }),
       vapidSubject: intent.vapidSubject ?? intent.canonicalBrowserOrigin,
       ingress: intent.ingress,
     }),
@@ -1196,6 +1232,9 @@ function nonRuntimeSettings(intent: WorkstationInstallationIntent): unknown {
     shellExecutable: intent.shellExecutable,
     codexExecutable: intent.codexExecutable,
     ...(intent.claudeExecutable === undefined ? {} : { claudeExecutable: intent.claudeExecutable }),
+    ...(intent.antigravityExecutable === undefined
+      ? {}
+      : { antigravityExecutable: intent.antigravityExecutable }),
     vapidSubject: intent.vapidSubject ?? intent.canonicalBrowserOrigin,
     ingress: intent.ingress,
   };
@@ -1403,13 +1442,7 @@ function selectRuntimeReleases(
       "components/cli/",
     ]) ||
     // Only profiles configured for this Host contribute Naru-packaged launcher code.
-    artifactModuleGraphChanged(
-      previousHost,
-      candidate,
-      intent.claudeExecutable === undefined
-        ? HOST_AGENT_ENTRYPOINTS.slice(0, 2)
-        : HOST_AGENT_ENTRYPOINTS,
-    ) ||
+    artifactModuleGraphChanged(previousHost, candidate, configuredHostAgentEntrypoints(intent)) ||
     artifactHasUnclassifiedChanges(previousHost.manifest, candidate.manifest);
   const gatewayChanged = artifactFilesChanged(previousGateway.manifest, candidate.manifest, [
     "runtime/node/",

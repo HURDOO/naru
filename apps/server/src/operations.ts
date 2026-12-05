@@ -179,6 +179,9 @@ export function preflightProductionEnvironment(
   if (config.claudeExecutable !== undefined) {
     assertExecutableFile(config.claudeExecutable, "NARU_CLAUDE_PATH");
   }
+  if (config.antigravityExecutable !== undefined) {
+    assertExecutableFile(config.antigravityExecutable, "NARU_ANTIGRAVITY_PATH");
+  }
 
   return {
     status: "ok",
