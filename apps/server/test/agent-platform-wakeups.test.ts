@@ -331,6 +331,55 @@ describe("orchestrator wakeups", () => {
     wakeups.close();
   });
 
+  it("does not wake for Naru's own processes, only when Naru gives up on a preview (AP-D073)", async () => {
+    const fixture = setup();
+    const wakeups = fixture.wakeups();
+    wakeups.register(fixture.orchestrator);
+    await flush();
+    fixture.clock.value += 10_000;
+    wakeups.turnCompleted(fixture.orchestrator);
+    await flush();
+    const baseline = fixture.batches.length;
+    const system: Actor = { kind: "system" };
+    const start = (actor: Actor) =>
+      fixture.core.startSharedProcess(fixture.ctx(actor), {
+        projectId: fixture.projectId,
+        purpose: "서버",
+        command: "npm start",
+        ports: [43_100],
+        keep: "keep",
+      });
+
+    // A preview Naru runs goes unknown after a restart: Naru starts it again itself.
+    const preview = start(system);
+    fixture.core.updateSharedProcessState(system, { processId: preview.id, status: "unknown" });
+    fixture.clock.value += 10_000;
+    await flush();
+    expect(fixture.batches).toHaveLength(baseline);
+
+    // An agent's process failing wakes it; so does Naru giving up on the preview.
+    const own = start({ kind: "agent", agentSessionId: fixture.worker });
+    fixture.core.updateSharedProcessState(system, {
+      processId: own.id,
+      status: "failed",
+      exitCode: 1,
+    });
+    fixture.core.recordPreviewStarted(fixture.ctx(system), {
+      workProjectId: fixture.projectId,
+      port: 43_100,
+      command: "npm start",
+      path: "/",
+      processId: preview.id,
+      commit: null,
+    });
+    fixture.core.recordPreviewFailed(system, { workProjectId: fixture.projectId, exitCode: 1 });
+    expect(await fixture.drain(wakeups, fixture.orchestrator, baseline)).toEqual([
+      "shared_process.updated",
+      "preview.failed",
+    ]);
+    wakeups.close();
+  });
+
   it("sends a project's events to its lead when it has two orchestrators (AP-D038)", async () => {
     const fixture = setup();
     // The person started a second orchestrator (or an older one came back): the first one leads,

@@ -175,7 +175,14 @@ export class WorkPreviews {
         if (process !== null && this.#endedQuickly(preview, process)) {
           const ends = (this.#quickEnds.get(preview.workProjectId) ?? 0) + 1;
           this.#quickEnds.set(preview.workProjectId, ends);
-          if (this.#failing(preview.workProjectId)) continue;
+          if (this.#failing(preview.workProjectId)) {
+            // Once, as it gives up: the orchestrator looks at why (T10).
+            core.recordPreviewFailed(SYSTEM, {
+              workProjectId: preview.workProjectId,
+              exitCode: process.exitCode,
+            });
+            continue;
+          }
         } else {
           this.#quickEnds.delete(preview.workProjectId);
         }

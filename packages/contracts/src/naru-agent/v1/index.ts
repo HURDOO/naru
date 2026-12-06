@@ -481,6 +481,8 @@ export const AgentEventTypeSchema = z.enum([
   /** A work place's preview was started on its fixed port, or turned off (AP-D073). */
   "preview.started",
   "preview.stopped",
+  /** Naru stopped starting a preview that keeps ending right after it starts (AP-D073, T10). */
+  "preview.failed",
 ]);
 export type AgentEventType = z.infer<typeof AgentEventTypeSchema>;
 

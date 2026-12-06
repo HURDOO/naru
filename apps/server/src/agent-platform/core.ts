@@ -2946,6 +2946,35 @@ export class AgentPlatformCore {
     );
   }
 
+  /**
+   * Naru gave up starting a preview that keeps ending right after it starts (T10): the project's
+   * orchestrator is woken to look at why. Naru only.
+   */
+  recordPreviewFailed(
+    actor: Actor,
+    input: { readonly workProjectId: string; readonly exitCode: number | null },
+  ): void {
+    this.#requireSystem(actor);
+    const preview = this.#store.getPreview(input.workProjectId);
+    if (preview === null) throw notFound("preview");
+    const event = this.#store.appendEvent({
+      id: this.#newId(),
+      type: "preview.failed",
+      projectId: preview.projectId,
+      actor,
+      subjectId: preview.workProjectId,
+      correlationId: preview.processId,
+      data: { port: preview.port, exitCode: input.exitCode },
+      createdAt: this.#timestamp(),
+    });
+    this.#emit([event]);
+  }
+
+  /** Whether Naru itself runs this process (a preview), not an agent. */
+  isNaruProcess(processId: string): boolean {
+    return this.#store.getSharedProcess(processId)?.agentSessionId === null;
+  }
+
   /** The person turns a preview off; Naru starts it again only when someone starts it. */
   recordPreviewStopped(context: CommandContext, input: { readonly workProjectId: string }): void {
     if (context.actor.kind === "agent") {

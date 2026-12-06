@@ -547,7 +547,9 @@ AP-T17의 목록·상세 카드 화면을 Figma 시안 v1 구조로 바꿨다. �
   - 띄울 때 그 자리의 HEAD(`git rev-parse --verify HEAD`)를 남긴다. 보일 때마다 지금 HEAD와 함께 준다.
   - 상태는 공유 프로세스 상태와 `http://127.0.0.1:<포트><경로>`의 응답(1.5초)으로 정한다.
   - `keep()`이 30초마다 열린 일이 있는 프로젝트의 끝난 미리보기를 다시 띄운다. 띄운 지 60초 안에 끝나기를 세 번
-    되풀이하면 멈춘다(메모리에만 센다. 재시작하면 다시 센다).
+    되풀이하면 멈춘다(메모리에만 센다. 재시작하면 다시 센다). 멈출 때 Core `recordPreviewFailed`(Naru만)가
+    `preview.failed`를 남겨 오케스트레이터를 깨운다. Naru가 띄운 프로세스(`agentSessionId`가 없는 것,
+    `isNaruProcess`)의 `shared_process.updated`는 깨우지 않는다.
   - Naru가 다시 시작하면 Host session이 없는 프로세스는 `unknown`이 되고, 다음 `keep()`이 같은 포트로 띄운다.
   - `JobLifecycle.complete`는 병합한 worktree를 지우기 전에 `endWorkPlace`로 그 미리보기를 끄고 끔으로 남긴다.
 - MCP: `start_preview`(`project_id`가 없으면 에이전트의 작업 자리, `command`, `path`)와 `list_previews`(자기

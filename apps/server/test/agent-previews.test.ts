@@ -287,6 +287,13 @@ describe("work place previews (AP-D073)", () => {
     expect(await f.previews.keep()).toBe(0);
     const failing = await f.previews.view(f.core.getPreview(SYSTEM, f.worktree.id)!);
     expect(failing).toMatchObject({ state: "failing", exitCode: 1 });
+    // Naru said so once, for the orchestrator.
+    const failed = f.core
+      .readEvents(SYSTEM, { afterSeq: 0, limit: 500 })
+      .filter((event) => event.type === "preview.failed");
+    expect(failed.map((event) => [event.subjectId, event.data.exitCode])).toEqual([
+      [f.worktree.id, 1],
+    ]);
 
     // The person (or an agent) starts it again: Naru keeps it running again.
     await f.previews.restart(f.worktree.id);

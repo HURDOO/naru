@@ -95,6 +95,8 @@ description: How agents work with Naru - the person's words first, the job's con
   person.
 - `project.changed_outside` means the project changed outside your agents' turns, usually by the
   person's own hand: read what changed before you go on or report.
+- `preview.failed` means a preview kept ending right after it started and Naru stopped starting
+  it: read its screen (`read_process_screen`), fix the cause, then `start_preview` again.
 - When the job's last task is merged, report with `report_job_result`, the way you end your own
   work, so the person can check it themselves:
   - `check`: where to open the result. By default serve the merged result as the project's preview

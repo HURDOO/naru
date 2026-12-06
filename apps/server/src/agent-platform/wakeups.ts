@@ -342,8 +342,9 @@ function relevantTo(
     if (event.type === "instruction.created")
       return core.eventConcernsAgent(event, orchestrator.id);
     if (INFORMATIONAL_EVENTS.has(event.type)) return false;
+    // Naru starts its own processes (previews) again itself; giving up wakes as preview.failed.
     if (event.type === "shared_process.updated")
-      return NOTABLE_PROCESS_STATES.has(event.data.status);
+      return NOTABLE_PROCESS_STATES.has(event.data.status) && !core.isNaruProcess(event.subjectId);
     return true;
   }
   // The main orchestrator: what is addressed to it, not every project detail or question.
