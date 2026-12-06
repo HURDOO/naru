@@ -513,3 +513,22 @@
       2026-10-30, 결정은 AP-D052, 검증은 validation/web-ui.md의 AP-T24. 계약은 추가형, DB v26. 같은 날 AP-D053으로
       확인할 곳을 오케스트레이터가 고르게 했다(기본 내부망, 이유와 함께 localhost·Tailscale·주소). 2026-10-30 사용자
       승인으로 AP-T23 4단계와 함께 build `21de549`을 테스트 앱에 올렸다(Host까지 재시작, DB v26, doctor 25/25).
+
+### AP-T25. 브라우저 Pane (AP-D054)
+
+확인할 곳과 `url` 첨부를 새 탭 대신 작업공간의 Pane에서 연다. 대상은 이 컴퓨터의 서버만이다. 결정은 AP-D054,
+Gateway 계약은 PI-D021(PI-11), 배포 계약은 WV0-D017이다. `docs/TASKS.md` T37의 첫 범위다.
+
+- [x] 1단계: Gateway 미리보기 출입구(PI-11). 미리보기 listener, ticket, 미리보기 session, 미리보기 principal,
+      canonical 출입구의 `Sec-Fetch-Site` 검사, 거부 test. 2026-12-06. 미리보기 port가 없는 Gateway는 이전과 같다.
+- [x] 2단계: Naru 중계. `NARU_PREVIEW_ORIGINS`, 자리 임대와 binding, 대상 정책, HTTP·WebSocket 중계,
+      `POST /api/previews`. 2026-12-06. 계약은 추가형이다.
+- [x] 3단계: 브라우저 Pane 화면. Pane kind `browser`(DB v27), 주소 줄·새로 고침·새 탭, 확인 배치와 결과 확인의
+      [여기서 보기], 쓸 수 없는 브라우저·설치의 안내. 1440·768·360px, 키보드·focus 확인. 2026-12-06.
+- [x] 4단계: 배포 도구(WV0-D017)와 격리 환경의 전체 경로 검증. Gateway에서 Vite 개발 서버까지 HTTP와 HMR
+      WebSocket을 실제 browser로 확인했다(`pnpm test:e2e:preview`). 2026-12-06, 검증은 validation/web-ui.md의
+      AP-T25.
+- [ ] 5단계: 운영 Gateway 반영과 테스트 앱 사용. 사용자 승인 경계다. 순서는 primary Gateway upgrade, primary
+      reconfigure(테스트 앱의 `additionalGatewayApps[].previewPorts`), 테스트 앱 reconfigure
+      (`externalGateway.previewPorts`)와 upgrade(DB v27 migration)다. 실기기 browser 확인도 여기서 한다.
+- 후속: 외부 사이트를 Pane에서 열기(AP-D054 "외부 사이트는 후속 작업").

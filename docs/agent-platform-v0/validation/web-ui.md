@@ -557,3 +557,51 @@ sandbox(stand-in Claude SDK와 stand-in Claude TUI)에서 `.local/ap-t22/agent-p
   - `agent-job-reports.test.ts`가 다음을 확인한다: localhost·Tailscale 선택과 이유, 주고받은 주소의 `reach`(localhost
     포함), tailnet 주소가 없을 때 거부, `reachOf`·`tailnetIPv4`.
 - 실제 Claude가 지침대로 내부망에 띄우고 보고하는지는 테스트 앱에 올린 뒤 확인한다.
+
+# AP-T25 검증: 브라우저 Pane (AP-D054, PI-D021)
+
+- 날짜: 2026-12-06. 운영 instance, 테스트 앱과 사용자 세션은 건드리지 않았다.
+- 환경: `pnpm test:e2e:preview`가 loopback에 띄우는 격리 환경이다(`tests/preview/harness.ts`).
+  - Workstation Gateway(direct private TLS 설정, 미리보기 port 2개), gateway-managed Naru, 실제 Vite 개발
+    서버, 두 번째 HTTP 서버. Gateway session은 fixture로 넣었다(Passkey 화면은 거치지 않는다).
+  - fixture 주소가 이 컴퓨터에 없어서 listener는 loopback에 직접 bind했다. 그래서 source admission과
+    interface 확인은 이 환경이 아니라 `listener.test.ts`가 본다.
+  - Chrome 158. hostname은 테스트 browser 안에서만 loopback으로 풀리는 `.example.test` 이름이다.
+  - 한 벌은 Agent Platform을 켜고 결과 보고가 있는 일과 `url` 첨부가 있는 확인 요청을 넣었다.
+- 실기기(Galaxy의 Chrome·Samsung Internet)와 Safari·Firefox는 확인하지 않았다. `credentialless`가 없는
+  browser는 그 기능을 지운 Chrome으로 대신 확인했다.
+
+| 항목                                                                                                            | 근거                                       | 상태     |
+| --------------------------------------------------------------------------------------------------------------- | ------------------------------------------ | -------- |
+| 브라우저 Pane이 미리보기 출처의 `credentialless`·`sandbox` iframe으로 Vite 개발 서버를 보임                     | `browser-pane.spec.ts`, 1440 화면          | **PASS** |
+| 미리보기 페이지의 cookie가 Naru 화면에 보이지 않고, 개발 서버에는 Gateway cookie·assertion이 가지 않음          | 같은 검사(개발 서버가 받은 header 기록)    | **PASS** |
+| 개발 서버가 받은 Host가 자기 주소임. form POST의 Origin도 자기 주소임                                           | 같은 검사                                  | **PASS** |
+| 미리보기 페이지가 canonical 출입구로 보낸 요청을 Gateway가 거부함(`ORIGIN_DENIED`)                              | 같은 검사(Gateway 로그)                    | **PASS** |
+| 파일을 고치면 중계한 WebSocket으로 HMR이 와서 새로 고침 없이 바뀜                                               | 같은 검사                                  | **PASS** |
+| 주소 줄: 키보드만으로 다른 서버를 엶, 새로 고침은 같은 주소, 화면을 다시 불러도 주소가 남음                     | 같은 검사                                  | **PASS** |
+| 이 컴퓨터의 서버가 아닌 주소는 Pane에 넣지 않고 이유와 새 탭 링크를 보임                                        | 같은 검사                                  | **PASS** |
+| 미리보기 출처에 ticket 없이 들어가면 401. Gateway session cookie가 같이 가도 401                                | 같은 검사                                  | **PASS** |
+| `credentialless`가 없는 browser는 iframe을 만들지 않고 이유와 새 탭 링크를 보임                                 | 같은 검사                                  | **PASS** |
+| 768·360px에서 Pane이 화면 안에 있고 가로 넘침 0. 좁은 Pane에서는 버튼이 주소 아래로 내려감                      | 같은 검사, 768·360 화면                    | **PASS** |
+| 결과 확인의 "확인할 곳" [여기서 보기](키보드 Enter)가 그 자리에 미리보기를 엶. 1440·360px                       | `agent-preview.spec.ts`, 화면              | **PASS** |
+| 확인 배치의 첨부 자리 [여기서 보기]가 미리보기를 엶. 1440·768px, 360px은 첨부 칩에서                            | 같은 검사, 화면                            | **PASS** |
+| ticket: session·CSRF·exact Origin 없이는 거부, 한 번만, 30초, 다른 port 거부, logout 뒤 미리보기와 WebSocket 끝 | `preview.integration.test.ts`              | **PASS** |
+| 미리보기 principal을 canonical verifier가 거부. canonical principal에는 `previewBinding`이 없음                 | 같은 테스트                                | **PASS** |
+| 미리보기 port가 없는 Gateway는 이전과 같음. 미리보기 port를 못 열어도 canonical은 열리고 다시 시도함            | 같은 테스트                                | **PASS** |
+| 미리보기 listener에 source admission과 certificate reload가 같이 적용됨                                         | `listener.test.ts`                         | **PASS** |
+| 대상 정책, 자리 임대와 binding, replay 저장소, HTTP·WebSocket 중계, 오래된 binding 409, 응답 없는 서버 502      | `preview-relay.test.ts`                    | **PASS** |
+| DB v27: `browser` Pane을 받고 Pane을 가리키는 행(session link, 에이전트·프로세스의 Pane)이 그대로임             | `browser-pane-migration.test.ts`           | **PASS** |
+| intent의 미리보기 port 세 필드, Gateway config·Naru 환경 렌더, 없을 때 이전과 같음, plan의 port 점검            | `model.test.ts`, `private-ingress.test.ts` | **PASS** |
+| format, lint, typecheck, vitest 전체(1154 통과, 7 skip), build                                                  | 명령 결과                                  | **PASS** |
+
+- 처음에는 주소를 바꾼 뒤 화면을 다시 부르면 옛 주소가 나왔다. 저장 요청에 schema 기본값(`expandedDirectories`)이
+  붙어 서버가 거절한 것이었다. 브라우저 Pane은 `browserUrl`만 받아 저장하게 고쳤다.
+- 768px의 좁은 Pane에서 주소 입력란이 20px로 눌렸다. 버튼이 아래 줄로 내려가게 고쳤다.
+- `pnpm test:e2e`는 29건 중 26건이 통과했다. 실패 3건(`mobile-output-copy:13`, `terminal-stability:56`,
+  `zz-claude-touch-scroll:8`)은 터미널 터치·스크롤 검사이고, 다른 검사를 같이 돌리던 중이었다. 단독 재실행에서
+  앞뒤 두 건은 통과했고 `terminal-stability:56`은 한 번 더 실패한 뒤 세 번 반복에서 모두 통과했다. 앞의 두 건은
+  이전 기록의 기존 불안정과 같다.
+- 미리보기 port 50개: Gateway 설정, Naru 환경과 배포 렌더가 받는다(상한은 app당 64개). loopback에 listener 50개를
+  연 Gateway는 시작에 45ms, RSS 약 27MB를 더 썼고 50개 모두 응답했다(일회성 측정). Naru 화면의 CSP에 붙는 출처
+  목록은 HTML 응답에만 넣는다.
+- 남은 확인: 실기기 browser, 운영 Gateway에 port를 연 뒤 테스트 앱에서 실제 프로젝트의 개발 서버(Next 등).

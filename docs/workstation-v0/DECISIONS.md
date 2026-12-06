@@ -190,3 +190,33 @@ remote push 승인으로 해석하지 않는다.
   읽는다. 이 필드를 아는 CLI(이 변경 이후 artifact)로만 plan·mutation한다. 켜는 것은 Naru 환경 변경이므로
   WV0-D014에 따라 Naru만 재시작한다. DB에는 Agent Platform v20 migration이 첫 시작 때 자동 backup 뒤
   적용된다(운영 DB에서는 data migration 승인 경계).
+
+## WV0-D017. 미리보기 port는 intent의 opt-in 필드로 연다
+
+- 상태: 구현·격리 검증(2026-12-06), 운영 미적용. Agent Platform AP-D054(브라우저 Pane)와 Private Ingress PI-D021을
+  위한 변경이다.
+- 배경: 미리보기 출입구(PI-D021)는 Gateway config의 app registration에 `previewPorts`가 있어야 열리고, Naru는
+  환경 `NARU_PREVIEW_ORIGINS`가 있어야 중계한다. distribution은 둘을 intent에서만 렌더한다.
+- 결정:
+  - intent에 선택 필드 셋을 더한다. 값은 서로 다른 TCP port 1~64개다. Gateway 하나가 여는 것은 모두 합쳐
+    128개까지다.
+    - 최상위 `previewPorts`: 이 instance의 Naru(`naru` app). Gateway registration과 Naru 환경 양쪽에 렌더한다.
+    - `additionalGatewayApps[].previewPorts`: 추가 app. Gateway registration에만 렌더한다.
+    - `externalGateway.previewPorts`: 다른 Gateway에 붙는 instance. Naru 환경에만 렌더한다.
+  - `previewPorts`를 Gateway에 렌더하는 두 필드는 Private Ingress v2(`direct-private-tls`) intent에서만 받는다.
+    port는 canonical listener port와 달라야 하고 app 사이에 겹칠 수 없다.
+  - `NARU_PREVIEW_ORIGINS`는 canonical Origin의 hostname에 각 port를 붙인 exact HTTPS Origin 목록이다.
+  - plan: 기존 check `private-ingress.listener-allocation`이 새로 여는 미리보기 port도 exact listener 주소에서
+    잡아 본다. 하나라도 쓸 수 없으면 blocked다. 공개 plan에는 port와 주소를 쓰지 않는다.
+  - doctor: Gateway readiness에 `preview` 항목이 더해진다(미리보기 port가 있을 때만). 미리보기 listener가 하나라도
+    열리지 않으면 Gateway가 ready가 아니므로 기존 readiness·`private-ingress.https-chain` check가 실패한다.
+  - Gateway는 미리보기 port를 열지 못해도 canonical listener를 내리지 않는다. not ready로 답하면서 15초마다 다시
+    연다. 다른 프로세스가 port를 잡고 있어도 Naru로 들어오는 길은 남는다.
+  - 입력: 세 필드는 owner-only private intent·binding 파일에 쓴다. command-line flag는 없다.
+- 호환성·migration: 필드가 없으면 Gateway config, Naru 환경과 설정 digest가 이전과 같다. 기존 intent와 receipt는
+  그대로 읽는다. 이 필드를 아는 CLI와 Gateway(이 변경 이후 artifact)로만 plan·mutation한다. 이전 Gateway는
+  `previewPorts`가 있는 config를 거부하므로 Gateway payload를 먼저 올리고 그다음 reconfigure로 port를 연다.
+- 재시작 범위(WV0-D014): Gateway registration만 바뀌면 Gateway만, `NARU_PREVIEW_ORIGINS`가 바뀌면 그 instance의
+  Naru만 재시작한다. Host는 재시작하지 않는다.
+- 운영 경계: port를 여는 것은 listener 변경이므로 exact plan digest 승인 뒤에만 한다. DNS, certificate, VPN과
+  source policy는 바꾸지 않는다.

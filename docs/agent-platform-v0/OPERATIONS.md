@@ -57,6 +57,26 @@ Agent Platform은 기본으로 꺼져 있다. 켜려면 Naru 환경에 다음을
   대화 transcript와 terminal 출력은 Naru에 저장하지 않는다. 런타임의 이력에서 다시 읽는다.
 - 사람이 terminal에 친 키와 secure input은 어디에도 기록하지 않는다(AP-D003).
 
+## 브라우저 Pane의 미리보기 (AP-D054)
+
+브라우저 Pane과 [여기서 보기]는 Gateway가 미리보기 port를 열고 Naru가 그 출처를 알아야 동작한다. 없으면 Pane은
+이유와 새 탭 링크만 보인다. 켜는 것은 운영 변경이고 각 단계가 plan digest 승인 대상이다.
+
+1. Gateway를 `previewPorts`를 아는 artifact로 올린다(Gateway만 재시작, WV0-D014). 먼저 하지 않으면 이전
+   Gateway가 새 config를 거부한다.
+2. Gateway가 있는 instance의 private intent에 port를 넣고 reconfigure한다(Gateway만 재시작).
+   - 그 instance의 Naru: 최상위 `previewPorts`. 이때는 Naru도 재시작한다.
+   - 다른 instance의 Naru(테스트 앱): `additionalGatewayApps[]`의 `previewPorts`.
+3. 다른 instance의 Naru는 그 instance의 `externalGateway.previewPorts`에 같은 port를 넣고 reconfigure한다
+   (Naru만 재시작). Naru 코드가 이전이면 upgrade도 필요하고, DB v27 migration이 자동 backup 뒤 적용된다.
+
+- port 수가 동시에 열 수 있는 서로 다른 주소의 수다. 테스트 앱은 4개로 시작한다. 프로젝트가 많은 운영에서는 50개
+  안팎까지 연다(Naru 하나에 64개까지). listener 50개는 Gateway 메모리를 약 27MB 더 쓴다.
+- port는 canonical listener와 같은 사설 주소에 열린다. DNS, certificate, VPN과 source policy는 바꾸지 않는다.
+- 끄려면 필드를 지우고 같은 순서로 reconfigure한다. 브라우저 Pane은 남고 새 탭 링크만 보인다.
+- 다른 프로세스가 미리보기 port를 잡고 있으면 Gateway는 Naru로 들어오는 길은 유지한 채 not ready로 답하고
+  15초마다 다시 연다. doctor가 Gateway readiness 실패로 보고한다.
+
 ## 장애 대응
 
 | 증상                            | 확인                                                          | 조치                                                                 |
@@ -67,6 +87,10 @@ Agent Platform은 기본으로 꺼져 있다. 켜려면 Naru 환경에 다음을
 | `돌려주기`가 끝나지 않음        | 진행 중 turn이 승인 등을 기다림(writer 전환은 turn 경계에서)  | 승인에 답하면 turn이 끝나고 반환된다                                 |
 | 공유 프로세스가 `확인 필요`     | 재시작 때 Host session을 찾지 못함                            | 필요하면 에이전트가 다시 시작한다                                    |
 | 웹 빌드 뒤 화면이 옛 버전       | 서버가 시작할 때 asset 목록을 읽음                            | Naru 재시작. PWA는 `지금 업데이트`                                   |
+| 미리보기에 "연결이 끝났습니다"  | Gateway 재시작이나 로그아웃으로 미리보기 session이 끝남       | Pane의 새로 고침. 새 ticket으로 다시 들어간다                        |
+| 미리보기에 "다른 주소로 바뀜"   | 자리가 다른 주소로 넘어갔거나 Naru가 재시작함                 | Pane의 새로 고침. 40초 안에 화면이 스스로 다시 열기도 한다           |
+| "미리보기 자리가 모두 사용 중"  | 서로 다른 주소를 port 수만큼 보고 있음                        | 안 보는 브라우저 Pane을 닫는다. 2분 뒤 그 자리가 빈다                |
+| 미리보기에 "응답하지 않습니다"  | 대상 서버가 꺼졌거나 다른 port로 뜸                           | 서버를 켜고 새로 고침                                                |
 
 ## 정리할 것
 

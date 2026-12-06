@@ -854,14 +854,16 @@ ownership과 integration gate를 지킨다.
 
 ### T37. Browser Pane
 
-- [ ] **범위**: 작업공간 안에서 개발 서버·문서·외부 허용 페이지를 안전하게 확인하는 Browser Pane을 추가한다.
+- [-] **범위**: 작업공간 안에서 개발 서버·문서·외부 허용 페이지를 안전하게 확인하는 Browser Pane을 추가한다.
 - **선행 조건**: T07 split Pane, T10 보안·접근성, T14 HTTPS Origin, T36 Explorer·Editor와의 surface 경계
 - **산출물**: Browser Pane navigation·reload·주소 정책, 외부 콘텐츠 격리, 프로젝트별 상태 저장, 모바일 projection
 - **완료 조건**:
   - 허용된 local/dev URL과 외부 URL의 경계를 명시하고, Naru 인증 cookie·WebSocket·host shell 권한이 임의 페이지로 새지 않는다.
   - iframe/webview 선택, CSP·sandbox·download·popup·clipboard·permission 정책을 문서화하고 사용자 승인 경계를 유지한다.
   - Pane 전환·reload·재접속·좁은 화면·오류/차단/빈 상태를 검증하며 terminal runtime과 독립적으로 동작한다.
-- 현재 상태(2026-10-10): 미착수. 인증 cookie·WebSocket·shell 권한 격리 설계가 선행되어야 한다.
+- 현재 상태(2026-12-06): 첫 범위(이 컴퓨터의 개발 서버)를 `upgrade/orchestration`에서 진행 중이다. 격리 설계는
+  `docs/agent-platform-v0/DECISIONS.md` AP-D054와 `docs/private-ingress-v0/DECISIONS.md` PI-D021, 진행 상태는
+  `docs/agent-platform-v0/TASKS.md` AP-T25에서 관리한다. 외부 페이지는 후속 범위다.
 - 출처: Naru 공개 저장소 전환 전 legacy `editor` 저장소 TASKS의 정의를 옮겼다(2026-10-10). 선행 조건의 T 번호는 당시 기준이다.
 
 ### 기타 backlog

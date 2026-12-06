@@ -1393,3 +1393,72 @@ job`)에 들어가고, 머리줄에 작업 브랜치를 보인다.
   - Naru가 공인 주소에 열거나 포트를 포워딩하지는 않는다. 외부 주소는 이미 띄운 것을 가리킬 뿐이다.
 - 계약: AP-D052의 `JobReportCheck`에 `reach`(주소가 있는 경우)와 `note`를 더한다. MCP `report_job_result.check`에는
   `open_on`과 `note`를 더한다. 아직 테스트 앱에 올리지 않은 계약이라 같은 v26에 담는다.
+
+## AP-D054. 브라우저 Pane은 Gateway 미리보기 출입구로 이 컴퓨터의 서버만 연다
+
+- 상태: accepted (2026-12-06, 사용자 결정). `docs/TASKS.md` T37의 첫 범위다. Gateway 계약은 Private Ingress PI-D021,
+  배포 계약은 Workstation WV0-D017이다.
+  - 사용자: "2번 방향이 맞는거같아."(Gateway에 미리보기용 HTTPS 포트를 더 열어 iframe으로 넣는 방식)
+  - 사용자: "고려할게 많아지네. 후속 작업으로 두고 일단 localhost 전용으로 먼저 개발하자"(외부 사이트)
+  - 사용자: "일단 4개로 시작하고, 실운영때는 프로젝트가 다양하다보니 50개 정도까진 넉넉하게 들려둬야 할듯."(자리 수)
+- 배경:
+  - Naru 화면은 HTTPS이고 확인할 곳(AP-D053)은 `http://이 컴퓨터의 주소:포트`다. 브라우저는 HTTPS 화면 안의 HTTP
+    iframe을 막으므로 지금은 새 탭으로만 연다.
+  - Naru의 경로 아래로 중계하면 개발 서버의 루트 기준 주소가 깨지고, 그 페이지가 Naru와 같은 출처가 되어 Pane의
+    shell 권한에 닿는다.
+  - 이 컴퓨터에서 브라우저를 띄워 화면을 중계하는 방식(1번)도 재 봤다. 사용자는 2번을 골랐다.
+- 결정:
+  - 방식: Gateway가 같은 주소에 미리보기용 HTTPS 포트를 열고, Naru가 그 포트로 온 요청을 이 컴퓨터의 서버로
+    중계한다. 브라우저 Pane은 그 포트를 iframe으로 본다. 중계가 이 컴퓨터에서 나가므로 localhost에만 bind한 서버도
+    다른 기기의 Pane에서 열린다.
+  - 열 수 있는 대상: `http` 주소이고 host가 `localhost`, `127.0.0.1`, `[::1]` 또는 이 컴퓨터의 network interface에
+    지금 붙어 있는 IPv4인 것만이다. Naru 자신의 포트는 거절한다. 그 밖(외부 사이트, 내부망의 다른 기기, HTTPS 로컬
+    서버)은 Pane에 넣지 않고 지금처럼 새 탭 링크를 준다.
+  - 외부 사이트는 후속 작업이다. 공개 사이트 24곳을 Chromium 151에서 재 보니 10곳만 iframe을 허용했고, 미리 가려
+    내려면 Naru가 외부로 요청을 보내야 한다.
+  - 자리: 미리보기 포트 하나가 대상 출처(host와 port) 하나를 맡는다. 같은 대상을 여는 Pane은 같은 자리를 쓴다.
+    - 화면이 자리를 임대하고 보는 동안 갱신한다. 빈 자리가 없으면 임대가 끝난 자리 중 가장 오래된 것을 쓴다. 모두
+      임대 중이면 "미리보기 자리가 모두 사용 중"으로 거절한다.
+    - 자리를 다른 대상에 내줄 때마다 binding을 새로 만든다. Gateway가 서명해 전달한 binding이 지금 것과 다르면
+      중계하지 않고 다시 열라는 안내를 낸다(generation fencing). Pane이 보이는 주소와 다른 서버를 보여 주지 않는다.
+    - 자리 수는 설치가 정한다. 4개로 시작하고, 프로젝트가 많은 운영에서는 50개 안팎까지 연다. 상한은 Naru 하나에
+      64개다. Gateway에서 listener 50개를 재 보니 시작에 45ms, 메모리 약 27MB가 더 들었다(개당 0.5MB).
+  - 격리: iframe은 `credentialless`와 `sandbox="allow-scripts allow-same-origin allow-forms"`로 연다.
+    - 측정(Chromium 151): 같은 host의 다른 포트로 여는 일반 iframe에는 Naru 로그인 cookie가 그대로 전달되고
+      미리보기 페이지의 cookie가 Naru 쪽 cookie 통에 섞였다. `credentialless` iframe에서는 둘 다 일어나지 않았다.
+      그래서 격리 없는 iframe은 쓰지 않는다. 한계는 사용자에게 설명했다(2026-12-06).
+    - `credentialless`를 지원하지 않는 브라우저(Safari, Firefox)에서는 Pane에 넣지 않고 이유와 새 탭 링크를 보인다.
+    - popup, download, clipboard, camera·microphone·geolocation, 최상위 화면 이동은 허용하지 않는다.
+  - 중계: 요청의 Host·Origin·Referer를 대상 주소로 바꾼다. Gateway assertion과 예약 identity header는 대상에 넘기지
+    않는다. 응답에서 대상 출처로 가는 `Location`은 미리보기 출처 기준으로, `Set-Cookie`의 `Domain`은 뺀다. 본문은
+    바꾸지 않는다. WebSocket은 subprotocol을 그대로 전달한다(HMR).
+  - 화면: 새 Pane kind `browser`. 주소 줄, 새로 고침, 새 탭으로 열기가 있다. 주소 줄에는 `localhost:5173`이나 포트
+    번호만 넣어도 된다.
+  - 확인하는 자리: 확인 배치의 첨부 자리와 결과 확인의 "확인할 곳"은 `http` 주소에 [여기서 보기]를 두고 같은
+    미리보기를 그 자리에 연다. 새 탭 링크는 그대로 둔다. 같은 주소를 여는 곳들은 자리 하나를 같이 쓴다.
+  - 쓸 수 없는 설치: gateway-managed가 아니거나 미리보기 출처가 설정되지 않은 Naru는 Pane을 만들 수 있지만 그 안에
+    열지 않고 이유와 새 탭 링크를 보인다.
+  - 구현 기준:
+    - 임대는 120초이고 화면이 보이는 동안 40초마다 갱신한다. 받은 자리나 binding이 달라지면 새 ticket으로 다시 연다.
+    - Naru 화면의 CSP에는 설정된 미리보기 출처만 `frame-src`로 더한다. 중계한 응답에는 Naru의 화면 정책 header를
+      붙이지 않고, 대상의 `Strict-Transport-Security`는 뺀다(hostname이 Naru의 것이다).
+    - 미리보기 principal은 Naru API와 다른 replay 저장소로 검증한다. 개발 서버 페이지 하나가 요청 수백 개를 내도
+      Naru API의 인증이 밀리지 않는다. 중계한 요청은 요청 로그에 남기지 않는다.
+- 알려진 한계:
+  - 주소 줄은 Pane이 연 주소만 안다. 다른 출처라 프레임 안의 이동을 읽을 수 없다. 뒤로·앞으로는 없다.
+  - Naru 화면을 새로 고치면 미리보기 안의 로그인과 저장 상태가 초기화된다(격리 저장소가 화면마다 임시다).
+  - 미리보기끼리는 같은 host라 cookie를 공유한다. 로컬 개발에서 localhost 포트끼리 공유하는 것과 같다.
+  - 페이지가 `http://` 절대 주소를 직접 부르면 그 요청은 브라우저가 막는다.
+  - Gateway 상한을 따른다: 요청 본문 512 KiB(기본), header 16 KiB, 응답이 30초 동안 멈추면 끊김, WebSocket 4 MiB.
+- 계약:
+  - `PaneKind`에 `browser`를 더한다. `PaneViewState`에 선택 필드 `browserUrl`을 더한다. Pane 생성 요청은
+    `{ kind: "browser", url? }`다. DB v27이 `panes.kind` CHECK에 `browser`를 더한다.
+  - `POST /api/previews` `{ url }`이 대상을 검사하고 자리를 임대해 `{ origin, binding, path, url, leaseSeconds }`를
+    준다. 화면은 Gateway에서 ticket을 받아(PI-D021) iframe을 연다. 오류 code는 `PREVIEW_UNAVAILABLE`,
+    `PREVIEW_TARGET_INVALID`, `PREVIEW_BUSY`다.
+  - `GET /api/session`의 `capabilities.browserPreview`: 미리보기 출처가 설정된 Naru만 `true`를 준다. 없는 Naru의
+    응답은 이전과 같다.
+  - Naru 환경 `NARU_PREVIEW_ORIGINS`: gateway-managed에서만, Naru의 Origin과 hostname이 같고 port가 다른 exact
+    HTTPS Origin 목록(최대 64개). 없으면 미리보기를 쓰지 않는다.
+  - 미리보기 요청은 Naru의 `/_gateway/preview/*`로만 들어오고, principal의 `origin`이 설정된 미리보기 출처일 때만
+    중계한다. Naru의 다른 경로는 그 principal을 거부한다.
