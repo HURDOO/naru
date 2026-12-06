@@ -59,9 +59,10 @@ description: How agents work with Naru - the person's words first, the job's con
 
 ## Terminals and processes
 
-- Run dev servers and interactive tools with `start_process` so the person sees them in Naru;
-  `keep: "run"` unless they need it after your run. Read the screen (`read_process_screen`)
-  before you type (`send_process_input`).
+- What the person opens to check goes on your work place's preview (`start_preview`): one address
+  that stays through new versions and restarts. Run other dev servers and interactive tools with
+  `start_process` so the person sees them in Naru; `keep: "run"` unless they need it after your
+  run. Read the screen (`read_process_screen`) before you type (`send_process_input`).
 - Close a process you started when nobody needs it any more: the question it served is answered or
   withdrawn, a new version replaces it, or your run ends. Keep it while the person asked you to, or
   an open question or an unchecked result report points to it. End what runs first (Ctrl+C,
@@ -96,9 +97,9 @@ description: How agents work with Naru - the person's words first, the job's con
   person's own hand: read what changed before you go on or report.
 - When the job's last task is merged, report with `report_job_result`, the way you end your own
   work, so the person can check it themselves:
-  - `check`: where to open the result. By default serve the merged result on the internal network
-    (`start_process` with `keep: "keep"`, its port in `ports`, bound to 0.0.0.0) and give its
-    `process_id` and the `path`. Choose another place when the project needs it and say why in
+  - `check`: where to open the result. By default serve the merged result as the project's preview
+    (`start_preview`) and give its `process_id` and the `path`. Choose another place when the
+    project needs it and say why in
     `note`: `open_on: "localhost"` for what only this computer should reach,
     `open_on: "tailscale"` for checking from outside the internal network, or a `url` served
     elsewhere. Give a `command` or a `file` only when there is nothing to open in a browser.

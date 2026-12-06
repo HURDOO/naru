@@ -198,21 +198,18 @@ async function reportJob(options, goalId) {
     join(cwd, "preview", "tags.html"),
     '<!doctype html><meta charset="utf-8"><title>태그</title><ul><li>astro (7)</li><li>naru (5)</li></ul>',
   );
-  const port = 41000 + Math.floor(Math.random() * 8000);
-  const started = await act(options, "start_process", {
-    purpose: "결과 미리보기",
-    command: `python3 -m http.server ${port} --bind 0.0.0.0 --directory preview`,
-    ports: [port],
-    keep: "keep",
+  // The project's preview (AP-D073): Naru gives the port and keeps the address.
+  const preview = await act(options, "start_preview", {
+    command: "python3 -m http.server $PORT --bind $HOST --directory preview",
   });
-  if (started?.id === undefined) return false;
+  if (preview?.processId === undefined) return false;
   for (let attempt = 0; attempt < 6; attempt += 1) {
     await sleep(1500);
     const report = await act(options, "report_job_result", {
       job_goal_id: goalId,
       summary:
-        "로그인 화면을 passkey로 바꾸고 세션 API와 등록을 나눠 만들었습니다. 병합본을 내부망에 띄워 두었습니다.",
-      check: { kind: "process", process_id: started.id, path: "/" },
+        "로그인 화면을 passkey로 바꾸고 세션 API와 등록을 나눠 만들었습니다. 병합본을 미리보기에 띄워 두었습니다.",
+      check: { kind: "process", process_id: preview.processId, path: "/" },
       test_flow: [
         { action: "로그인 화면 열기", link: "/", expect: "비밀번호 칸 없이 passkey 버튼만 보인다" },
         { action: "태그 목록 열기", link: "/tags.html", expect: "글이 많은 태그가 위에 온다" },

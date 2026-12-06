@@ -78,6 +78,7 @@ import {
   registerAgentPlatformRoutes,
   type AgentRuntimeControl,
   type SharedProcessControl,
+  type WorkPreviewControl,
 } from "./agent-platform/http-routes.js";
 import { JobLifecycle, type JobLifecycleOptions } from "./agent-runtime/jobs.js";
 import { OPEN_PANE_CONTROL, type PaneControlPolicy } from "./agent-runtime/shared-processes.js";
@@ -168,6 +169,8 @@ export interface AppDependencies {
   sharedProcesses?: SharedProcessControl;
   /** Removes merged worktrees when the person completes a job (AP-D036). */
   agentWorktrees?: JobLifecycleOptions["worktrees"];
+  /** Work places' previews on their fixed ports (AP-D073). */
+  workPreviews?: WorkPreviewControl;
   /** Which Panes a person's controller device should control; agent-run Panes wait for a hold. */
   paneControlPolicy?: PaneControlPolicy;
   /** IPv4 addresses of this computer, for deciding what a browser Pane may show (AP-D054). */
@@ -739,7 +742,9 @@ export async function buildApp(
         ...(dependencies.agentWorktrees === undefined
           ? {}
           : { worktrees: dependencies.agentWorktrees }),
+        ...(dependencies.workPreviews === undefined ? {} : { previews: dependencies.workPreviews }),
       }),
+      dependencies.workPreviews,
     );
   }
 

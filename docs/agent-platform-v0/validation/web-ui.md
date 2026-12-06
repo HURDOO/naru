@@ -691,3 +691,28 @@ sandbox(stand-in Claude SDK와 stand-in Claude TUI)에서 `.local/ap-t22/agent-p
 - Codex 한 조각 실행에서는 작업자가 대화에 말하지 않은 채 결과 보고가 왔다. 지침만으로는 늘 지켜지지 않아,
   작업자가 그 일의 대화에 말하지 않고 `finish_run`하면 Naru가 그 답에 한 번 알려 주게 했다
   (`agent-job-conversation.test.ts`).
+
+# AP-T29 검증: 작업 자리의 미리보기 (AP-D062, AP-D073)
+
+- 날짜: 2026-12-07. 격리 UI sandbox(Node 24)와 저장소의 Playwright Chromium이다. 대역 SDK의 오케스트레이터는 결과를
+  `start_preview`로 띄우고(`python3 -m http.server $PORT --bind $HOST`) 그 프로세스를 확인할 곳으로 보고한다. sample
+  프로젝트는 검사 중에 임시 git 저장소로 만들었다. 운영 instance와 테스트 앱은 건드리지 않았다. 검사 script는 git에
+  넣지 않았다.
+
+| 항목                                                                                                    | 근거                          | 상태     |
+| ------------------------------------------------------------------------------------------------------- | ----------------------------- | -------- |
+| `PLAN FINISH REPORT` 대화 위쪽에 "미리보기 · sample", 켜짐, 내부망 주소(포트 43100), 띄운 커밋          | 1440 화면                     | **PASS** |
+| 바깥 커밋 뒤 5초 안에 "낡음"과 지금 커밋. [다시 띄우기] 뒤 낡음이 사라지고 같은 주소                    | 같은 흐름                     | **PASS** |
+| 서버를 죽이면 "꺼짐 · 곧 다시 띄움"과 이유, 30초 안에 같은 주소로 다시 켜짐                             | 같은 흐름(서버 pid에 SIGTERM) | **PASS** |
+| [끄기] 뒤 "끔"이고 다시 띄우지 않음, [켜기] 뒤 같은 주소                                                | 같은 흐름                     | **PASS** |
+| [여기서 보기]는 Enter로 열고 닫히고 focus가 보임. sandbox에는 출입구가 없어 그 이유와 새 탭 링크를 보임 | 같은 흐름                     | **PASS** |
+| 1440·768·360px 가로 넘침 0                                                                              | 화면 세 크기                  | **PASS** |
+| 같은 기록 위의 새 runtime(Naru 재시작)이 `unknown` 프로세스를 같은 포트·주소로 다시 띄움                | `agent-previews.test.ts`      | **PASS** |
+| 작업 자리마다 다른 포트, 다른 것이 잡은 포트는 건너뜀, 새 버전은 같은 포트                              | `agent-previews.test.ts`      | **PASS** |
+| 60초 안에 끝나기를 세 번 되풀이하면 "실행 실패"와 종료 코드, 다시 띄우면 다시 지킴                      | `agent-previews.test.ts`      | **PASS** |
+| 리뷰어·다른 프로젝트의 오케스트레이터는 띄우지 못함, 에이전트는 끄지 못함, 잘못된 경로 거절             | `agent-previews.test.ts`      | **PASS** |
+| 일을 완료하면 병합한 worktree의 미리보기를 먼저 끈 뒤 worktree를 지움                                   | `agent-platform-jobs.test.ts` | **PASS** |
+| 화면 문구: 낡음 판단, 상태마다의 설명, git 밖                                                           | `work-previews.test.ts`       | **PASS** |
+| format, lint, typecheck, vitest 전체(1196 통과, 7 skip), build, SKILL.md가 지침과 같음, validate.py     | 명령 결과                     | **PASS** |
+
+- 못 본 것: 실제 폰과 Gateway 미리보기 출입구로 [여기서 보기]를 여는 것. AP-T34의 새 테스트 앱에서 본다.

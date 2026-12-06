@@ -57,6 +57,7 @@ import type {
   InstructionScope,
   IntentContract,
   JobMessage,
+  WorkPreview,
   JobReport,
   Plan,
   ProjectStall,
@@ -156,6 +157,24 @@ export interface JobConversation {
   readonly recipientAgentSessionIds: readonly string[];
   /** The agents named above, including cleaned-up ones. */
   readonly agents: readonly AgentSession[];
+}
+
+/**
+ * A work place's preview (`GET /api/agent/previews`, AP-D073): one address per work place that
+ * stays through new versions and restarts, the commit it serves and whether it answers.
+ */
+export interface WorkPreviewView extends WorkPreview {
+  /** The work place's name: the project, or the worktree Naru made for a task. */
+  readonly name: string;
+  readonly state: "running" | "starting" | "not-answering" | "ended" | "failing" | "off";
+  /** The terminal it runs in, where an ended preview's last output stays. */
+  readonly paneId: string | null;
+  readonly exitCode: number | null;
+  /** On the internal network; null when this computer has no such address. */
+  readonly url: string | null;
+  readonly tailnetUrl: string | null;
+  /** HEAD of the work place now; differs from `commit` when the preview is behind. */
+  readonly currentCommit: string | null;
 }
 
 /** Everything a job left, for the result screen (`GET /api/agent/jobs/:id/record`, AP-D052). */
@@ -749,6 +768,25 @@ export class NaruApi {
   }
 
   /** The person asks the job's orchestrators for its result report again (AP-D052). */
+  /** Every work place's preview (AP-D073). */
+  previews(): Promise<{ previews: WorkPreviewView[] }> {
+    return this.#request(`/api/agent/previews`);
+  }
+
+  /** The person starts a work place's preview again with its own command. */
+  restartPreview(workProjectId: string): Promise<WorkPreviewView> {
+    return this.#agentWrite(`/api/agent/previews/${workProjectId}/restart`, {
+      idempotencyKey: key(),
+    });
+  }
+
+  /** The person turns a preview off; Naru does not start it again until someone starts it. */
+  stopPreview(workProjectId: string): Promise<WorkPreviewView> {
+    return this.#agentWrite(`/api/agent/previews/${workProjectId}/stop`, {
+      idempotencyKey: key(),
+    });
+  }
+
   requestJobReport(goalId: string): Promise<AgentJob> {
     return this.#agentWrite(`/api/agent/jobs/${goalId}/report-request`, { idempotencyKey: key() });
   }

@@ -533,3 +533,25 @@ AP-T17의 목록·상세 카드 화면을 Figma 시안 v1 구조로 바꿨다. �
     `project.changed_outside`를 남긴다. 그 checkout의 에이전트(작업 위치가 그 checkout인 것)가 차례 중이거나 1분
     안에 상태를 보고했으면 기준만 바꾼다.
   - 대화: `getJobConversation`의 `outsideChanges`(그 일의 프로젝트, 목표 이후). web은 `outside` 항목으로 보인다.
+
+### 6.6.6 작업 자리의 미리보기 (AP-T29, AP-D062, AP-D073)
+
+- 기록: DB v29 `agent_previews`(작업 자리 하나에 한 줄. 포트는 unique, 프로젝트가 지워지면 함께 지워진다). Core
+  `recordPreviewStarted`(포트를 바꾸지 못한다, 이벤트 `preview.started`)와 `recordPreviewStopped`(사람이나 Naru만,
+  `preview.stopped`). 두 이벤트는 아무도 깨우지 않는다. 권한은 그 프로젝트의 `process.start`다.
+- 실행: `agent-runtime/previews.ts`의 `WorkPreviews`.
+  - 포트는 처음 띄울 때 43100\~43299에서 기록에 없고 bind할 수 있는 것을 정한다. 다시 띄울 때는 앞의 것을 끄고
+    포트가 풀리기를 잠깐 기다린 뒤 같은 포트로 띄운다.
+  - 프로세스는 `SharedProcessRuntime.start`로 Naru(system)가 `keep: "keep"`로 띄운다. 프로젝트에 기록하고, worktree면
+    `cd '<자리>' || exit 1; `를 앞에 붙인다. 명령은 `export PORT=… HOST=0.0.0.0; <명령>; exit`다.
+  - 띄울 때 그 자리의 HEAD(`git rev-parse --verify HEAD`)를 남긴다. 보일 때마다 지금 HEAD와 함께 준다.
+  - 상태는 공유 프로세스 상태와 `http://127.0.0.1:<포트><경로>`의 응답(1.5초)으로 정한다.
+  - `keep()`이 30초마다 열린 일이 있는 프로젝트의 끝난 미리보기를 다시 띄운다. 띄운 지 60초 안에 끝나기를 세 번
+    되풀이하면 멈춘다(메모리에만 센다. 재시작하면 다시 센다).
+  - Naru가 다시 시작하면 Host session이 없는 프로세스는 `unknown`이 되고, 다음 `keep()`이 같은 포트로 띄운다.
+  - `JobLifecycle.complete`는 병합한 worktree를 지우기 전에 `endWorkPlace`로 그 미리보기를 끄고 끔으로 남긴다.
+- MCP: `start_preview`(`project_id`가 없으면 에이전트의 작업 자리, `command`, `path`)와 `list_previews`(자기
+  프로젝트). 지침은 사람이 확인할 것과 결과 보고의 확인할 곳을 `start_preview`로 띄우게 한다.
+- HTTP: `GET /api/agent/previews`, `POST /api/agent/previews/:id/restart`·`/stop`(사람, 제어권 필요).
+- web: `WorkPreviews.tsx`의 `WorkPreviewList`가 맡긴 일의 대화 위쪽에 그 일의 프로젝트 미리보기를 보인다(5초마다 다시
+  읽음). 문구와 낡음 판단은 `work-previews.ts`다. [여기서 보기]는 결과 화면과 같은 `PreviewFrame`(AP-D054)이다.

@@ -2,6 +2,30 @@ import type { DatabaseMigration } from "../database.js";
 import { pickAgentNameWord } from "./agent-names.js";
 
 /**
+ * v29 (AP-D073): each work place's preview on a port Naru fixed for it. A new table; no row changes.
+ */
+export const AGENT_PREVIEWS_MIGRATION: DatabaseMigration = {
+  version: 29,
+  migrate(database) {
+    database.exec(`
+      CREATE TABLE agent_previews (
+        work_project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        port INTEGER NOT NULL UNIQUE,
+        command TEXT NOT NULL,
+        path TEXT NOT NULL,
+        process_id TEXT REFERENCES agent_shared_processes(id) ON DELETE SET NULL,
+        commit_sha TEXT,
+        started_at TEXT,
+        stopped_at TEXT,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX agent_previews_project ON agent_previews(project_id);
+    `);
+  },
+};
+
+/**
  * v28 (AP-D069, AP-D070): a job's conversation and agent names.
  * - `agent_sessions.name_word`: the word of the name `project-word`, unique among agents not cleaned
  *   up. Existing agents get one here, oldest first; cleaned-up ones keep theirs out of the count.

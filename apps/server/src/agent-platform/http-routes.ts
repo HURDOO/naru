@@ -79,6 +79,15 @@ export interface AgentRuntimeControl {
 }
 
 /** Shared processes (SharedProcessRuntime) as the browser routes use them. */
+/** Work places' previews (AP-D073), as the person's screens list and control them. */
+export interface WorkPreviewControl {
+  list(): Promise<unknown[]>;
+  restart(workProjectId: string): Promise<unknown>;
+  stop(workProjectId: string): Promise<unknown>;
+  /** Ends a worktree's preview before completing its job removes the worktree. */
+  endWorkPlace(workProjectId: string): Promise<void>;
+}
+
 export interface SharedProcessControl {
   setHold(
     context: { readonly actor: Actor; readonly idempotencyKey: string },
@@ -112,6 +121,8 @@ export function registerAgentPlatformRoutes(
   removePane?: (paneId: string) => Promise<void>,
   /** Completing and reopening jobs (AP-D036). */
   jobs?: JobLifecycle,
+  /** Work places' previews (AP-D073). */
+  previews?: WorkPreviewControl,
 ): void {
   const mutate = (request: FastifyRequest): void => {
     guards.requireUnsafeRequest(request);
@@ -122,6 +133,12 @@ export function registerAgentPlatformRoutes(
       throw new AgentPlatformError("AGENT_RUNTIME_UNAVAILABLE", "Jobs cannot be completed here.");
     }
     return jobs;
+  };
+  const requirePreviews = (): WorkPreviewControl => {
+    if (previews === undefined) {
+      throw new AgentPlatformError("AGENT_RUNTIME_UNAVAILABLE", "Previews do not run here.");
+    }
+    return previews;
   };
   const pendingApprovals = (agents: readonly AgentSession[]) =>
     runtime === undefined
@@ -312,6 +329,28 @@ export function registerAgentPlatformRoutes(
       { actor: HUMAN, idempotencyKey: input.idempotencyKey },
       { goalId: id, verbatim: input.verbatim },
     );
+  });
+
+  /** Every work place's preview with its address and whether it is behind (AP-D073). */
+  app.get("/api/agent/previews", async (request) => {
+    guards.requireSession(request);
+    return { previews: previews === undefined ? [] : await previews.list() };
+  });
+
+  /** The person starts a preview again with its own command. */
+  app.post("/api/agent/previews/:id/restart", async (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    IdempotentRequestSchema.parse(request.body);
+    return requirePreviews().restart(id);
+  });
+
+  /** The person turns a preview off; Naru does not start it again until someone starts it. */
+  app.post("/api/agent/previews/:id/stop", async (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    IdempotentRequestSchema.parse(request.body);
+    return requirePreviews().stop(id);
   });
 
   /** A job as its conversation: the person's words, its agents' messages and receipts (AP-D069). */

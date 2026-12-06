@@ -36,6 +36,7 @@ import {
   type Run,
   type SharedProcess,
   type StallCause,
+  type WorkPreview,
 } from "@naru/contracts/naru-agent/v1";
 import { agentNameWordOf } from "./agent-names.js";
 import type { AgentPlatformStore, JobState } from "./store.js";
@@ -2862,6 +2863,110 @@ export class AgentPlatformCore {
           },
         });
         return input.projectId;
+      },
+      (id) => id,
+    );
+  }
+
+  // Work place previews (AP-D062, AP-D073) -------------------------------------------------------
+
+  /** The project a work place belongs to: a worktree Naru made belongs to its parent. */
+  workPlaceProject(workProjectId: string): string {
+    return this.#store.getWorktree(workProjectId)?.parentProjectId ?? workProjectId;
+  }
+
+  /** Whether the actor may start a work place's preview: agents that start processes there. */
+  authorizePreview(actor: Actor, workProjectId: string): void {
+    this.#requireProject(workProjectId);
+    this.#authorize(actor, "process.start", this.workPlaceProject(workProjectId));
+  }
+
+  getPreview(actor: Actor, workProjectId: string): WorkPreview | null {
+    this.#authorize(actor, "state.read", this.workPlaceProject(workProjectId));
+    return this.#store.getPreview(workProjectId);
+  }
+
+  /** Every work place's preview for the person or Naru; an agent reads its own project's. */
+  listPreviews(actor: Actor): WorkPreview[] {
+    if (actor.kind !== "agent") return this.#store.listPreviews();
+    const projectId = this.#actorProject(actor);
+    return projectId === null ? [] : this.#store.listPreviews([projectId]);
+  }
+
+  /**
+   * Records that a work place's preview runs (AP-D073): on the port Naru fixed for it, with the
+   * command, path, process and the commit it was started from. A work place keeps its port.
+   */
+  recordPreviewStarted(
+    context: CommandContext,
+    input: {
+      readonly workProjectId: string;
+      readonly port: number;
+      readonly command: string;
+      readonly path: string;
+      readonly processId: string;
+      readonly commit: string | null;
+    },
+  ): WorkPreview {
+    this.authorizePreview(context.actor, input.workProjectId);
+    return this.#command(
+      context,
+      "preview.start",
+      input,
+      "preview",
+      (events) => {
+        const existing = this.#store.getPreview(input.workProjectId);
+        if (existing !== null && existing.port !== input.port) {
+          throw new AgentPlatformError("AGENT_INVALID_STATE", "A work place keeps its port.");
+        }
+        const projectId = this.workPlaceProject(input.workProjectId);
+        const now = this.#timestamp();
+        this.#store.savePreview({
+          workProjectId: input.workProjectId,
+          projectId,
+          port: input.port,
+          command: input.command,
+          path: input.path,
+          processId: input.processId,
+          commit: input.commit,
+          startedAt: now,
+          stoppedAt: null,
+          updatedAt: now,
+        });
+        events.push({
+          type: "preview.started",
+          projectId,
+          subjectId: input.workProjectId,
+          correlationId: input.processId,
+          data: { port: input.port, commit: input.commit },
+        });
+        return input.workProjectId;
+      },
+      (id) => this.#store.getPreview(id)!,
+    );
+  }
+
+  /** The person turns a preview off; Naru starts it again only when someone starts it. */
+  recordPreviewStopped(context: CommandContext, input: { readonly workProjectId: string }): void {
+    if (context.actor.kind === "agent") {
+      throw new AgentPlatformError("AGENT_ROLE_DENIED", "Only the person turns a preview off.");
+    }
+    this.#command(
+      context,
+      "preview.stop",
+      input,
+      "preview",
+      (events) => {
+        const preview = this.#store.getPreview(input.workProjectId);
+        if (preview === null) throw notFound("preview");
+        const now = this.#timestamp();
+        this.#store.savePreview({ ...preview, stoppedAt: now, updatedAt: now });
+        events.push({
+          type: "preview.stopped",
+          projectId: preview.projectId,
+          subjectId: preview.workProjectId,
+        });
+        return preview.workProjectId;
       },
       (id) => id,
     );

@@ -25,6 +25,7 @@ import {
   type HandoffPayload,
   type InstructionScope,
   type SharedProcess,
+  type WorkPreview,
 } from "@naru/contracts/naru-agent/v1";
 import {
   AgentPlatformError,
@@ -85,6 +86,14 @@ export interface AgentToolRuntime {
       projectId: string | null,
       attachments: readonly HandoffAttachment[],
     ): Promise<void>;
+  };
+  /** Work places' previews on their fixed ports (AP-D073). */
+  readonly previews?: {
+    startPreview(
+      context: CommandContext,
+      input: { readonly workProjectId: string; readonly command: string; readonly path?: string },
+    ): Promise<unknown>;
+    view(preview: WorkPreview): Promise<unknown>;
   };
   /** This computer on the internal network, where the person opens a job's result (AP-D052). */
   readonly network?: {
@@ -381,6 +390,16 @@ async function resolveCheck(
     reach: openOn === "localhost" ? "local" : openOn === "tailscale" ? "tailnet" : "lan",
     checkedAt: new Date().toISOString(),
   };
+}
+
+/** Where an agent works: its worktree if it has one, else its project (AP-D049). */
+function workPlace(core: AgentPlatformCore, actor: Actor): string {
+  if (actor.kind === "agent") {
+    const session = core.getAgentSession(actor, actor.agentSessionId);
+    const place = session.workProjectId ?? session.projectId;
+    if (place !== null) return place;
+  }
+  throw new AgentPlatformError("AGENT_SCOPE_DENIED", "project_id is required for this agent.");
 }
 
 function ownProject(core: AgentPlatformCore, actor: Actor, projectId: string | undefined): string {
@@ -883,6 +902,40 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
         ports: input.ports ?? [],
         keep: input.keep,
       }),
+  ),
+  writeTool(
+    "start_preview",
+    "Serve what the person checks from your work place on the port Naru keeps for it, so they keep " +
+      "one address through new versions and restarts. Give the command that serves it: Naru runs " +
+      "it with PORT and HOST=0.0.0.0 set, so it must listen on them (for example `pnpm dev --port " +
+      "$PORT --host $HOST`). It replaces the work place's last preview, and Naru starts it again " +
+      "while the job is open. Returns the address on the internal network, the port, the commit it " +
+      "serves and its process_id, which a result report's check can name.",
+    z.strictObject({
+      project_id: Id.optional().describe(
+        "The work place: your worktree or your project. Where you work by default.",
+      ),
+      command: Text(1_024),
+      path: z.string().trim().max(1_024).optional().describe("Path to open, such as /tags."),
+    }),
+    (core, context, input, runtime) =>
+      requireRuntime(runtime, "previews").startPreview(context, {
+        workProjectId: input.project_id ?? workPlace(core, context.actor),
+        command: input.command,
+        ...(input.path === undefined ? {} : { path: input.path }),
+      }),
+  ),
+  readTool(
+    "list_previews",
+    "List your project's previews: each work place's address, port, status and the commit it " +
+      "serves next to the work place's HEAD now.",
+    z.strictObject({}),
+    (core, actor, _input, runtime) =>
+      Promise.all(
+        core
+          .listPreviews(actor)
+          .map((preview) => requireRuntime(runtime, "previews").view(preview)),
+      ),
   ),
   writeTool(
     "send_process_input",

@@ -9,6 +9,7 @@ import { clock, isLive } from "./agent-model";
 import { Avatar, Icon } from "./agent-ui";
 import type { JobConversation as Conversation } from "./api";
 import { SafeMarkdown } from "./document-markdown";
+import { WorkPreviewList } from "./WorkPreviews";
 import {
   awaiting,
   conversationItems,
@@ -113,6 +114,8 @@ export function JobConversation({
           )}
         </div>
       </header>
+
+      <WorkPreviewList projectIds={job.projectIds} />
 
       <ol className="ag-conversation-log" role="log" aria-label="맡긴 일의 대화">
         {items.map((item) =>

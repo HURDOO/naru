@@ -50,6 +50,8 @@ export interface JobLifecycleOptions {
   readonly worktrees?: {
     removeMergedWorktree(worktree: AgentWorktree, mergeCommit: string): Promise<WorktreeRemoval>;
   };
+  /** Ends a worktree's preview before the worktree goes (AP-D073). */
+  readonly previews?: { endWorkPlace(workProjectId: string): Promise<void> };
   readonly stopWaitMs?: number;
 }
 
@@ -115,6 +117,7 @@ export class JobLifecycle {
     const removals: WorktreeRemoval[] = [];
     for (const item of plan.worktrees) {
       if (item.mergeCommit === null || worktrees === undefined) continue;
+      await this.#options.previews?.endWorkPlace(item.worktree.projectId).catch(() => undefined);
       removals.push(await worktrees.removeMergedWorktree(item.worktree, item.mergeCommit));
     }
     return { retired, kept, worktrees: removals, panesKept };

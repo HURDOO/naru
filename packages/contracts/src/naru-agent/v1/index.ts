@@ -478,6 +478,9 @@ export const AgentEventTypeSchema = z.enum([
    * status that none of its agents made. Its orchestrator reads it before it goes on.
    */
   "project.changed_outside",
+  /** A work place's preview was started on its fixed port, or turned off (AP-D073). */
+  "preview.started",
+  "preview.stopped",
 ]);
 export type AgentEventType = z.infer<typeof AgentEventTypeSchema>;
 
@@ -695,6 +698,33 @@ export const SharedProcessSchema = z.strictObject({
   updatedAt: Timestamp,
 });
 export type SharedProcess = z.infer<typeof SharedProcessSchema>;
+
+/** The ports Naru gives work places' previews (AP-D073), one fixed port each. */
+export const PREVIEW_PORT_RANGE = { first: 43_100, last: 43_299 } as const;
+
+/**
+ * A work place's preview (AP-D062, AP-D073): one per Naru project (a checkout or a worktree Naru
+ * made), on a port Naru fixed for it, so its address stays across new versions and restarts. Naru
+ * runs it as a shared process and starts it again while the project has open jobs.
+ */
+export const WorkPreviewSchema = z.strictObject({
+  /** The work place: a project checkout or a worktree Naru made. */
+  workProjectId: Id,
+  /** The project it belongs to (the worktree's parent). */
+  projectId: Id,
+  port: z.number().int().min(PREVIEW_PORT_RANGE.first).max(PREVIEW_PORT_RANGE.last),
+  /** The command as the agent gave it; Naru runs it with PORT and HOST=0.0.0.0. */
+  command: z.string().min(1).max(NARU_AGENT_LIMITS.freeTextCharacters),
+  path: UrlPath,
+  processId: Id.nullable(),
+  /** HEAD of the work place when it was started; null outside git or before it started. */
+  commit: z.string().max(64).nullable(),
+  startedAt: Timestamp.nullable(),
+  /** When the person turned it off; Naru does not start it again until it is started. */
+  stoppedAt: Timestamp.nullable(),
+  updatedAt: Timestamp,
+});
+export type WorkPreview = z.infer<typeof WorkPreviewSchema>;
 
 /** Statuses a worker may set on a task assigned to it; completion goes through review. */
 export const WORKER_TASK_STATUSES = ["running", "blocked", "review"] as const;

@@ -286,6 +286,9 @@ const INFORMATIONAL_EVENTS: ReadonlySet<AgentEventType> = new Set([
   "job.follow_up",
   // An agent's words to the person in a job's conversation (AP-D069); the person answers there.
   "job.message",
+  // A work place's preview starting on its port or the person turning it off (AP-D073).
+  "preview.started",
+  "preview.stopped",
 ]);
 const NOTABLE_PROCESS_STATES = new Set<unknown>(["failed", "unknown"]);
 

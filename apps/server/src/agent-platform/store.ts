@@ -18,6 +18,7 @@ import {
   type Review,
   type Run,
   type SharedProcess,
+  type WorkPreview,
   HandoffPayloadSchema,
   HandoffResolutionSchema,
   IntentContractBodySchema,
@@ -1431,6 +1432,57 @@ export class AgentPlatformStore {
     ).map((json) => JobReportSchema.parse(JSON.parse(json)));
   }
 
+  // Work place previews (AP-D073) -------------------------------------------------------------
+
+  getPreview(workProjectId: string): WorkPreview | null {
+    const row = this.#database
+      .prepare("SELECT * FROM agent_previews WHERE work_project_id = ?")
+      .get(workProjectId) as PreviewRow | undefined;
+    return row === undefined ? null : previewFromRow(row);
+  }
+
+  /** Previews of some projects (and their worktrees), or of all when none are named. */
+  listPreviews(projectIds?: readonly string[]): WorkPreview[] {
+    const rows =
+      projectIds === undefined
+        ? this.#database.prepare("SELECT * FROM agent_previews ORDER BY port").all()
+        : projectIds.length === 0
+          ? []
+          : this.#database
+              .prepare(
+                `SELECT * FROM agent_previews
+                 WHERE project_id IN (${projectIds.map(() => "?").join(", ")}) ORDER BY port`,
+              )
+              .all(...projectIds);
+    return (rows as PreviewRow[]).map(previewFromRow);
+  }
+
+  savePreview(preview: WorkPreview): void {
+    this.#database
+      .prepare(
+        `INSERT INTO agent_previews (
+           work_project_id, project_id, port, command, path, process_id, commit_sha, started_at,
+           stopped_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (work_project_id) DO UPDATE SET command = excluded.command,
+           path = excluded.path, process_id = excluded.process_id,
+           commit_sha = excluded.commit_sha, started_at = excluded.started_at,
+           stopped_at = excluded.stopped_at, updated_at = excluded.updated_at`,
+      )
+      .run(
+        preview.workProjectId,
+        preview.projectId,
+        preview.port,
+        preview.command,
+        preview.path,
+        preview.processId,
+        preview.commit,
+        preview.startedAt,
+        preview.stoppedAt,
+        preview.updatedAt,
+      );
+  }
+
   // Job conversations (AP-D069) ---------------------------------------------------------------
 
   insertJobMessage(message: JobMessage): void {
@@ -1949,6 +2001,34 @@ function agentSessionFromRow(row: AgentSessionRow): AgentSession {
     workProjectId: row.work_project_id,
     nameWord: row.name_word,
     createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+interface PreviewRow {
+  work_project_id: string;
+  project_id: string;
+  port: number;
+  command: string;
+  path: string;
+  process_id: string | null;
+  commit_sha: string | null;
+  started_at: string | null;
+  stopped_at: string | null;
+  updated_at: string;
+}
+
+function previewFromRow(row: PreviewRow): WorkPreview {
+  return {
+    workProjectId: row.work_project_id,
+    projectId: row.project_id,
+    port: row.port,
+    command: row.command,
+    path: row.path,
+    processId: row.process_id,
+    commit: row.commit_sha,
+    startedAt: row.started_at,
+    stoppedAt: row.stopped_at,
     updatedAt: row.updated_at,
   };
 }

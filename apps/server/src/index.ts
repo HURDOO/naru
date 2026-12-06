@@ -40,6 +40,7 @@ import { ProjectFileService } from "./project-files.js";
 import { HoldMonitor } from "./agent-runtime/hold-monitor.js";
 import { JobReportMonitor } from "./agent-platform/job-reports.js";
 import { OutsideChangeWatch } from "./agent-runtime/outside-changes.js";
+import { WorkPreviews } from "./agent-runtime/previews.js";
 import { StallMonitor } from "./agent-platform/stalls.js";
 import { JobWorkspaceSync } from "./agent-runtime/job-workspaces.js";
 import { answersHttp, privateIPv4, reachOf, tailnetIPv4 } from "./agent-runtime/lan-address.js";
@@ -226,8 +227,30 @@ const agentWorkspace =
           else await new ProjectFileService().read(projectPath, relativePath, true);
         },
       });
+// Each work place's preview on its own fixed port (AP-D073).
+const workPreviews =
+  agentPlatform === undefined || sharedProcesses === undefined
+    ? undefined
+    : new WorkPreviews({
+        core: agentPlatform,
+        processes: sharedProcesses,
+        project: (projectId) => {
+          const project = repository.getProject(projectId);
+          const root = project === undefined ? undefined : pathPolicy.approvedRootFor(project.path);
+          return project === undefined || root === undefined
+            ? undefined
+            : { name: project.name, path: project.path, root };
+        },
+        git: new SystemGitCommandRunner(undefined, AGENT_GIT_TIMEOUT_MS),
+        network: {
+          privateAddress: () => privateIPv4(),
+          tailnetAddress: () => tailnetIPv4(),
+          answers: (url) => answersHttp(url, 1_500),
+        },
+      });
 agentSocket?.useRuntime({
   ...(sharedProcesses === undefined ? {} : { processes: sharedProcesses }),
+  ...(workPreviews === undefined ? {} : { previews: workPreviews }),
   ...(managedAgents === undefined
     ? {}
     : {
@@ -357,6 +380,8 @@ const outsideChanges =
         },
       });
 outsideChanges?.start();
+// A preview of a project with open jobs that ended starts again on its port (AP-D073).
+workPreviews?.start();
 // Each open job keeps a workspace of its agents and processes (AP-D049).
 const jobWorkspaces =
   agentPlatform === undefined
@@ -380,6 +405,7 @@ const closeAgents = async (): Promise<void> => {
   stallMonitor?.close();
   jobReports?.close();
   outsideChanges?.close();
+  workPreviews?.close();
   sharedProcesses?.close();
   wakeups?.close();
   managedAgents?.close();
@@ -400,6 +426,7 @@ try {
     ...(agentPlatform === undefined ? {} : { agentPlatform }),
     ...(managedAgents === undefined ? {} : { agentRuntime: managedAgents }),
     ...(agentWorkspace === undefined ? {} : { agentWorktrees: agentWorkspace }),
+    ...(workPreviews === undefined ? {} : { workPreviews }),
     ...(sharedProcesses === undefined
       ? {}
       : { sharedProcesses, paneControlPolicy: sharedProcesses }),
