@@ -517,9 +517,9 @@
 ### AP-T25. 브라우저 Pane (AP-D054)
 
 확인할 곳과 `url` 첨부를 새 탭 대신 작업공간의 Pane에서 연다. 대상은 이 컴퓨터의 서버만이다. 결정은 AP-D054,
-Gateway 계약은 PI-D021(PI-11), 배포 계약은 WV0-D017이다. `docs/TASKS.md` T37의 첫 범위다.
+Gateway 계약은 PI-D021(PI-14), 배포 계약은 WV0-D017이다. `docs/TASKS.md` T37의 첫 범위다.
 
-- [x] 1단계: Gateway 미리보기 출입구(PI-11). 미리보기 listener, ticket, 미리보기 session, 미리보기 principal,
+- [x] 1단계: Gateway 미리보기 출입구(PI-14). 미리보기 listener, ticket, 미리보기 session, 미리보기 principal,
       canonical 출입구의 `Sec-Fetch-Site` 검사, 거부 test. 2026-12-06. 미리보기 port가 없는 Gateway는 이전과 같다.
 - [x] 2단계: Naru 중계. `NARU_PREVIEW_ORIGINS`, 자리 임대와 binding, 대상 정책, HTTP·WebSocket 중계,
       `POST /api/previews`. 2026-12-06. 계약은 추가형이다.
@@ -533,8 +533,8 @@ Gateway 계약은 PI-D021(PI-11), 배포 계약은 WV0-D017이다. `docs/TASKS.m
       (`externalGateway.previewPorts`)와 upgrade(DB v27 migration)다. 실기기 browser 확인도 여기서 한다.
   - 반영(2026-12-06~07, 단계마다 plan digest로 사용자 승인): primary Gateway를 build `gateway-preview-6ac6221`로
     올렸다(receipt 41, Gateway만 재시작. Host·Naru는 이전 build 그대로). 이 build는 main에서 딴 branch
-    `feat/gateway-preview`의 것으로, Gateway와 배포 도구의 미리보기 변경만 담는다. primary의 다음 build 전에
-    main에 합쳐야 한다. primary reconfigure로 테스트 앱에 미리보기 port 4개를 열었다(receipt 42, Gateway만 재시작).
+    `feat/gateway-preview`의 것으로, Gateway와 배포 도구의 미리보기 변경만 담는다. 2026-12-07 사용자 승인으로
+    local main에 합쳤다(`00b5f26`, 결정 문서 포함, push하지 않음). primary reconfigure로 테스트 앱에 미리보기 port 4개를 열었다(receipt 42, Gateway만 재시작).
     테스트 앱은 build `3065e25`로 올리고(receipt 20, Host·Gateway·Naru 재시작, DB v27) reconfigure로 미리보기
     출처를 알렸다(receipt 21, Naru만 재시작). 네 번 모두 status healthy, doctor 통과(primary 29/29, 테스트 앱 25/25).
   - 반영 직후 사용자의 첫 사용에서 화면이 뜨지 않았다. 화면의 304 응답에 `frame-src`가 빠져 있었고, 고쳤다

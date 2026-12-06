@@ -8,8 +8,9 @@
   Package-owned Tailscale test route와 legacy live launchd 등록·definition, 미참조 release는 제거했고
   unrelated route와 legacy repository·data·private definition archive·최종 rollback release는 보존한다.
   다음 Private Ingress 작업은 `PI-10`이다.
-- `PI-11` 미리보기 출입구(PI-D021)를 구현하고 격리 환경에서 검증했다(2026-12-06). 운영에는 적용하지 않았고,
-  실제 instance에 port를 여는 것은 별도 plan digest 승인 뒤에만 한다.
+- `PI-14` 미리보기 출입구(PI-D021)를 구현하고 격리 환경에서 검증했다(2026-12-06). 사용자 승인으로 primary
+  Gateway에 반영하고 테스트 앱용 port 4개를 열었다(2026-12-07). port를 더 여는 것은 별도 plan digest 승인 뒤에만
+  한다. 번호 `PI-11`~`PI-13`은 main에서 준비 중인 ACME 갱신 작업이 쓰므로 이 작업은 `PI-14`다.
 - Production과 remote repository는 각 task의 별도 승인 경계를 따른다.
 
 ## 상태 표기
@@ -339,12 +340,13 @@ shared delta가 필요하면 worker가 임의 수정하지 않고 integration ma
   - 한 listener 장애·reconfigure·rollback이 다른 active ingress와 session을 부당하게 손상하지 않는다.
   - 기존 v0 단일-ingress 설정의 migration 및 rollback 경로가 검증된다.
 
-## PI-11. 미리보기 출입구 (PI-D021)
+## PI-14. 미리보기 출입구 (PI-D021)
 
 - [x] **범위**: `direct-private-tls` Gateway에 app별 미리보기 listener, ticket·미리보기 session, 미리보기
       principal과 canonical 출입구의 `Sec-Fetch-Site` 검사를 더한다. Agent Platform AP-T25의 1단계다.
       2026-12-06 구현·격리 검증. 검증은 `apps/workstation-gateway/test/preview.integration.test.ts`,
-      `listener.test.ts`와 `pnpm test:e2e:preview`다. 운영에는 적용하지 않았다.
+      `listener.test.ts`와 `pnpm test:e2e:preview`다. 2026-12-07 primary Gateway에 반영했다(기록은 AP-T25
+      5단계). Gateway 쪽 code와 결정 문서는 main에도 있다.
 - **선행 조건**: PI-09 완료. PI-10과 독립이다.
 - **산출물**: Gateway config v2의 선택 field `previewPorts`, `GatewayPreviewPrincipalV1`과 그 verifier, 미리보기
   listener·ticket·session 구현, THREAT_MODEL 8절, 거부 test

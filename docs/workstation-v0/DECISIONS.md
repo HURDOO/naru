@@ -193,8 +193,8 @@ remote push 승인으로 해석하지 않는다.
 
 ## WV0-D017. 미리보기 port는 intent의 opt-in 필드로 연다
 
-- 상태: 구현·격리 검증(2026-12-06), 운영 미적용. Agent Platform AP-D054(브라우저 Pane)와 Private Ingress PI-D021을
-  위한 변경이다.
+- 상태: 구현·격리 검증(2026-12-06), primary Gateway와 테스트 앱 반영(2026-12-07). Agent Platform AP-D054(브라우저
+  Pane)와 Private Ingress PI-D021을 위한 변경이다.
 - 배경: 미리보기 출입구(PI-D021)는 Gateway config의 app registration에 `previewPorts`가 있어야 열리고, Naru는
   환경 `NARU_PREVIEW_ORIGINS`가 있어야 중계한다. distribution은 둘을 intent에서만 렌더한다.
 - 결정:

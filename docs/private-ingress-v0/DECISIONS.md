@@ -230,8 +230,9 @@
 
 ## PI-D021. 미리보기 출입구는 canonical listener에서 파생한 보조 listener다
 
-- 상태: accepted (2026-12-06, 사용자 결정 "2번 방향이 맞는거같아"). PI-11에서 구현·격리 검증(2026-12-06),
-  운영 미적용. Agent Platform AP-D054(브라우저 Pane)를 위한 변경이다.
+- 상태: accepted (2026-12-06, 사용자 결정 "2번 방향이 맞는거같아"). PI-14에서 구현·격리 검증(2026-12-06),
+  primary Gateway 반영(2026-12-07, 테스트 앱용 미리보기 port). Agent Platform AP-D054(브라우저 Pane)를 위한
+  변경이다.
 - 배경: 브라우저 Pane은 이 컴퓨터의 HTTP 개발 서버를 Naru 화면 안의 iframe으로 보여 준다. HTTPS 화면은 HTTP
   iframe을 열 수 없고, canonical Origin의 경로 아래로 중계하면 개발 서버 페이지가 Naru와 같은 출처가 된다.
   그래서 같은 hostname의 다른 port, 곧 다른 출처가 필요하다.
