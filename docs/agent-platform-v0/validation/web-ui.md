@@ -605,3 +605,37 @@ sandbox(stand-in Claude SDK와 stand-in Claude TUI)에서 `.local/ap-t22/agent-p
   연 Gateway는 시작에 45ms, RSS 약 27MB를 더 썼고 50개 모두 응답했다(일회성 측정). Naru 화면의 CSP에 붙는 출처
   목록은 HTML 응답에만 넣는다.
 - 남은 확인: 실기기 browser, 운영 Gateway에 port를 연 뒤 테스트 앱에서 실제 프로젝트의 개발 서버(Next 등).
+
+## 운영 반영 (2026-12-06~07, AP-T25 5단계)
+
+실제 instance에 적용한 결과다. 격리 fixture 검증과 구분한다. 주소와 경로는 적지 않는다.
+
+| 확인                                                                                                        | 방법                                | 결과     |
+| ----------------------------------------------------------------------------------------------------------- | ----------------------------------- | -------- |
+| primary Gateway용 build는 이전 build와 Host·Naru·web·runtime 파일이 같고 Gateway와 배포 CLI만 다름          | 구성요소별 파일 해시 비교           | **PASS** |
+| primary upgrade가 Gateway만 재시작함(Host·Naru PID 유지). status healthy, doctor 29/29                      | plan의 `restartServices`, 적용 뒤   | **PASS** |
+| primary reconfigure 뒤 Gateway가 사설 주소의 미리보기 port 4개를 listen함. status healthy, doctor 29/29     | `lsof`, status, doctor              | **PASS** |
+| DB v27 migration을 실제 테스트 앱 DB의 사본에서 미리 실행: Pane 35·session link 26·에이전트의 Pane 14 동일  | 사본에서 실행 뒤 행 비교(사본 삭제) | **PASS** |
+| 테스트 앱 upgrade 뒤 DB v27, 같은 행 수, foreign key 위반 0, integrity ok, 자동 백업 있음. doctor 25/25     | 읽기 전용 조회, status, doctor      | **PASS** |
+| Host 재시작 전 조사대로 끊긴 공유 프로세스·터미널 없음. 에이전트 11개가 다시 떠서 idle로 돌아옴             | 적용 전후 읽기 전용 조회            | **PASS** |
+| 테스트 앱 reconfigure가 Naru만 재시작하고 Naru 환경에 미리보기 출처 4개가 들어감                            | plan, 환경 파일의 key               | **PASS** |
+| 미리보기 port: 인증서 검증 통과, ticket 없이·가짜 ticket으로 401, 응답에 cookie 없음                        | 이 컴퓨터에서 `curl`                | **PASS** |
+| canonical 출입구: 로그인 없는 ticket 요청 403, `Sec-Fetch-Site: same-site` 하위 요청 403, 페이지 이동은 303 | 같은 방법                           | **PASS** |
+
+- 로그인한 browser에서의 확인은 하지 못했다. 자동화에 쓸 수 있던 Chrome이 Gateway에 로그인되어 있지 않았고,
+  passkey 로그인은 사람이 한다. 따라서 ticket 발급부터 개발 서버까지의 경로와 실제 LAN 기기의 source admission은
+  운영에서 아직 확인하지 않았다.
+- 테스트 앱 upgrade는 Host 파일이 이전 build와 같은데도 Host까지 재시작했다. Host가 실행하는 Naru 쪽
+  launcher·hook의 module graph가 바뀌면 배포 도구가 Host를 대상에 넣기 때문이다.
+- 반영 직후 사용자가 테스트 앱에서 브라우저 Pane을 열었으나 화면이 뜨지 않았다(2026-12-07). Naru는 자리를
+  내줬는데(`POST /api/previews` 200) 미리보기 port에는 요청이 오지 않았다. 원인은 화면의 "바뀌지 않음" 응답(304)에
+  `frame-src`가 빠진 것이다. 304에는 content-type이 없어 HTML이 아니라고 판단했다. Chrome 158은 304의
+  Content-Security-Policy를 보관한 화면에 덮어쓰므로(일회성 실험: 새로 받으면 틀이 열리고, 새로 고침과 다시
+  방문에서는 `frame-src` 위반으로 막힘) 한 번 다시 불러온 뒤로는 틀이 모두 막혔다. 304에도 같은 정책을 붙이게
+  고쳤다. 검사는 `preview-relay.test.ts`(새 화면, 304, service worker가 보관하는 `/index.html`)와
+  `browser-pane.spec.ts`(Gateway를 거친 304)다.
+- 격리 환경의 browser 검사가 이것을 잡지 못한 이유: fixture 인증서를 무시하고 여는 browser는 응답을 보관하지
+  않아 화면을 늘 새로 받는다. 그래서 304는 요청을 직접 만들어 검사한다.
+- 남은 한계: service worker는 설치 때 받은 `/index.html`의 정책으로 화면을 연다. web build가 그대로인 채
+  reconfigure로 미리보기 port만 바꾸면, service worker가 화면을 여는 browser에서는 옛 목록이 남는다. port 수를
+  바꾸기 전에 다룬다(AP-T25 후속).

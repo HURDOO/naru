@@ -397,7 +397,9 @@ export async function buildApp(
         "Content-Security-Policy",
         // The page may frame its own preview origins and nothing else (AP-D054). Only a page
         // frames anything, so the list, which may be dozens of origins, stays off API responses.
-        isHtmlResponse(reply.getHeader("content-type"))
+        // A 304 has no type, and the browser puts its headers on the page it kept: without the
+        // list there, a revalidated page could frame nothing.
+        reply.statusCode === 304 || isHtmlResponse(reply.getHeader("content-type"))
           ? PAGE_POLICY + previewFramePolicy
           : PAGE_POLICY,
       );

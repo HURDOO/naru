@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, realpath } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -240,6 +240,41 @@ describe("preview relay", () => {
     // The list of preview origins is for pages; an API answer does not carry it.
     expect(available.headers["content-security-policy"]).toContain("script-src 'self'");
     expect(available.headers["content-security-policy"]).not.toContain("frame-src");
+  });
+
+  it("lets the page frame its preview origins when it is fresh and when it is revalidated", async () => {
+    const fixture = await createFixture({ web: true });
+    const page = (headers: Record<string, string> = {}) =>
+      fixture.app.inject({
+        method: "GET",
+        url: "/",
+        headers: { [WORKSTATION_GATEWAY_ASSERTION_HEADER]: fixture.assertion(), ...headers },
+      });
+    const framePolicy = `frame-src ${PREVIEW_A} ${PREVIEW_B}`;
+
+    const fresh = await page();
+    expect(fresh.statusCode).toBe(200);
+    expect(fresh.headers["content-security-policy"]).toContain(framePolicy);
+
+    // A browser that kept the page asks whether it changed. It takes the headers of the answer,
+    // so an answer without the frame policy would stop every preview until a forced reload.
+    const revalidated = await page({
+      "if-none-match": String(fresh.headers.etag),
+      "if-modified-since": String(fresh.headers["last-modified"]),
+    });
+    expect(revalidated.statusCode).toBe(304);
+    expect(revalidated.headers["content-security-policy"]).toBe(
+      fresh.headers["content-security-policy"],
+    );
+
+    // The service worker keeps this copy and answers navigations with it.
+    const shell = await fixture.app.inject({
+      method: "GET",
+      url: "/index.html",
+      headers: { [WORKSTATION_GATEWAY_ASSERTION_HEADER]: fixture.assertion() },
+    });
+    expect(shell.statusCode).toBe(200);
+    expect(shell.headers["content-security-policy"]).toContain(framePolicy);
   });
 
   it("opens only with the canonical principal and Origin, and only for a local server", async () => {
@@ -581,10 +616,20 @@ async function createDevServer(host = "127.0.0.1"): Promise<{
   return { port: (server.address() as AddressInfo).port, requests, sockets, close };
 }
 
-async function createFixture(options: { readonly previewOrigins?: readonly string[] } = {}) {
+async function createFixture(
+  options: { readonly previewOrigins?: readonly string[]; readonly web?: boolean } = {},
+) {
   const base = await mkdtemp(join(tmpdir(), "naru-preview-relay-"));
   const root = join(base, "coding");
   await mkdir(root, { recursive: true });
+  const webDist = join(base, "web");
+  if (options.web === true) {
+    await mkdir(webDist);
+    await writeFile(
+      join(webDist, "index.html"),
+      "<!doctype html><title>fixture</title><p>page</p>\n",
+    );
+  }
   const projectRoot = await realpath(root);
   const keys = generateKeyPairSync("ed25519");
   const config: GatewayManagedConfig = {
@@ -597,6 +642,7 @@ async function createFixture(options: { readonly previewOrigins?: readonly strin
     dataDir: base,
     secureCookie: false,
     appBasePath: "/",
+    ...(options.web === true ? { webDist } : {}),
     previewOrigins: options.previewOrigins ?? [PREVIEW_A, PREVIEW_B],
     gatewayAuth: {
       issuer: ISSUER,

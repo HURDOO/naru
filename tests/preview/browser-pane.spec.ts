@@ -62,6 +62,18 @@ test("a browser Pane shows a development server through the preview entrance", a
   expect(api.status).toBe(200);
   expect(api.policy).toContain("script-src 'self'");
   expect(api.policy).not.toContain("frame-src");
+  // A browser that kept the page takes the policy of the "not modified" answer. This browser
+  // keeps nothing from a fixture certificate, so the answer is asked for by hand, with the
+  // Cache-Control of a reload (a script's own conditional request would say no-cache).
+  const validators: Record<string, string> = { "Cache-Control": "max-age=0" };
+  const kept = loaded?.headers() ?? {};
+  if (kept.etag !== undefined) validators["If-None-Match"] = kept.etag;
+  if (kept["last-modified"] !== undefined) validators["If-Modified-Since"] = kept["last-modified"];
+  const revalidated = await page.evaluate(async (headers) => {
+    const response = await fetch("/", { cache: "no-store", headers });
+    return { status: response.status, policy: response.headers.get("content-security-policy") };
+  }, validators);
+  expect(revalidated).toEqual({ status: 304, policy: pagePolicy });
 
   const pane = page.locator(".browser-pane");
   const frame = previewFrame(page);
