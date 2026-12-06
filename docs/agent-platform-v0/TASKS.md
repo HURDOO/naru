@@ -678,4 +678,7 @@ Gateway 계약은 PI-D021(PI-11), 배포 계약은 WV0-D017이다. `docs/TASKS.m
 - 선행: AP-T27~T33.
 - 2026-12-07: 사용자가 바뀐 컨셉을 빨리 보고 싶어 해서 AP-T30 뒤에 먼저 올린다. 새 앱은 `naru-v2`(`/naru-v2`)이고,
   AP-T31~T33은 그 위에 업데이트로 올린다.
+  - 같은 날 사용자 승인으로 올렸다. build `naru-v2-beb19dd`(naru-v2 receipt 1). primary reconfigure(receipt 43)는
+    `/naru-v2` 경로와 미리보기 포트 43100~43103만 더했고 Gateway만 재시작했다. naru-next와 운영 `/naru`는 그대로다.
+  - 남은 것: 사용자의 로그인 뒤 화면 확인과 실기기 확인, 실제 사용.
 - 열린 질문(REPLAN §6): 제출 범위의 평가 6건을 어떤 비교로 할지. 데모 방식은 별도 논의에서 정한다.
