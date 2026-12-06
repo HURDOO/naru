@@ -941,6 +941,27 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
           .map((preview) => requireRuntime(runtime, "previews").view(preview)),
       ),
   ),
+  readTool(
+    "list_drafts",
+    "List the drafts Naru stacked of a work place, oldest first: each draft's number (the person " +
+      "names a draft by it, e.g. '3번 판'), its git ref, whether the person starred it and whether " +
+      "it has a picture. To go back to a draft or show it again, restore the work place's files " +
+      "from its ref and start the preview; Naru stacks the result as the next draft.",
+    z.strictObject({
+      project_id: Id.optional().describe(
+        "The work place: your worktree or your project. Where you work by default.",
+      ),
+    }),
+    (core, actor, input) =>
+      core.listDrafts(actor, input.project_id ?? workPlace(core, actor)).map((draft) => ({
+        seq: draft.seq,
+        ref: draft.ref,
+        commit: draft.commit,
+        starred: draft.starredAt !== null,
+        picture: draft.picture,
+        createdAt: draft.createdAt,
+      })),
+  ),
   writeTool(
     "send_process_input",
     "Type into your own process (include \\r to press Enter); recorded verbatim. Fails with " +

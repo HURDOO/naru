@@ -79,6 +79,7 @@ import {
   type AgentRuntimeControl,
   type SharedProcessControl,
   type WorkPreviewControl,
+  type WorkDraftPictures,
 } from "./agent-platform/http-routes.js";
 import { JobLifecycle, type JobLifecycleOptions } from "./agent-runtime/jobs.js";
 import { OPEN_PANE_CONTROL, type PaneControlPolicy } from "./agent-runtime/shared-processes.js";
@@ -171,6 +172,8 @@ export interface AppDependencies {
   agentWorktrees?: JobLifecycleOptions["worktrees"];
   /** Work places' previews on their fixed ports (AP-D073). */
   workPreviews?: WorkPreviewControl;
+  /** Work places' drafts' pictures (AP-D078). */
+  workDrafts?: WorkDraftPictures;
   /** Which Panes a person's controller device should control; agent-run Panes wait for a hold. */
   paneControlPolicy?: PaneControlPolicy;
   /** IPv4 addresses of this computer, for deciding what a browser Pane may show (AP-D054). */
@@ -745,6 +748,7 @@ export async function buildApp(
         ...(dependencies.workPreviews === undefined ? {} : { previews: dependencies.workPreviews }),
       }),
       dependencies.workPreviews,
+      dependencies.workDrafts,
     );
   }
 

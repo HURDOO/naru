@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
@@ -23,6 +24,7 @@ import {
   type AgentSession,
   type Handoff,
   type SharedProcess,
+  type WorkDraft,
 } from "@naru/contracts/naru-agent/v1";
 import {
   AgentHistoryReadSchema,
@@ -79,6 +81,17 @@ export interface AgentRuntimeControl {
 }
 
 /** Shared processes (SharedProcessRuntime) as the browser routes use them. */
+/** Where a draft's picture is (AP-D078); null when it has none. */
+export interface WorkDraftPictures {
+  picturePath(draft: WorkDraft): string | null;
+}
+
+const DraftsQuerySchema = z.strictObject({ workProjectId: z.string().uuid() });
+const DraftStarRequestSchema = z.strictObject({
+  starred: z.boolean(),
+  idempotencyKey: z.string().uuid(),
+});
+
 /** Work places' previews (AP-D073), as the person's screens list and control them. */
 export interface WorkPreviewControl {
   list(): Promise<unknown[]>;
@@ -123,6 +136,8 @@ export function registerAgentPlatformRoutes(
   jobs?: JobLifecycle,
   /** Work places' previews (AP-D073). */
   previews?: WorkPreviewControl,
+  /** Work places' drafts' pictures (AP-D078). */
+  drafts?: WorkDraftPictures,
 ): void {
   const mutate = (request: FastifyRequest): void => {
     guards.requireUnsafeRequest(request);
@@ -351,6 +366,34 @@ export function registerAgentPlatformRoutes(
     const { id } = IdParamsSchema.parse(request.params);
     IdempotentRequestSchema.parse(request.body);
     return requirePreviews().stop(id);
+  });
+
+  /** A work place's drafts, oldest first (AP-D078). */
+  app.get("/api/agent/drafts", (request) => {
+    guards.requireSession(request);
+    const { workProjectId } = DraftsQuerySchema.parse(request.query);
+    return { drafts: core.listDrafts(HUMAN, workProjectId) };
+  });
+
+  /** A draft's picture of its preview; owner-only on disk, private to the session here. */
+  app.get("/api/agent/drafts/:id/picture", async (request, reply) => {
+    guards.requireSession(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    const file = drafts?.picturePath(core.getDraft(HUMAN, id)) ?? null;
+    const picture = file === null ? null : await readFile(file).catch(() => null);
+    if (picture === null) throw new AgentPlatformError("AGENT_NOT_FOUND", "No picture.");
+    return reply
+      .type("image/jpeg")
+      .header("cache-control", "private, max-age=31536000, immutable")
+      .send(picture);
+  });
+
+  /** The person stars a draft, or takes the star away. */
+  app.post("/api/agent/drafts/:id/star", (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    const { starred } = DraftStarRequestSchema.parse(request.body);
+    return core.setDraftStar(HUMAN, { draftId: id, starred });
   });
 
   /** A job as its conversation: the person's words, its agents' messages and receipts (AP-D069). */

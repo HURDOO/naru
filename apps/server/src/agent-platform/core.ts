@@ -38,6 +38,7 @@ import {
   type SharedProcess,
   type StallCause,
   type WorkPreview,
+  type WorkDraft,
 } from "@naru/contracts/naru-agent/v1";
 import { agentNameWordOf } from "./agent-names.js";
 import type { AgentPlatformStore, JobState } from "./store.js";
@@ -2999,6 +3000,95 @@ export class AgentPlatformCore {
       },
       (id) => id,
     );
+  }
+
+  // Work place drafts (AP-D063, AP-D076, AP-D078) ------------------------------------------------
+
+  /** The latest draft's number and tree, for Naru to number the next and skip an unchanged one. */
+  lastDraft(
+    actor: Actor,
+    workProjectId: string,
+  ): { readonly seq: number; readonly tree: string } | null {
+    this.#requireSystem(actor);
+    return this.#store.lastDraft(workProjectId);
+  }
+
+  /** Naru stacked a draft of a work place (AP-D078). Nobody is woken. */
+  recordDraft(
+    actor: Actor,
+    input: {
+      readonly workProjectId: string;
+      readonly seq: number;
+      readonly ref: string;
+      readonly commit: string;
+      readonly tree: string;
+      readonly head: string | null;
+      readonly picture: WorkDraft["picture"];
+      readonly agentSessionId: string | null;
+    },
+  ): WorkDraft {
+    this.#requireSystem(actor);
+    this.#requireProject(input.workProjectId);
+    const projectId = this.workPlaceProject(input.workProjectId);
+    const appended: AgentEvent[] = [];
+    const draft = this.#store.transaction(() => {
+      const created: WorkDraft & { readonly tree: string } = {
+        id: this.#newId(),
+        workProjectId: input.workProjectId,
+        projectId,
+        seq: input.seq,
+        ref: input.ref,
+        commit: input.commit,
+        tree: input.tree,
+        head: input.head,
+        picture: input.picture,
+        agentSessionId: input.agentSessionId,
+        starredAt: null,
+        createdAt: this.#timestamp(),
+      };
+      this.#store.insertDraft(created);
+      appended.push(
+        this.#store.appendEvent({
+          id: this.#newId(),
+          type: "draft.created",
+          projectId,
+          actor,
+          subjectId: created.id,
+          correlationId: input.workProjectId,
+          data: { seq: input.seq, picture: input.picture },
+          createdAt: created.createdAt,
+        }),
+      );
+      return this.#store.getDraft(created.id)!;
+    });
+    this.#emit(appended);
+    return draft;
+  }
+
+  /** A work place's drafts, oldest first: for the person, and for agents of its project. */
+  listDrafts(actor: Actor, workProjectId: string): WorkDraft[] {
+    this.#requireProject(workProjectId);
+    this.#authorize(actor, "state.read", this.workPlaceProject(workProjectId));
+    return this.#store.listDrafts(workProjectId);
+  }
+
+  getDraft(actor: Actor, draftId: string): WorkDraft {
+    const draft = this.#store.getDraft(draftId);
+    if (draft === null) throw notFound("draft");
+    this.#authorize(actor, "state.read", draft.projectId);
+    return draft;
+  }
+
+  /** The person stars a draft, or takes the star away. */
+  setDraftStar(
+    actor: Actor,
+    input: { readonly draftId: string; readonly starred: boolean },
+  ): WorkDraft {
+    this.#requireHuman(actor);
+    const draft = this.#store.getDraft(input.draftId);
+    if (draft === null) throw notFound("draft");
+    this.#store.setDraftStar(draft.id, input.starred ? this.#timestamp() : null);
+    return this.#store.getDraft(draft.id)!;
   }
 
   // Work place previews (AP-D062, AP-D073) -------------------------------------------------------

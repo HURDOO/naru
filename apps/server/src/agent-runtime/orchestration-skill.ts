@@ -68,6 +68,9 @@ const COMMON = `## Working through Naru
   that stays through new versions and restarts. Run other dev servers and interactive tools with
   \`start_process\` so the person sees them in Naru; \`keep: "run"\` unless they need it after your
   run. Read the screen (\`read_process_screen\`) before you type (\`send_process_input\`).
+- After a turn of yours changes a work place that has a preview, Naru stacks a draft of it
+  (\`list_drafts\`). When the person names a draft ("3번 판"), restore the work place's files from
+  its ref and start the preview again; that becomes the next draft.
 - Close a process you started when nobody needs it any more: the question it served is answered or
   withdrawn, a new version replaces it, or your run ends. Keep it while the person asked you to, or
   an open question or an unchecked result report points to it. End what runs first (Ctrl+C,

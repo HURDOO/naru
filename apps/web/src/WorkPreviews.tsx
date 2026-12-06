@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useAgentApp } from "./agent-context";
 import type { WorkPreviewView } from "./api";
+import { DraftStrip } from "./DraftStrip";
 import { PreviewFrame } from "./PreviewFrame";
 import { PREVIEW_STATE_LABELS, previewBehind, previewNote, shortCommit } from "./work-previews";
 
@@ -141,6 +142,7 @@ function PreviewRow({
           </button>
         )}
       </div>
+      <DraftStrip workProjectId={preview.workProjectId} name={preview.name} />
       {open && url !== null && (
         <div className="ag-result-preview">
           <PreviewFrame

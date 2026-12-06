@@ -295,6 +295,8 @@ const INFORMATIONAL_EVENTS: ReadonlySet<AgentEventType> = new Set([
   // A work place's preview starting on its port or the person turning it off (AP-D073).
   "preview.started",
   "preview.stopped",
+  // Naru stacking a draft after an agent's turn (AP-D078); the agent reads drafts when asked.
+  "draft.created",
 ]);
 const NOTABLE_PROCESS_STATES = new Set<unknown>(["failed", "unknown"]);
 

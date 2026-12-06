@@ -5011,6 +5011,136 @@ button.ag-tool-call:hover {
   }
 }
 
+/* 시안 판 (AP-D078): a work place's drafts as pictures under its preview. */
+.ag-drafts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.ag-drafts-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  font-size: 13px;
+}
+
+.ag-drafts-title {
+  font-weight: 700;
+}
+
+.ag-drafts-strip {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  padding: 2px 2px 6px;
+  overflow-x: auto;
+  list-style: none;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+}
+
+.ag-drafts-strip > li {
+  flex: none;
+  scroll-snap-align: end;
+}
+
+.ag-draft {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 132px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ag-draft[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.ag-draft-picture,
+.ag-draft-none {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  border-radius: 5px;
+  object-fit: cover;
+  object-position: top;
+  background: color-mix(in srgb, var(--subtle) 12%, transparent);
+}
+
+.ag-draft-none {
+  display: grid;
+  place-items: center;
+  color: var(--subtle);
+  font-size: 12px;
+}
+
+.ag-draft-label {
+  font-size: 12px;
+  text-align: left;
+}
+
+.ag-draft-star {
+  margin-right: 2px;
+  color: var(--ag-amber);
+}
+
+.ag-drafts-view {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.ag-drafts-view[data-count="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.ag-drafts-figure {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+}
+
+.ag-drafts-figure .ag-draft-picture,
+.ag-drafts-figure .ag-draft-none {
+  aspect-ratio: 16 / 10;
+  border: 1px solid var(--line);
+}
+
+.ag-drafts-figure figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.ag-drafts-note {
+  margin: 0;
+  color: var(--subtle);
+  font-size: 12px;
+}
+
+@media (max-width: 640px) {
+  .ag-drafts-view[data-count="2"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* 사람 차례 (AP-D074): what only the person's hands can do, in order, with what comes next. */
 .ag-hands {
   display: flex;

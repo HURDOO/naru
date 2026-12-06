@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { WorkPreviewView } from "./api";
-import { previewBehind, previewNote, shortCommit } from "./work-previews";
+import { pickDraft, previewBehind, previewNote, shortCommit } from "./work-previews";
 
 const preview = (overrides: Partial<WorkPreviewView> = {}): WorkPreviewView => ({
   workProjectId: "00000000-0000-4000-8000-000000000001",
@@ -45,5 +45,14 @@ describe("work place previews on screen (AP-D073)", () => {
     expect(previewNote(preview({ state: "not-answering" }))).toContain("응답하지 않습니다");
     expect(previewNote(preview({ state: "ended" }))).toContain("곧 같은 명령으로");
     expect(previewNote(preview({ state: "off" }))).toContain("같은 주소로");
+  });
+});
+
+describe("picking drafts to look at (AP-D078)", () => {
+  it("shows one large, two side by side, and drops the first for a third", () => {
+    expect(pickDraft([], "a")).toEqual(["a"]);
+    expect(pickDraft(["a"], "b")).toEqual(["a", "b"]);
+    expect(pickDraft(["a", "b"], "c")).toEqual(["b", "c"]);
+    expect(pickDraft(["a", "b"], "a")).toEqual(["b"]);
   });
 });

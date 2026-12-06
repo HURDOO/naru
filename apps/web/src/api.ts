@@ -59,6 +59,7 @@ import type {
   IntentContract,
   JobMessage,
   WorkPreview,
+  WorkDraft,
   JobReport,
   Plan,
   ProjectStall,
@@ -775,6 +776,24 @@ export class NaruApi {
   }
 
   /** The person asks the job's orchestrators for its result report again (AP-D052). */
+  /** A work place's drafts, oldest first (AP-D078). */
+  drafts(workProjectId: string): Promise<{ drafts: WorkDraft[] }> {
+    return this.#request(`/api/agent/drafts?workProjectId=${encodeURIComponent(workProjectId)}`);
+  }
+
+  /** Where a draft's picture is served, for an image. */
+  draftPictureUrl(draftId: string): string {
+    return currentAppPath(`/api/agent/drafts/${draftId}/picture`);
+  }
+
+  /** The person stars a draft or takes the star away. */
+  starDraft(draftId: string, starred: boolean): Promise<WorkDraft> {
+    return this.#agentWrite(`/api/agent/drafts/${draftId}/star`, {
+      starred,
+      idempotencyKey: key(),
+    });
+  }
+
   /** Every work place's preview (AP-D073). */
   previews(): Promise<{ previews: WorkPreviewView[] }> {
     return this.#request(`/api/agent/previews`);

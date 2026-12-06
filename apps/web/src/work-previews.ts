@@ -9,6 +9,12 @@ export const PREVIEW_STATE_LABELS: Readonly<Record<WorkPreviewView["state"], str
   off: "끔",
 };
 
+/** The drafts picked to look at (AP-D078): one shows large, two side by side, a third drops the first. */
+export function pickDraft(picked: readonly string[], id: string): string[] {
+  if (picked.includes(id)) return picked.filter((item) => item !== id);
+  return [...picked, id].slice(-2);
+}
+
 /** The short form of a commit, as git shows it. */
 export function shortCommit(commit: string | null): string {
   return commit === null ? "git 밖" : commit.slice(0, 7);

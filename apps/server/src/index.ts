@@ -41,6 +41,7 @@ import { HoldMonitor } from "./agent-runtime/hold-monitor.js";
 import { JobReportMonitor } from "./agent-platform/job-reports.js";
 import { OutsideChangeWatch } from "./agent-runtime/outside-changes.js";
 import { WorkPreviews } from "./agent-runtime/previews.js";
+import { ChromeDraftCamera, WorkDrafts } from "./agent-runtime/drafts.js";
 import { StallMonitor } from "./agent-platform/stalls.js";
 import { JobWorkspaceSync } from "./agent-runtime/job-workspaces.js";
 import { answersHttp, privateIPv4, reachOf, tailnetIPv4 } from "./agent-runtime/lan-address.js";
@@ -248,6 +249,23 @@ const workPreviews =
           answers: (url) => answersHttp(url, 1_500),
         },
       });
+// Each work place's drafts at hidden refs, with a picture of its preview (AP-D078).
+const workDrafts =
+  agentPlatform === undefined || workPreviews === undefined
+    ? undefined
+    : new WorkDrafts({
+        core: agentPlatform,
+        git: new SystemGitCommandRunner(undefined, AGENT_GIT_TIMEOUT_MS),
+        project: (projectId) => {
+          const project = repository.getProject(projectId);
+          const root = project === undefined ? undefined : pathPolicy.approvedRootFor(project.path);
+          return project === undefined || root === undefined
+            ? undefined
+            : { path: project.path, root };
+        },
+        directory: join(config.dataDir, "drafts"),
+        camera: new ChromeDraftCamera(),
+      });
 agentSocket?.useRuntime({
   ...(sharedProcesses === undefined ? {} : { processes: sharedProcesses }),
   ...(workPreviews === undefined ? {} : { previews: workPreviews }),
@@ -382,6 +400,8 @@ const outsideChanges =
 outsideChanges?.start();
 // A preview of a project with open jobs that ended starts again on its port (AP-D073).
 workPreviews?.start();
+// An agent's turn that changed a place with a preview stacks a draft (AP-D078).
+workDrafts?.start();
 // Each open job keeps a workspace of its agents and processes (AP-D049).
 const jobWorkspaces =
   agentPlatform === undefined
@@ -406,6 +426,7 @@ const closeAgents = async (): Promise<void> => {
   jobReports?.close();
   outsideChanges?.close();
   workPreviews?.close();
+  workDrafts?.close();
   sharedProcesses?.close();
   wakeups?.close();
   managedAgents?.close();
@@ -427,6 +448,7 @@ try {
     ...(managedAgents === undefined ? {} : { agentRuntime: managedAgents }),
     ...(agentWorkspace === undefined ? {} : { agentWorktrees: agentWorkspace }),
     ...(workPreviews === undefined ? {} : { workPreviews }),
+    ...(workDrafts === undefined ? {} : { workDrafts }),
     ...(sharedProcesses === undefined
       ? {}
       : { sharedProcesses, paneControlPolicy: sharedProcesses }),

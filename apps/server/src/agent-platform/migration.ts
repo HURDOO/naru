@@ -2,6 +2,33 @@ import type { DatabaseMigration } from "../database.js";
 import { pickAgentNameWord } from "./agent-names.js";
 
 /**
+ * v31 (AP-D078): each work place's drafts, at hidden git refs with a picture. A new table; no row
+ * changes.
+ */
+export const AGENT_DRAFTS_MIGRATION: DatabaseMigration = {
+  version: 31,
+  migrate(database) {
+    database.exec(`
+      CREATE TABLE agent_drafts (
+        id TEXT PRIMARY KEY,
+        work_project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        ref TEXT NOT NULL,
+        commit_sha TEXT NOT NULL,
+        tree_sha TEXT NOT NULL,
+        head_sha TEXT,
+        picture TEXT NOT NULL CHECK (picture IN ('taken', 'none')),
+        agent_session_id TEXT REFERENCES agent_sessions(id) ON DELETE SET NULL,
+        starred_at TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (work_project_id, seq)
+      );
+    `);
+  },
+};
+
+/**
  * v30 (AP-D074): when the person's answer to a request reached the requesting agent and when it read
  * it. A new table; no row changes.
  */

@@ -596,3 +596,26 @@ AP-T17의 목록·상세 카드 화면을 Figma 시안 v1 구조로 바꿨다. �
 - 대화: `getJobConversation`의 `requests`(다른 프로젝트 범위의 에이전트 위임)와 `joinedAgentSessionIds`(그 프로젝트들의
   lead 오케스트레이터). web은 `request` 항목("○○에 부탁")으로 보이고, 기다림 표시를 끝내지 않는다.
 - `list_projects`: 프로젝트 오케스트레이터도 읽는다(이름, id, 개수, 오케스트레이터 여부). Naru의 worktree는 뺀다.
+
+### 6.6.9 시안 판 (AP-T31 1·2단계, AP-D063, AP-D076, AP-D078)
+
+- 기록: DB v31 `agent_drafts`(작업 자리마다 번호 unique, tree는 바뀌지 않은 판을 거르는 데만 쓴다). Core
+  `recordDraft`(Naru만, 이벤트 `draft.created`는 아무도 깨우지 않는다), `listDrafts`·`getDraft`(그 프로젝트의
+  `state.read`), `setDraftStar`(사람만).
+- 쌓기: `agent-runtime/drafts.ts`의 `WorkDrafts`가 Core 이벤트를 듣는다. `agent_session.updated`가 `active`에서
+  `idle`로 바뀌면(차례 끝) 그 에이전트의 작업 자리(`workProjectId ?? projectId`)에 켜진 미리보기가 있을 때 판을
+  쌓는다. 작업 자리마다 한 번에 하나씩 차례로 쌓는다.
+- 스냅샷: `draft-snapshot.ts`의 `snapshotDraft`.
+  - 임시 index(`GIT_INDEX_FILE`, 판 디렉터리 안)에서 `read-tree HEAD`, `add --all`, `write-tree`를 한다.
+  - 마지막 판의 tree와 같으면 멈춘다.
+  - `commit-tree`(Naru 이름, 부모 HEAD)로 commit을 만들고 `update-ref refs/naru/drafts/<자리>/<번호>`에 둔다.
+  - `SystemGitCommandRunner.run`은 덧붙일 환경으로 `GIT_INDEX_FILE`과 작성자·커밋자 이름·주소만 받는다.
+- 사진: `ChromeDraftCamera`가 `playwright-core`로 `/Applications/Google Chrome.app`을 headless로 띄운다(자기 profile).
+  - 3초 뒤 `http://127.0.0.1:<미리보기 포트><경로>`를 1280×800 JPEG로 찍는다.
+  - 파일은 `<dataDir>/drafts/<판 id>.jpg`(600)다.
+  - 찍지 못하면 판의 `picture`가 `none`이다.
+- 경로: `GET /api/agent/drafts?workProjectId=`, `GET /api/agent/drafts/:id/picture`(세션 필요, private cache),
+  `POST /api/agent/drafts/:id/star`(사람, 제어권 필요). MCP `list_drafts`는 번호, ref, commit, 별표, 사진 여부를 준다.
+- web: `DraftStrip.tsx`가 미리보기 줄 아래에 판 사진 줄을 보인다(5초마다 다시 읽음). 하나를 고르면 크게, 둘이면
+  나란히 보이고, 별표를 단다. 맨 끝(최신)에 있을 때만 새 판으로 따라간다. 되돌리기 버튼은 없다(AP-D076).
+- 지침: 에이전트는 사람이 판을 가리키면 그 ref에서 작업 자리 파일을 되살리고 미리보기를 다시 띄운다.

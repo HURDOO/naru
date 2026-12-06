@@ -495,6 +495,8 @@ export const AgentEventTypeSchema = z.enum([
   "preview.stopped",
   /** Naru stopped starting a preview that keeps ending right after it starts (AP-D073, T10). */
   "preview.failed",
+  /** A work place's draft was stacked (AP-D078). */
+  "draft.created",
 ]);
 export type AgentEventType = z.infer<typeof AgentEventTypeSchema>;
 
@@ -739,6 +741,30 @@ export const WorkPreviewSchema = z.strictObject({
   updatedAt: Timestamp,
 });
 export type WorkPreview = z.infer<typeof WorkPreviewSchema>;
+
+/**
+ * One draft of a work place (AP-D063, AP-D078): its files at a hidden git ref, taken when an agent
+ * that works there ended a turn and the files changed, with a picture of its preview.
+ */
+export const WorkDraftSchema = z.strictObject({
+  id: Id,
+  workProjectId: Id,
+  projectId: Id,
+  /** 1, 2, 3… within the work place; the person names a draft by it. */
+  seq: z.number().int().positive(),
+  /** `refs/naru/drafts/<work place id>/<seq>`. */
+  ref: z.string().min(1).max(200),
+  commit: z.string().min(1).max(64),
+  /** HEAD of the work place when it was taken; null before its first commit. */
+  head: z.string().max(64).nullable(),
+  /** Whether Naru took a picture of the preview with it. */
+  picture: z.enum(["taken", "none"]),
+  /** The agent whose turn it followed. */
+  agentSessionId: Id.nullable(),
+  starredAt: Timestamp.nullable(),
+  createdAt: Timestamp,
+});
+export type WorkDraft = z.infer<typeof WorkDraftSchema>;
 
 /** Statuses a worker may set on a task assigned to it; completion goes through review. */
 export const WORKER_TASK_STATUSES = ["running", "blocked", "review"] as const;

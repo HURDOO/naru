@@ -765,3 +765,26 @@ sandbox(stand-in Claude SDK와 stand-in Claude TUI)에서 `.local/ap-t22/agent-p
 | 이름 판단: 단어 경계, 전체 이름, 둘을 부르면 원래 오케스트레이터                                  | `job-conversation.test.ts`          | **PASS** |
 | 프로젝트 오케스트레이터는 프로젝트 이름을 읽고 작업자는 못 읽음, worktree는 목록에서 빠짐         | `agent-platform-core.test.ts` 등    | **PASS** |
 | format, lint, typecheck, vitest 전체(1212 통과, 7 skip), build, 재시작을 넣은 fake 인수 전체 통과 | 명령 결과                           | **PASS** |
+
+# AP-T31 1·2단계 검증: 시안 판 (AP-D076, AP-D078)
+
+- 날짜: 2026-12-07. 격리 UI sandbox, Playwright Chromium, 이 Mac의 Chrome(사진)이다. sample 프로젝트를 임시 git
+  저장소로 만들고 `PLAN FINISH REPORT`를 맡겼다. 오케스트레이터가 미리보기를 띄운 차례에서 1번 판이, 사람이 파일을
+  바꾸고 말한 뒤의 차례에서 2번 판이 쌓였다.
+
+| 항목                                                                                                  | 근거                             | 상태     |
+| ----------------------------------------------------------------------------------------------------- | -------------------------------- | -------- |
+| 미리보기 줄 아래에 "시안 판" 줄, 1번 판의 Chrome 사진이 실제로 보임                                   | 1440 화면                        | **PASS** |
+| 파일이 바뀐 다음 차례에 2번 판이 쌓이고 "지금"이 2번으로 옮겨 감                                      | 같은 흐름                        | **PASS** |
+| 두 판을 고르면 나란히, 하나는 크게. 별표를 달면 줄에 ★                                                | 같은 흐름                        | **PASS** |
+| 판 버튼을 키보드 Enter로 고르고 풂                                                                    | 같은 흐름                        | **PASS** |
+| 768·360px 가로 넘침 0(360px는 나란히 대신 위아래)                                                     | 화면 두 크기                     | **PASS** |
+| 판은 숨은 ref에 남고 브랜치, index, 파일, `git status`는 그대로. `.gitignore`는 빠지고 새 파일은 담김 | `agent-draft-snapshot.test.ts`   | **PASS** |
+| 바뀌지 않은 차례에는 판이 쌓이지 않음, 앞 판은 남음                                                   | 같은 테스트, `agent-drafts.test` | **PASS** |
+| 미리보기가 없으면 쌓지 않음, 사진을 못 찍으면 "사진 없음", 사진 파일은 600                            | `agent-drafts.test.ts`           | **PASS** |
+| 별표는 사람만, 에이전트는 `list_drafts`로 번호·ref·별표를 읽음                                        | `agent-drafts.test.ts`           | **PASS** |
+| 실제 Chrome 사진(약 4초, 한글 표시, 600), Chrome이 없으면 사진 없음                                   | 따로 돌린 사진 확인              | **PASS** |
+| format, lint, typecheck, vitest 전체(1218 통과, 7 skip), distribution 테스트 103 통과, build          | 명령 결과                        | **PASS** |
+
+- 못 본 것: 실제 모델 에이전트가 "3번 판으로" 말을 받아 되돌리는 것(AP-T33 2단계 인수). launchd로 도는 운영 Naru에서
+  Chrome headless가 뜨는지는 naru-v2 업그레이드 뒤 확인한다.

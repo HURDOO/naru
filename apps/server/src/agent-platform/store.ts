@@ -19,6 +19,7 @@ import {
   type Run,
   type SharedProcess,
   type WorkPreview,
+  type WorkDraft,
   type HandoffReceipt,
   HandoffPayloadSchema,
   HandoffResolutionSchema,
@@ -1433,6 +1434,63 @@ export class AgentPlatformStore {
     ).map((json) => JobReportSchema.parse(JSON.parse(json)));
   }
 
+  // Work place drafts (AP-D078) ---------------------------------------------------------------
+
+  insertDraft(draft: WorkDraft & { readonly tree: string }): void {
+    this.#database
+      .prepare(
+        `INSERT INTO agent_drafts (
+           id, work_project_id, project_id, seq, ref, commit_sha, tree_sha, head_sha, picture,
+           agent_session_id, starred_at, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        draft.id,
+        draft.workProjectId,
+        draft.projectId,
+        draft.seq,
+        draft.ref,
+        draft.commit,
+        draft.tree,
+        draft.head,
+        draft.picture,
+        draft.agentSessionId,
+        draft.starredAt,
+        draft.createdAt,
+      );
+  }
+
+  getDraft(id: string): WorkDraft | null {
+    const row = this.#database.prepare("SELECT * FROM agent_drafts WHERE id = ?").get(id) as
+      DraftRow | undefined;
+    return row === undefined ? null : draftFromRow(row);
+  }
+
+  /** A work place's drafts, oldest first. */
+  listDrafts(workProjectId: string): WorkDraft[] {
+    return (
+      this.#database
+        .prepare("SELECT * FROM agent_drafts WHERE work_project_id = ? ORDER BY seq")
+        .all(workProjectId) as DraftRow[]
+    ).map(draftFromRow);
+  }
+
+  /** The latest draft's number and tree, to number the next and skip an unchanged one. */
+  lastDraft(workProjectId: string): { readonly seq: number; readonly tree: string } | null {
+    const row = this.#database
+      .prepare(
+        "SELECT seq, tree_sha FROM agent_drafts WHERE work_project_id = ? ORDER BY seq DESC LIMIT 1",
+      )
+      .get(workProjectId) as { seq: number; tree_sha: string } | undefined;
+    return row === undefined ? null : { seq: row.seq, tree: row.tree_sha };
+  }
+
+  setDraftStar(id: string, starredAt: string | null): void {
+    this.#database
+      .prepare("UPDATE agent_drafts SET starred_at = ? WHERE id = ?")
+      .run(starredAt, id);
+  }
+
   // Work place previews (AP-D073) -------------------------------------------------------------
 
   getPreview(workProjectId: string): WorkPreview | null {
@@ -2045,6 +2103,36 @@ function agentSessionFromRow(row: AgentSessionRow): AgentSession {
     nameWord: row.name_word,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+interface DraftRow {
+  id: string;
+  work_project_id: string;
+  project_id: string;
+  seq: number;
+  ref: string;
+  commit_sha: string;
+  head_sha: string | null;
+  picture: "taken" | "none";
+  agent_session_id: string | null;
+  starred_at: string | null;
+  created_at: string;
+}
+
+function draftFromRow(row: DraftRow): WorkDraft {
+  return {
+    id: row.id,
+    workProjectId: row.work_project_id,
+    projectId: row.project_id,
+    seq: row.seq,
+    ref: row.ref,
+    commit: row.commit_sha,
+    head: row.head_sha,
+    picture: row.picture,
+    agentSessionId: row.agent_session_id,
+    starredAt: row.starred_at,
+    createdAt: row.created_at,
   };
 }
 
