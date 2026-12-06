@@ -20,3 +20,4 @@ osscontest/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+course/
