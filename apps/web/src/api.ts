@@ -53,8 +53,10 @@ import type {
   AgentTaskDetail,
   Handoff,
   Instruction,
+  InstructionReceipt,
   InstructionScope,
   IntentContract,
+  JobMessage,
   JobReport,
   Plan,
   ProjectStall,
@@ -122,6 +124,8 @@ export interface AgentJob {
   readonly tasks: readonly AgentJobTask[];
   /** What the person asked in later rounds (AP-D036); absent from older servers. */
   readonly followUps?: readonly Instruction[];
+  /** The person's other words in its conversation, no new round (AP-D069); absent before. */
+  readonly replies?: readonly Instruction[];
   readonly round?: number;
   /** When the person completed it; null while open, absent from older servers. */
   readonly completedAt?: string | null;
@@ -131,6 +135,21 @@ export interface AgentJob {
   readonly report?: JobReport | null;
   /** When Naru or the person asked for this round's report. */
   readonly reportRequestedAt?: string | null;
+}
+
+/** A job as its conversation (`GET /api/agent/jobs/:id/conversation`, AP-D069). */
+export interface JobConversation {
+  readonly job: AgentJob;
+  /** The person's words in the job, oldest first: the goal, later rounds and replies. */
+  readonly words: readonly Instruction[];
+  /** What the job's agents said to the person, oldest first. */
+  readonly messages: readonly JobMessage[];
+  /** Whom each of the person's words reached and who read it, as Naru saw it. */
+  readonly receipts: readonly InstructionReceipt[];
+  /** Who the person's words go to now: the project's orchestrator. */
+  readonly recipientAgentSessionIds: readonly string[];
+  /** The agents named above, including cleaned-up ones. */
+  readonly agents: readonly AgentSession[];
 }
 
 /** Everything a job left, for the result screen (`GET /api/agent/jobs/:id/record`, AP-D052). */
@@ -706,6 +725,18 @@ export class NaruApi {
   /** The person asks for changes to an open job after reading its result (AP-D052). */
   followUpJob(goalId: string, verbatim: string): Promise<Instruction> {
     return this.#agentWrite(`/api/agent/jobs/${goalId}/follow-up`, {
+      verbatim,
+      idempotencyKey: key(),
+    });
+  }
+
+  jobConversation(goalId: string): Promise<JobConversation> {
+    return this.#request<JobConversation>(`/api/agent/jobs/${goalId}/conversation`);
+  }
+
+  /** The person writes in an open job's conversation; no new round starts (AP-D069). */
+  replyInJob(goalId: string, verbatim: string): Promise<Instruction> {
+    return this.#agentWrite(`/api/agent/jobs/${goalId}/reply`, {
       verbatim,
       idempotencyKey: key(),
     });

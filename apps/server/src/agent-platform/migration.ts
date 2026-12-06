@@ -1,4 +1,51 @@
 import type { DatabaseMigration } from "../database.js";
+import { pickAgentNameWord } from "./agent-names.js";
+
+/**
+ * v28 (AP-D069, AP-D070): a job's conversation and agent names.
+ * - `agent_sessions.name_word`: the word of the name `project-word`, unique among agents not cleaned
+ *   up. Existing agents get one here, oldest first; cleaned-up ones keep theirs out of the count.
+ * - `agent_job_messages`: what agents said to the person in a job's conversation.
+ * - `agent_instruction_receipts`: when an instruction reached an agent's turn and when it read it.
+ * New columns and tables; no existing value changes.
+ */
+export const AGENT_JOB_CONVERSATION_MIGRATION: DatabaseMigration = {
+  version: 28,
+  migrate(database) {
+    database.exec("ALTER TABLE agent_sessions ADD COLUMN name_word TEXT;");
+    const sessions = database
+      .prepare("SELECT id, retired_at FROM agent_sessions ORDER BY created_at, id")
+      .all() as { id: string; retired_at: string | null }[];
+    const taken = new Set<string>();
+    const name = database.prepare("UPDATE agent_sessions SET name_word = ? WHERE id = ?");
+    for (const session of sessions) {
+      const word = pickAgentNameWord(session.id, session.retired_at === null ? taken : new Set());
+      if (session.retired_at === null) taken.add(word);
+      name.run(word, session.id);
+    }
+    database.exec(`
+      CREATE UNIQUE INDEX agent_sessions_live_name_word ON agent_sessions(name_word)
+        WHERE retired_at IS NULL AND name_word IS NOT NULL;
+
+      CREATE TABLE agent_job_messages (
+        id TEXT PRIMARY KEY,
+        goal_instruction_id TEXT NOT NULL REFERENCES agent_instructions(id) ON DELETE CASCADE,
+        author_agent_session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+        text TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX agent_job_messages_goal ON agent_job_messages(goal_instruction_id, created_at);
+
+      CREATE TABLE agent_instruction_receipts (
+        instruction_id TEXT NOT NULL REFERENCES agent_instructions(id) ON DELETE CASCADE,
+        agent_session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+        delivered_at TEXT,
+        read_at TEXT,
+        PRIMARY KEY (instruction_id, agent_session_id)
+      );
+    `);
+  },
+};
 
 /**
  * v26 (AP-D052): an orchestrator's result report for a round of a job, for the person to check.

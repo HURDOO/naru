@@ -13,7 +13,7 @@ import type { AgentPaneLaunchResolver, PaneLaunchCommand } from "../../launch-pr
 import type { NaruSessionFacade } from "../../session-facade.js";
 import type { RunnerPlan } from "../channel-protocol.js";
 import type { RunnerEnvironment, RunnerLauncher } from "../supervisor.js";
-import { orchestrationGuidance } from "../orchestration-skill.js";
+import { managedAgentIdentity, orchestrationGuidance } from "../orchestration-skill.js";
 import { naruClaudeHookSettings } from "./hook-settings.js";
 import { cliPermissionMode, personPermissionMode } from "./permission-mode.js";
 
@@ -270,8 +270,7 @@ function paneTitle(agent: AgentSession): string {
 function roleInstructions(agent: AgentSession): string {
   return orchestrationGuidance(
     agent.role,
-    `You are a Naru-managed ${agent.role} agent (${nativeSessionName(agent.id)}). Your naru MCP ` +
-      "tools act as you; Naru checks every call against your role and project.",
+    managedAgentIdentity(agent, nativeSessionName(agent.id)),
   );
 }
 

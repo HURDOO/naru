@@ -107,6 +107,35 @@ describe("agent view model", () => {
     ).toBe("메인 오케스트레이터");
   });
 
+  it("names an agent project-word with its role beside it (AP-D070)", () => {
+    const orchestrator = agent(1, { role: "project-orchestrator", nameWord: "maple" });
+    const worker = agent(2, { nameWord: "otter" });
+    const all = [orchestrator, worker];
+    expect(agentIdentity(orchestrator, all, name)).toMatchObject({
+      name: "alpha-maple",
+      role: "오케스트레이터",
+      glyph: "◆",
+    });
+    expect(agentIdentity(worker, all, name)).toMatchObject({
+      name: "alpha-otter",
+      role: "작업자",
+      glyph: "O",
+    });
+    // A word is the whole name of an agent without a project.
+    expect(
+      agentIdentity(
+        agent(3, { role: "main-orchestrator", projectId: null, nameWord: "cedar" }),
+        all,
+        name,
+      ).name,
+    ).toBe("cedar");
+    // Agents from before the names keep role and number.
+    expect(agentIdentity(agent(4), [agent(4)], name)).toMatchObject({
+      name: "작업자 1",
+      role: "작업자",
+    });
+  });
+
   it("tells two orchestrators of one project apart and shows the lead (AP-D037, AP-D038)", () => {
     const name = () => "blog";
     const older = agent(1, { role: "project-orchestrator", updatedAt: "2026-10-16T02:00:00.000Z" });

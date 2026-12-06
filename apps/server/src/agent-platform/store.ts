@@ -9,8 +9,10 @@ import {
   type Artifact,
   type Handoff,
   type Instruction,
+  type InstructionReceipt,
   type InstructionScope,
   type IntentContract,
+  type JobMessage,
   type JobReport,
   type Plan,
   type Review,
@@ -22,6 +24,7 @@ import {
   JobReportSchema,
 } from "@naru/contracts/naru-agent/v1";
 import { z } from "zod";
+import { pickAgentNameWord } from "./agent-names.js";
 
 /** SQL mapping for the v20 Agent Platform tables. Policy lives in AgentPlatformCore. */
 export class AgentPlatformStore {
@@ -499,8 +502,8 @@ export class AgentPlatformStore {
         `INSERT INTO agent_sessions (
            id, project_id, role, runtime, runtime_session_ref, parent_agent_session_id, native,
            observation, conversation_writer, human_hold_since, status, pane_id, launch_mode,
-           task_id, work_project_id, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           task_id, work_project_id, name_word, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         session.id,
@@ -518,9 +521,35 @@ export class AgentPlatformStore {
         session.launchMode,
         session.taskId ?? null,
         session.workProjectId ?? null,
+        session.nameWord ?? null,
         session.createdAt,
         session.updatedAt,
       );
+  }
+
+  /** A word no agent that is not cleaned up has (AP-D070), for a new agent with this id. */
+  freeNameWord(agentSessionId: string): string {
+    return pickAgentNameWord(agentSessionId, this.#liveNameWords());
+  }
+
+  #liveNameWords(): Set<string> {
+    return new Set(
+      this.#database
+        .prepare(
+          `SELECT name_word FROM agent_sessions
+           WHERE retired_at IS NULL AND name_word IS NOT NULL`,
+        )
+        .pluck()
+        .all() as string[],
+    );
+  }
+
+  /** The agent that is not cleaned up and has this word (AP-D070). */
+  findLiveAgentSessionByNameWord(word: string): AgentSession | null {
+    const row = this.#database
+      .prepare("SELECT * FROM agent_sessions WHERE name_word = ? AND retired_at IS NULL")
+      .get(word) as AgentSessionRow | undefined;
+    return row === undefined ? null : agentSessionFromRow(row);
   }
 
   /** Live agents started for any of the tasks (AP-D049): members of those tasks' jobs. */
@@ -577,11 +606,19 @@ export class AgentPlatformStore {
       .run(at, at, id);
   }
 
-  /** A job's reopening brings back the agents its completion cleaned up (AP-D036). */
+  /**
+   * A job's reopening brings back the agents its completion cleaned up (AP-D036). Its word went back
+   * to the list (AP-D070): when another agent has it now, this one gets a free word.
+   */
   unretireAgentSession(id: string, at: string): void {
+    const current = this.getAgentSession(id)?.nameWord ?? null;
+    const taken = this.#liveNameWords();
+    const word = current !== null && !taken.has(current) ? current : pickAgentNameWord(id, taken);
     this.#database
-      .prepare("UPDATE agent_sessions SET retired_at = NULL, updated_at = ? WHERE id = ?")
-      .run(at, id);
+      .prepare(
+        "UPDATE agent_sessions SET retired_at = NULL, name_word = ?, updated_at = ? WHERE id = ?",
+      )
+      .run(word, at, id);
   }
 
   retireSharedProcess(id: string, at: string): void {
@@ -1198,17 +1235,19 @@ export class AgentPlatformStore {
   }
 
   /**
-   * Tasks and agent delegations that serve the given goals, directly or through a delegation, and
-   * the person's later rounds of each goal (AP-D036), whose work belongs to the same goal.
+   * Tasks and agent delegations that serve the given goals, directly or through a delegation, the
+   * person's later rounds of each goal (AP-D036, AP-D052) and their other words in its conversation
+   * (AP-D069), whose work belongs to the same goal.
    */
   listGoalWork(goalIds: readonly string[]): {
     readonly tasks: { readonly goalId: string; readonly task: AgentTask }[];
     readonly delegations: { readonly goalId: string; readonly instruction: Instruction }[];
     readonly followUps: { readonly goalId: string; readonly instruction: Instruction }[];
+    readonly replies: { readonly goalId: string; readonly instruction: Instruction }[];
   } {
-    if (goalIds.length === 0) return { tasks: [], delegations: [], followUps: [] };
+    if (goalIds.length === 0) return { tasks: [], delegations: [], followUps: [], replies: [] };
     const marks = goalIds.map(() => "?").join(", ");
-    const followUps = (
+    const later = (
       this.#database
         .prepare(
           `SELECT * FROM agent_instructions
@@ -1217,8 +1256,21 @@ export class AgentPlatformStore {
         )
         .all(...goalIds) as InstructionRow[]
     ).map(instructionFromRow);
+    // A reopening or a follow-up names the instruction that opened its round.
+    const rounds = new Set(
+      this.#database
+        .prepare(
+          `SELECT correlation_id FROM agent_events
+           WHERE type IN ('job.reopened', 'job.follow_up') AND subject_id IN (${marks})
+             AND correlation_id IS NOT NULL`,
+        )
+        .pluck()
+        .all(...goalIds) as string[],
+    );
+    const followUps = later.filter((instruction) => rounds.has(instruction.id));
+    const replies = later.filter((instruction) => !rounds.has(instruction.id));
     const goalOf = new Map<string, string>(goalIds.map((id) => [id, id]));
-    for (const followUp of followUps) goalOf.set(followUp.id, followUp.originUserInstructionId!);
+    for (const followUp of later) goalOf.set(followUp.id, followUp.originUserInstructionId!);
     const asked = [...goalOf.keys()];
     const delegations = (
       this.#database
@@ -1251,6 +1303,10 @@ export class AgentPlatformStore {
         instruction,
       })),
       followUps: followUps.map((instruction) => ({
+        goalId: instruction.originUserInstructionId!,
+        instruction,
+      })),
+      replies: replies.map((instruction) => ({
         goalId: instruction.originUserInstructionId!,
         instruction,
       })),
@@ -1356,6 +1412,90 @@ export class AgentPlatformStore {
     ).map((json) => JobReportSchema.parse(JSON.parse(json)));
   }
 
+  // Job conversations (AP-D069) ---------------------------------------------------------------
+
+  insertJobMessage(message: JobMessage): void {
+    this.#database
+      .prepare(
+        `INSERT INTO agent_job_messages (
+           id, goal_instruction_id, author_agent_session_id, text, created_at
+         ) VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(
+        message.id,
+        message.goalId,
+        message.authorAgentSessionId,
+        message.text,
+        message.createdAt,
+      );
+  }
+
+  getJobMessage(id: string): JobMessage | null {
+    const row = this.#database.prepare("SELECT * FROM agent_job_messages WHERE id = ?").get(id) as
+      JobMessageRow | undefined;
+    return row === undefined ? null : jobMessageFromRow(row);
+  }
+
+  /** A job's messages, oldest first. */
+  listJobMessages(goalId: string): JobMessage[] {
+    return (
+      this.#database
+        .prepare(
+          `SELECT * FROM agent_job_messages WHERE goal_instruction_id = ?
+           ORDER BY created_at, rowid`,
+        )
+        .all(goalId) as JobMessageRow[]
+    ).map(jobMessageFromRow);
+  }
+
+  /** The first time each instruction reached a turn of the agent; later ones keep that time. */
+  recordInstructionDeliveries(
+    agentSessionId: string,
+    instructionIds: readonly string[],
+    at: string,
+  ): void {
+    const record = this.#database.prepare(
+      `INSERT INTO agent_instruction_receipts (instruction_id, agent_session_id, delivered_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT (instruction_id, agent_session_id)
+       DO UPDATE SET delivered_at = COALESCE(delivered_at, excluded.delivered_at)`,
+    );
+    for (const id of instructionIds) record.run(id, agentSessionId, at);
+  }
+
+  /** The first time the agent's tool call returned each instruction. */
+  recordInstructionReads(
+    agentSessionId: string,
+    instructionIds: readonly string[],
+    at: string,
+  ): void {
+    const record = this.#database.prepare(
+      `INSERT INTO agent_instruction_receipts (instruction_id, agent_session_id, read_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT (instruction_id, agent_session_id)
+       DO UPDATE SET read_at = COALESCE(read_at, excluded.read_at)`,
+    );
+    for (const id of instructionIds) record.run(id, agentSessionId, at);
+  }
+
+  listInstructionReceipts(instructionIds: readonly string[]): InstructionReceipt[] {
+    if (instructionIds.length === 0) return [];
+    return (
+      this.#database
+        .prepare(
+          `SELECT * FROM agent_instruction_receipts
+           WHERE instruction_id IN (${instructionIds.map(() => "?").join(", ")})
+           ORDER BY COALESCE(delivered_at, read_at), agent_session_id`,
+        )
+        .all(...instructionIds) as ReceiptRow[]
+    ).map((row) => ({
+      instructionId: row.instruction_id,
+      agentSessionId: row.agent_session_id,
+      deliveredAt: row.delivered_at,
+      readAt: row.read_at,
+    }));
+  }
+
   /** Every handoff of a job, oldest first (AP-D052 shows its questions and checks). */
   listJobHandoffs(goalId: string): Handoff[] {
     return (
@@ -1424,6 +1564,33 @@ export class AgentPlatformStore {
       )
       .pluck()
       .all() as string[];
+  }
+
+  /**
+   * Projects where a word the person gave to the project since `since`, in a job that is not
+   * completed, has not been read by a project orchestrator (AP-D069).
+   */
+  listProjectsWithUnreadHumanWords(since: string): string[] {
+    return this.#database
+      .prepare(
+        `SELECT DISTINCT i.project_id FROM agent_instructions AS i
+         WHERE i.author_kind = 'human' AND i.scope_kind = 'project' AND i.forgotten_at IS NULL
+           AND i.created_at >= ?
+           AND NOT EXISTS (
+             SELECT 1 FROM agent_instruction_receipts AS receipt
+             JOIN agent_sessions AS reader ON reader.id = receipt.agent_session_id
+             WHERE receipt.instruction_id = i.id AND receipt.read_at IS NOT NULL
+               AND reader.role = 'project-orchestrator'
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM agent_jobs AS job
+             WHERE job.goal_instruction_id = COALESCE(i.origin_user_instruction_id, i.id)
+               AND job.completed_at IS NOT NULL
+           )
+         ORDER BY i.project_id`,
+      )
+      .pluck()
+      .all(since) as string[];
   }
 
   /** Events after `afterSeq`; a project filter still includes global (null project) events. */
@@ -1738,6 +1905,7 @@ interface AgentSessionRow {
   retired_at: string | null;
   task_id: string | null;
   work_project_id: string | null;
+  name_word: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1760,9 +1928,35 @@ function agentSessionFromRow(row: AgentSessionRow): AgentSession {
     retiredAt: row.retired_at,
     taskId: row.task_id,
     workProjectId: row.work_project_id,
+    nameWord: row.name_word,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+interface JobMessageRow {
+  id: string;
+  goal_instruction_id: string;
+  author_agent_session_id: string;
+  text: string;
+  created_at: string;
+}
+
+function jobMessageFromRow(row: JobMessageRow): JobMessage {
+  return {
+    id: row.id,
+    goalId: row.goal_instruction_id,
+    authorAgentSessionId: row.author_agent_session_id,
+    text: row.text,
+    createdAt: row.created_at,
+  };
+}
+
+interface ReceiptRow {
+  instruction_id: string;
+  agent_session_id: string;
+  delivered_at: string | null;
+  read_at: string | null;
 }
 
 interface SharedProcessRow {

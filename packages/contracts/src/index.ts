@@ -277,6 +277,7 @@ export const PushStallPayloadSchema = z
       "assignee-idle",
       "blocked",
       "no-activity",
+      "not-read",
     ]),
   })
   .strict();

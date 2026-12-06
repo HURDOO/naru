@@ -23,8 +23,10 @@ import {
   type Handoff,
   type HandoffPayload,
   type Instruction,
+  type InstructionReceipt,
   type InstructionScope,
   type IntentContract,
+  type JobMessage,
   type JobReport,
   type JobReportReach,
   type JobTestStep,
@@ -35,7 +37,10 @@ import {
   type SharedProcess,
   type StallCause,
 } from "@naru/contracts/naru-agent/v1";
+import { agentNameWordOf } from "./agent-names.js";
 import type { AgentPlatformStore, JobState } from "./store.js";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 export class AgentPlatformError extends Error {
   constructor(
@@ -267,10 +272,33 @@ export class AgentPlatformCore {
     const left = new Set(
       words.filter((instruction) => !recent.has(instruction.id)).map((item) => item.id),
     );
-    return {
-      instructions: all.filter((instruction) => !left.has(instruction.id)),
-      earlierWordsLeftOut: left.size,
-    };
+    const instructions = all.filter((instruction) => !left.has(instruction.id));
+    this.#recordReads(actor, instructions);
+    return { instructions, earlierWordsLeftOut: left.size };
+  }
+
+  /** What an agent's tool call just returned to it, as read receipts (AP-D069). */
+  #recordReads(actor: Actor, instructions: readonly Instruction[]): void {
+    if (actor.kind !== "agent" || instructions.length === 0) return;
+    this.#store.recordInstructionReads(
+      actor.agentSessionId,
+      instructions.map((instruction) => instruction.id),
+      this.#timestamp(),
+    );
+  }
+
+  /**
+   * The instructions a turn of an agent started with (AP-D069): Naru delivered a wakeup that named
+   * them and the runtime accepted the turn. Only Naru records this.
+   */
+  recordInstructionDeliveries(
+    actor: Actor,
+    input: { readonly agentSessionId: string; readonly instructionIds: readonly string[] },
+  ): void {
+    this.#requireSystem(actor);
+    const known = input.instructionIds.filter((id) => this.#store.getInstruction(id) !== null);
+    if (known.length === 0) return;
+    this.#store.recordInstructionDeliveries(input.agentSessionId, known, this.#timestamp());
   }
 
   #applicableInstructions(
@@ -319,7 +347,9 @@ export class AgentPlatformCore {
       50,
       { openJobsOnly: true },
     );
-    return { instructions, origins: this.#origins(instructions) };
+    const origins = this.#origins(instructions);
+    this.#recordReads(actor, [...instructions, ...origins]);
+    return { instructions, origins };
   }
 
   /**
@@ -1004,8 +1034,9 @@ export class AgentPlatformCore {
           this.#requireAgentSession(input.parentAgentSessionId);
         }
         const now = this.#timestamp();
+        const id = this.#newId();
         const session: AgentSession = {
-          id: this.#newId(),
+          id,
           projectId: input.projectId,
           role: input.role,
           runtime: input.runtime,
@@ -1020,6 +1051,8 @@ export class AgentPlatformCore {
           launchMode: "runner",
           taskId: input.taskId ?? null,
           workProjectId: input.workProjectId ?? null,
+          // Its name is `project-word`; the word alone names it while it is not cleaned up (AP-D070).
+          nameWord: this.#store.freeNameWord(id),
           createdAt: now,
           updatedAt: now,
         };
@@ -1786,8 +1819,9 @@ export class AgentPlatformCore {
 
   /**
    * "맡긴 일" (AP-D034): the person's goals with the tasks they became, each with its latest review
-   * verdicts and run, so the person sees how a goal was divided and where it is. A goal with no
-   * task yet shows only while it is new and an orchestrator took it.
+   * verdicts and run, so the person sees how a goal was divided and where it is. A goal given to a
+   * project is a job with its conversation from the moment it is sent (AP-D069). A global goal
+   * (before AP-D058) with no task yet shows only while it is new and an orchestrator took it.
    */
   listJobs(actor: Actor): AgentJob[] {
     if (actor.kind !== "human") {
@@ -1813,9 +1847,16 @@ export class AgentPlatformCore {
       const followUps = work.followUps
         .filter((item) => item.goalId === goal.id)
         .map((item) => item.instruction);
-      const latest = followUps.at(-1)?.createdAt ?? goal.createdAt;
+      const replies = work.replies
+        .filter((item) => item.goalId === goal.id)
+        .map((item) => item.instruction);
+      const latest = [goal, ...followUps, ...replies]
+        .map((instruction) => instruction.createdAt)
+        .sort()
+        .at(-1)!;
       const fresh = now - Date.parse(latest) < 30 * 60_000;
-      if (tasks.length === 0 && (delegations.length === 0 || !fresh)) continue;
+      const conversation = goal.scope.kind === "project";
+      if (tasks.length === 0 && !conversation && (delegations.length === 0 || !fresh)) continue;
       const projectIds = [
         ...new Set(
           [
@@ -1830,6 +1871,7 @@ export class AgentPlatformCore {
           projectIds,
           delegations,
           followUps,
+          replies,
           tasks,
           state: states.get(goal.id),
           report: reports.get(goal.id),
@@ -2046,6 +2088,7 @@ export class AgentPlatformCore {
       readonly projectIds: readonly string[];
       readonly delegations: readonly Instruction[];
       readonly followUps: readonly Instruction[];
+      readonly replies: readonly Instruction[];
       readonly tasks: readonly AgentTask[];
       readonly state: JobState | undefined;
       readonly report: JobReport | undefined;
@@ -2061,6 +2104,7 @@ export class AgentPlatformCore {
       projectIds: work.projectIds,
       delegatedAt: work.delegations[0]?.createdAt ?? null,
       followUps: work.followUps,
+      replies: work.replies,
       round,
       completedAt: work.state?.completedAt ?? null,
       cleanedUpAgentSessionIds: work.state?.completedAt ? work.state.retiredAgentSessionIds : [],
@@ -2086,6 +2130,7 @@ export class AgentPlatformCore {
     const { goal, tasks, delegations } = this.#jobWork(goalId);
     const work = this.#store.listGoalWork([goal.id]);
     const followUps = work.followUps.map((item) => item.instruction);
+    const replies = work.replies.map((item) => item.instruction);
     const reports = this.#store.listJobReports(goal.id);
     const projectIds = [
       ...new Set(
@@ -2104,6 +2149,7 @@ export class AgentPlatformCore {
         projectIds,
         delegations,
         followUps,
+        replies,
         tasks,
         state: this.#store.getJobState(goal.id) ?? undefined,
         report: reports.at(-1),
@@ -2400,6 +2446,173 @@ export class AgentPlatformCore {
     );
   }
 
+  // Job conversations (AP-D069) ------------------------------------------------------------------
+
+  /**
+   * An agent says something to the person in a job's conversation: what it understood, its plan,
+   * how the work goes. Recorded verbatim and woken for by nobody; the person answers in the same
+   * conversation, and that is a user instruction of the job. The job may be named by its goal or by
+   * any of the person's later words in it.
+   */
+  postJobMessage(
+    context: CommandContext,
+    input: { readonly goalId: string; readonly text: string },
+  ): JobMessage {
+    const agent = this.#authorize(context.actor, "job.message", this.#actorProject(context.actor));
+    if (agent === null) {
+      throw new AgentPlatformError(
+        "AGENT_ROLE_DENIED",
+        "The person writes in a job's conversation as an instruction.",
+      );
+    }
+    return this.#command(
+      context,
+      "job.message",
+      input,
+      "job_message",
+      (events) => {
+        const { goal, tasks, delegations } = this.#jobWork(this.#jobGoalOf(input.goalId));
+        if (!this.#jobTouches(goal, tasks, delegations, agent.projectId)) {
+          throw new AgentPlatformError(
+            "AGENT_SCOPE_DENIED",
+            "This job does not reach your project.",
+          );
+        }
+        if (this.#store.getJobState(goal.id)?.completedAt) {
+          throw new AgentPlatformError(
+            "AGENT_INVALID_STATE",
+            "The person completed this job; it continues only when they reopen it.",
+          );
+        }
+        const message: JobMessage = {
+          id: this.#newId(),
+          goalId: goal.id,
+          authorAgentSessionId: agent.id,
+          text: input.text.trim(),
+          createdAt: this.#timestamp(),
+        };
+        if (message.text === "") {
+          throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "A message needs text.");
+        }
+        this.#store.insertJobMessage(message);
+        events.push({
+          type: "job.message",
+          projectId: agent.projectId,
+          subjectId: goal.id,
+          correlationId: message.id,
+        });
+        return message.id;
+      },
+      (id) => this.#store.getJobMessage(id)!,
+    );
+  }
+
+  /**
+   * The person writes in an open job's conversation: their words are recorded verbatim as a user
+   * instruction that continues the goal, for its orchestrator. Unlike a follow-up after the result
+   * (AP-D052) it starts no new round.
+   */
+  replyInJob(
+    context: CommandContext,
+    input: { readonly goalId: string; readonly verbatim: string },
+  ): Instruction {
+    this.#requireHuman(context.actor);
+    return this.#command(
+      context,
+      "job.reply",
+      input,
+      "instruction",
+      (events) => {
+        const { goal } = this.#jobWork(input.goalId);
+        if (this.#store.getJobState(goal.id)?.completedAt) {
+          throw new AgentPlatformError("AGENT_INVALID_STATE", "Reopen a completed job instead.");
+        }
+        this.#assertScope(goal.scope);
+        const reply = this.#instruction({
+          scope: goal.scope,
+          author: { kind: "human" },
+          channel: "naru-ui",
+          originUserInstructionId: goal.id,
+          supersedesId: null,
+          verbatim: input.verbatim,
+        });
+        events.push(instructionCreated(reply));
+        return reply.id;
+      },
+      (id) => this.#requireInstruction(id),
+    );
+  }
+
+  /**
+   * One job as a conversation (AP-D069): the person's words in order, what its agents said, and
+   * for each of the person's words whom it reached and who read it, as Naru saw it.
+   */
+  getJobConversation(actor: Actor, goalId: string): JobConversation {
+    this.#requireHuman(actor);
+    const { goal, tasks, delegations } = this.#jobWork(goalId);
+    const work = this.#store.listGoalWork([goal.id]);
+    const followUps = work.followUps.map((item) => item.instruction);
+    const replies = work.replies.map((item) => item.instruction);
+    const words = [goal, ...followUps, ...replies].sort((left, right) =>
+      left.createdAt.localeCompare(right.createdAt),
+    );
+    const receipts = this.#store.listInstructionReceipts(words.map((word) => word.id));
+    const messages = this.#store.listJobMessages(goal.id);
+    const recipients = this.#recipients(goal.scope).map((agent) => agent.id);
+    const agentIds = new Set([
+      ...recipients,
+      ...messages.map((message) => message.authorAgentSessionId),
+      ...receipts.map((receipt) => receipt.agentSessionId),
+    ]);
+    const projectIds = [
+      ...new Set(
+        [
+          scopeProjectId(goal.scope),
+          ...tasks.map((task) => task.projectId),
+          ...delegations.map((delegation) => scopeProjectId(delegation.scope)),
+        ].filter((id): id is string => id !== null),
+      ),
+    ];
+    return {
+      job: this.#jobView(goal, {
+        projectIds,
+        delegations,
+        followUps,
+        replies,
+        tasks,
+        state: this.#store.getJobState(goal.id) ?? undefined,
+        report: this.#store.listJobReports(goal.id).at(-1),
+      }),
+      words,
+      messages,
+      receipts,
+      recipientAgentSessionIds: recipients,
+      agents: [...agentIds]
+        .map((id) => this.#store.getAgentSession(id))
+        .filter((agent): agent is AgentSession => agent !== null),
+    };
+  }
+
+  /** The goal a job is named by: the goal itself or one of the person's later words in it. */
+  #jobGoalOf(instructionId: string): string {
+    const instruction = this.#requireInstruction(instructionId);
+    return instruction.author.kind === "human" && instruction.originUserInstructionId !== null
+      ? instruction.originUserInstructionId
+      : instruction.id;
+  }
+
+  /**
+   * The agent a person or agent named (AP-D070): its id, its word or its whole name
+   * `project-word`. Only agents that are not cleaned up have their word.
+   */
+  resolveAgentReference(actor: Actor, reference: string): string {
+    if (UUID.test(reference)) return reference;
+    const agent = this.#store.findLiveAgentSessionByNameWord(agentNameWordOf(reference));
+    if (agent === null) throw notFound(`agent named ${reference}`);
+    this.#authorize(actor, "state.read", agent.projectId);
+    return agent.id;
+  }
+
   /** Whether a job's goal, tasks or delegations reach a project. */
   #jobTouches(
     goal: Instruction,
@@ -2530,6 +2743,18 @@ export class AgentPlatformCore {
       throw new AgentPlatformError("AGENT_ROLE_DENIED", "Only Naru checks for stalls.");
     }
     return this.#store.listProjectsWithOpenTasks();
+  }
+
+  /**
+   * Projects where the person's words of the last day were not read by an orchestrator (AP-D069):
+   * the conversation shows them unread, and Naru notices the stall like stopped work.
+   */
+  listProjectsWithUnreadWords(actor: Actor): string[] {
+    if (actor.kind === "agent") {
+      throw new AgentPlatformError("AGENT_ROLE_DENIED", "Only Naru checks for stalls.");
+    }
+    const since = new Date(Date.parse(this.#timestamp()) - 24 * 3_600_000).toISOString();
+    return this.#store.listProjectsWithUnreadHumanWords(since);
   }
 
   /** Cleaned-up agents, for the person's screens to name them in old records (AP-D033). */
@@ -3863,8 +4088,10 @@ export interface AgentJob {
   readonly projectIds: readonly string[];
   /** When an orchestrator first passed it on. */
   readonly delegatedAt: string | null;
-  /** What the person asked in later rounds, after reopening it (AP-D036). */
+  /** What the person asked in later rounds, after reopening it (AP-D036) or its result (AP-D052). */
   readonly followUps: readonly Instruction[];
+  /** The person's other words in its conversation, which start no round (AP-D069). */
+  readonly replies: readonly Instruction[];
   readonly round: number;
   /** When the person completed it; null while open (AP-D036). */
   readonly completedAt: string | null;
@@ -3944,6 +4171,21 @@ export interface JobReportInput {
 }
 
 /** Everything a job left, for the result screen (AP-D052). */
+/** A job as its conversation (AP-D069). */
+export interface JobConversation {
+  readonly job: AgentJob;
+  /** The person's words in the job, oldest first: the goal, later rounds and replies. */
+  readonly words: readonly Instruction[];
+  /** What the job's agents said to the person, oldest first. */
+  readonly messages: readonly JobMessage[];
+  /** Whom each of the person's words reached and who read it. */
+  readonly receipts: readonly InstructionReceipt[];
+  /** Who the person's words go to now: the project's orchestrator. */
+  readonly recipientAgentSessionIds: readonly string[];
+  /** The agents named above, including cleaned-up ones, for their names. */
+  readonly agents: readonly AgentSession[];
+}
+
 export interface JobRecord {
   readonly job: AgentJob;
   readonly delegations: readonly Instruction[];

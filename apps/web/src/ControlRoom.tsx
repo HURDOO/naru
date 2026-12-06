@@ -1,5 +1,5 @@
 import type { AgentSession, SharedProcess } from "@naru/contracts/naru-agent/v1";
-import { type FormEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, useMemo, useRef, useState } from "react";
 import { useAgentApp } from "./agent-context";
 import {
   agentActivity,
@@ -62,8 +62,8 @@ export function ControlRoom(): React.JSX.Element {
           <section className="ag-hero" aria-labelledby="ag-ask-title">
             <h2 id="ag-ask-title">무엇을 맡길까요?</h2>
             <p>
-              목표를 말하면 메인 오케스트레이터가 프로젝트별로 나눠 맡깁니다. 정할 것이 생기면
-              여기로 묻습니다.
+              프로젝트를 고르고 목표를 말하면 그 프로젝트의 오케스트레이터가 받습니다. 받았는지,
+              어떻게 이해했는지는 그 일의 대화에서 바로 보입니다.
             </p>
             <Ask />
           </section>
@@ -83,7 +83,11 @@ export function ControlRoom(): React.JSX.Element {
   );
 }
 
-/** The one entry point for orchestration: a goal for the main orchestrator, verbatim. */
+/**
+ * The one entry point for handing work over (AP-D058): the person chooses the project and its
+ * orchestrator takes the goal, verbatim. The job's conversation opens at once (AP-D069), so the
+ * person sees it arrive and how it was understood.
+ */
 function Ask({ onSent }: { readonly onSent?: () => void }): React.JSX.Element {
   const app = useAgentApp();
   const [text, setText] = useState("");
@@ -91,62 +95,68 @@ function Ask({ onSent }: { readonly onSent?: () => void }): React.JSX.Element {
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState<string | null>(null);
   const input = useRef<HTMLTextAreaElement | null>(null);
-  const main = app.board.globalAgents.find((agent) => agent.role === "main-orchestrator");
-  const presence = main === undefined ? null : app.presence(main);
-  // Where the caret goes after a mention, applied right after React commits the new text.
-  const caretAfter = useRef<number | null>(null);
-  useLayoutEffect(() => {
-    const element = input.current;
-    if (caretAfter.current === null || element === null) return;
-    element.setSelectionRange(caretAfter.current, caretAfter.current);
-    caretAfter.current = null;
-    autosize(element);
-  }, [text]);
-  const mention = (name: string) => {
-    const element = input.current;
-    const token = `@${name} `;
-    const at = element?.selectionStart ?? text.length;
-    const before = text.slice(0, at);
-    const glue = before === "" || before.endsWith(" ") || before.endsWith("\n") ? "" : " ";
-    element?.focus();
-    caretAfter.current = before.length + glue.length + token.length;
-    setText(`${before}${glue}${token}${text.slice(at)}`);
-  };
+  const [chosen, setChosen] = useState<string | null>(null);
+  const projectId =
+    chosen ??
+    app.projects.find((project) => project.id === app.currentProjectId)?.id ??
+    app.projects[0]?.id ??
+    null;
+  const project = app.board.projects.find((item) => item.projectId === projectId);
+  const orchestrator = project === undefined ? undefined : projectOrchestrator(project);
+  const presence = orchestrator === undefined ? null : app.presence(orchestrator);
   return (
     <form
       className="ag-ask"
       onSubmit={(event: FormEvent) => {
         event.preventDefault();
         const goal = text.trim();
-        if (goal === "" || busy) return;
+        if (goal === "" || busy || projectId === null) return;
         setBusy(true);
+        let given: string | null = null;
         void app
-          .act("메인 오케스트레이터에게 맡겼습니다.", async () => {
-            let target = main;
-            if (target === undefined) {
-              target = await app.api.createManagedAgent({
-                role: "main-orchestrator",
-                hostProjectId: app.currentProjectId,
+          .act(`${app.projectName(projectId)}에 맡겼습니다.`, async () => {
+            if (orchestrator === undefined) {
+              await app.api.createManagedAgent({
+                projectId,
+                role: "project-orchestrator",
                 runtime,
               });
-            } else if (!isLive(target)) {
-              await app.api.launchAgent(target.id);
+            } else if (!isLive(orchestrator)) {
+              await app.api.launchAgent(orchestrator.id);
             }
-            await app.api.createInstruction({ kind: "global" }, goal);
-            return target;
+            given = (await app.api.createInstruction({ kind: "project", projectId }, goal)).id;
           })
           .then((done) => {
             setBusy(false);
-            if (!done) return;
+            if (!done || given === null) return;
             setText("");
             autosize(input.current);
-            setSent(main?.id ?? "new");
             onSent?.();
+            if (app.openConversation !== undefined) app.openConversation(given);
+            else setSent(given);
           });
       }}
     >
+      <div className="ag-ask-project">
+        <label htmlFor="ag-ask-project">맡길 프로젝트</label>
+        <select
+          id="ag-ask-project"
+          value={projectId ?? ""}
+          disabled={!app.mutationAllowed || app.projects.length === 0}
+          onChange={(event) => {
+            setChosen(event.target.value);
+            setSent(null);
+          }}
+        >
+          {app.projects.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.name}
+            </option>
+          ))}
+        </select>
+      </div>
       <label className="sr-only" htmlFor="ag-ask-input">
-        메인 오케스트레이터에게 맡길 목표
+        맡길 목표
       </label>
       <div className="ag-ask-box">
         <textarea
@@ -154,8 +164,8 @@ function Ask({ onSent }: { readonly onSent?: () => void }): React.JSX.Element {
           ref={input}
           value={text}
           rows={2}
-          placeholder="예: alpha는 로그인을 passkey로 바꾸고, beta는 결제 설계를 정리해 줘. 둘 다 계획을 먼저 보여 줘."
-          disabled={!app.mutationAllowed}
+          placeholder="예: 로그인을 passkey로 바꿔 줘. 계획을 먼저 보여 줘."
+          disabled={!app.mutationAllowed || projectId === null}
           onChange={(event) => {
             setText(event.target.value);
             setSent(null);
@@ -164,35 +174,23 @@ function Ask({ onSent }: { readonly onSent?: () => void }): React.JSX.Element {
           onKeyDown={submitOnEnter}
         />
         <div className="ag-ask-row">
-          <div className="ag-chips" role="group" aria-label="프로젝트 언급">
-            {app.projects.map((project) => (
-              <button
-                key={project.id}
-                className="ag-chip"
-                type="button"
-                disabled={!app.mutationAllowed}
-                // A pointer click keeps the caret in the goal; the keyboard path still works.
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => mention(project.name)}
-              >
-                @{project.name}
-              </button>
-            ))}
-          </div>
+          <span className="ag-ask-hint">원문 그대로 그 프로젝트의 맡긴 일이 됩니다.</span>
           <button
             className="ag-send"
             type="submit"
             aria-label="맡기기"
-            disabled={!app.mutationAllowed || busy || text.trim() === ""}
+            disabled={!app.mutationAllowed || busy || text.trim() === "" || projectId === null}
           >
             <Icon name="up" size={18} strokeWidth={2.4} />
           </button>
         </div>
       </div>
       <p className="ag-ask-foot">
-        {main === undefined ? (
+        {projectId === null ? (
+          <>연결된 프로젝트가 없습니다. 프로젝트를 먼저 추가하세요.</>
+        ) : orchestrator === undefined ? (
           <>
-            메인 오케스트레이터가 아직 없습니다. 보내면{" "}
+            이 프로젝트에 오케스트레이터가 아직 없습니다. 보내면{" "}
             <label className="ag-inline-select">
               <span className="sr-only">런타임</span>
               <select
@@ -208,9 +206,14 @@ function Ask({ onSent }: { readonly onSent?: () => void }): React.JSX.Element {
           </>
         ) : (
           <>
-            <button className="ag-agent-chip" type="button" onClick={() => app.openChat(main.id)}>
-              <Avatar identity={app.identity(main)} size={18} presence={presence!} />
-              {app.identity(main).name} · {presenceLabel(presence!)}
+            받는 곳{" "}
+            <button
+              className="ag-agent-chip"
+              type="button"
+              onClick={() => app.openChat(orchestrator.id)}
+            >
+              <Avatar identity={app.identity(orchestrator)} size={18} presence={presence!} />
+              {app.identity(orchestrator).name} · {presenceLabel(presence!)}
             </button>
             {presence === "mine" && <span> 내가 직접 대화 중이라, 돌려주면 이어 받습니다.</span>}
             {(presence === "stopped" || presence === "failed") && (
@@ -220,12 +223,7 @@ function Ask({ onSent }: { readonly onSent?: () => void }): React.JSX.Element {
         )}
         {sent !== null && (
           <span className="ag-ask-sent" role="status">
-            맡겼습니다.{" "}
-            {main !== undefined && (
-              <button className="ag-link" type="button" onClick={() => app.openChat(main.id)}>
-                대화 보기
-              </button>
-            )}
+            맡겼습니다.
           </span>
         )}
       </p>
@@ -707,21 +705,22 @@ export function AgentRow({
   // The tool call its running turn makes now (AP-D034).
   const working = app.working.get(agent.id);
   const live = working?.activity == null ? null : activityLine(working, app.now);
-  const project = projectTag(app, agent);
+  // A named agent carries its project in its name; its role goes beside it (AP-D070).
+  const tag = typeof agent.nameWord === "string" ? identity.role : projectTag(app, agent);
   return (
     <button
       type="button"
       className="ag-agent-row"
       data-presence={presence}
       aria-current={selected ? "true" : undefined}
-      aria-label={`${identity.name}${project === null ? "" : ` (${project})`}, ${presenceLabel(presence)}, ${activity}${live === null ? "" : `, 지금 ${live}`}`}
+      aria-label={`${identity.name}${tag === null ? "" : ` (${tag})`}, ${presenceLabel(presence)}, ${activity}${live === null ? "" : `, 지금 ${live}`}`}
       onClick={() => app.openChat(agent.id)}
     >
       <Avatar identity={identity} size={30} presence={presence} />
       <span className="ag-agent-text">
         <span className="ag-agent-name">
           {identity.name}
-          {project !== null && <span className="ag-agent-project">{project}</span>}
+          {tag !== null && <span className="ag-agent-project">{tag}</span>}
         </span>
         <span className="ag-agent-activity">{activity}</span>
         {live !== null && <span className="ag-agent-live">{live}</span>}

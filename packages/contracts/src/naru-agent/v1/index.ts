@@ -178,6 +178,12 @@ export type Run = z.infer<typeof RunSchema>;
 export const AgentLaunchModeSchema = z.enum(["runner", "tui"]);
 export type AgentLaunchMode = z.infer<typeof AgentLaunchModeSchema>;
 
+/** A word from Naru's list of agent names (AP-D070); a number follows only when the list ran out. */
+export const AgentNameWordSchema = z
+  .string()
+  .regex(/^[a-z][a-z0-9]*$/)
+  .max(24);
+
 export const AgentSessionSchema = z.strictObject({
   id: Id,
   projectId: Id.nullable(),
@@ -201,6 +207,11 @@ export const AgentSessionSchema = z.strictObject({
   taskId: Id.nullable().optional(),
   /** The Naru-made worktree it works in, fixed at its start (AP-D049); null works in its project. */
   workProjectId: Id.nullable().optional(),
+  /**
+   * The word of its name `project-word` (AP-D070), unique among agents not cleaned up, so the word
+   * alone names it. Absent before.
+   */
+  nameWord: AgentNameWordSchema.nullable().optional(),
   createdAt: Timestamp,
   updatedAt: Timestamp,
 });
@@ -363,6 +374,31 @@ export const JobReportSchema = z.strictObject({
 });
 export type JobReport = z.infer<typeof JobReportSchema>;
 
+/**
+ * What an agent said to the person in a job's conversation (AP-D069), verbatim: what it understood,
+ * its plan, how the work goes. The person's words in it are the job's user instructions.
+ */
+export const JobMessageSchema = z.strictObject({
+  id: Id,
+  goalId: Id,
+  authorAgentSessionId: Id,
+  text: z.string().trim().min(1).max(NARU_AGENT_LIMITS.instructionCharacters),
+  createdAt: Timestamp,
+});
+export type JobMessage = z.infer<typeof JobMessageSchema>;
+
+/**
+ * Whether an instruction reached an agent (AP-D069), as Naru saw it: a turn of the agent started with
+ * it (delivered) and one of its tool calls returned it (read). Not what the agent says about it.
+ */
+export const InstructionReceiptSchema = z.strictObject({
+  instructionId: Id,
+  agentSessionId: Id,
+  deliveredAt: Timestamp.nullable(),
+  readAt: Timestamp.nullable(),
+});
+export type InstructionReceipt = z.infer<typeof InstructionReceiptSchema>;
+
 export const ReviewKindSchema = z.enum(["correctness", "intent"]);
 export const ReviewVerdictSchema = z.enum(["pass", "needs-changes", "fail"]);
 export const ReviewSchema = z.strictObject({
@@ -435,6 +471,8 @@ export const AgentEventTypeSchema = z.enum([
   "job.report_requested",
   /** The person asked for changes to a job that is still open (AP-D052). */
   "job.follow_up",
+  /** An agent said something to the person in a job's conversation (AP-D069). */
+  "job.message",
 ]);
 export type AgentEventType = z.infer<typeof AgentEventTypeSchema>;
 
@@ -447,6 +485,8 @@ export const StallCauseSchema = z.enum([
   "assignee-idle",
   "blocked",
   "no-activity",
+  /** The person's words in a job reached no turn that read them (AP-D069). */
+  "not-read",
 ]);
 export type StallCause = z.infer<typeof StallCauseSchema>;
 
@@ -522,6 +562,7 @@ export const AgentCommandNameSchema = z.enum([
   "workspace.worktree",
   "task.merge",
   "job.report",
+  "job.message",
 ]);
 export type AgentCommandName = z.infer<typeof AgentCommandNameSchema>;
 
@@ -572,6 +613,7 @@ export const AGENT_ROLE_COMMANDS: Readonly<Record<AgentRole, readonly AgentComma
     "workspace.worktree",
     "task.merge",
     "job.report",
+    "job.message",
     ...PROCESS_COMMANDS,
   ],
   worker: [
@@ -736,6 +778,12 @@ export const ReopenJobRequestSchema = z.strictObject({
 
 /** The person asks for changes to an open job after reading its result (AP-D052). */
 export const FollowUpJobRequestSchema = ReopenJobRequestSchema;
+
+/**
+ * The person writes in an open job's conversation (AP-D069): recorded verbatim as a user instruction
+ * of the job; unlike a follow-up it starts no new round.
+ */
+export const JobReplyRequestSchema = ReopenJobRequestSchema;
 
 /** Writer generation the browser last saw; a stale one is fenced (INV-05). */
 const WriterGeneration = z.number().int().positive();

@@ -10,7 +10,7 @@ import type { CodexAgentPaneLaunchResolver, PaneLaunchCommand } from "../../laun
 import type { NaruSessionFacade } from "../../session-facade.js";
 import type { CodexRunnerPlan } from "../channel-protocol.js";
 import type { NodeCommand } from "../claude/agent-panes.js";
-import { orchestrationGuidance } from "../orchestration-skill.js";
+import { managedAgentIdentity, orchestrationGuidance } from "../orchestration-skill.js";
 import type { RunnerEnvironment, RunnerLauncher } from "../supervisor.js";
 
 const SYSTEM = { kind: "system" } as const;
@@ -125,8 +125,7 @@ export class CodexAgentPanes implements CodexAgentPaneLaunchResolver, RunnerLaun
       },
       instructions: orchestrationGuidance(
         agent.role,
-        `You are a Naru-managed ${agent.role} agent (${nativeSessionName(agent.id)}). Your naru MCP ` +
-          "tools act as you; Naru checks every call against your role and project.",
+        managedAgentIdentity(agent, nativeSessionName(agent.id)),
       ),
     };
   }

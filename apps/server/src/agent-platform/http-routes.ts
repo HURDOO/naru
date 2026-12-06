@@ -12,6 +12,7 @@ import {
   FollowUpJobRequestSchema,
   CreateManagedAgentRequestSchema,
   IdempotentRequestSchema,
+  JobReplyRequestSchema,
   ReopenJobRequestSchema,
   ResolveHandoffRequestSchema,
   SetAgentHoldRequestSchema,
@@ -313,6 +314,24 @@ export function registerAgentPlatformRoutes(
     );
   });
 
+  /** A job as its conversation: the person's words, its agents' messages and receipts (AP-D069). */
+  app.get("/api/agent/jobs/:id/conversation", (request) => {
+    guards.requireSession(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    return core.getJobConversation(HUMAN, id);
+  });
+
+  /** The person writes in an open job's conversation; no new round starts (AP-D069). */
+  app.post("/api/agent/jobs/:id/reply", (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    const input = JobReplyRequestSchema.parse(request.body);
+    return core.replyInJob(
+      { actor: HUMAN, idempotencyKey: input.idempotencyKey },
+      { goalId: id, verbatim: input.verbatim },
+    );
+  });
+
   /** The person asks the job's orchestrators for its result report again (AP-D052). */
   app.post("/api/agent/jobs/:id/report-request", (request) => {
     mutate(request);
@@ -471,12 +490,18 @@ export function registerAgentPlatformRoutes(
   app.post("/api/agent/agents", async (request, reply) => {
     mutate(request);
     const input = CreateManagedAgentRequestSchema.parse(request.body);
+    // The person chooses the project; each project's orchestrator takes its work (AP-D058).
+    if (input.role === "main-orchestrator") {
+      throw new AgentPlatformError(
+        "AGENT_ROLE_DENIED",
+        "Naru no longer starts a main orchestrator; give the work to a project's orchestrator.",
+      );
+    }
     const replay = core.commandRecorded(HUMAN, input.idempotencyKey);
-    const main = input.role === "main-orchestrator";
     const agent = core.registerAgentSession(
       { actor: HUMAN, idempotencyKey: input.idempotencyKey },
       {
-        projectId: main ? null : input.projectId,
+        projectId: input.projectId,
         role: input.role,
         runtime: input.runtime,
         native: false,
@@ -484,11 +509,7 @@ export function registerAgentPlatformRoutes(
         conversationWriter: "orchestrator",
       },
     );
-    if (!replay) {
-      await runtimeCall(() =>
-        runtime.launch(agent.id, main ? { hostProjectId: input.hostProjectId } : {}),
-      );
-    }
+    if (!replay) await runtimeCall(() => runtime.launch(agent.id, {}));
     return reply.code(201).send(core.getAgentSession(HUMAN, agent.id));
   });
 

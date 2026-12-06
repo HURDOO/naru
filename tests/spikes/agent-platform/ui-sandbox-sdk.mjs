@@ -2,8 +2,10 @@
 // its own process. Turns produce Claude-shaped history (thinking, tool calls with results, a
 // markdown answer), and keywords in the turn or in the delegated work act through the agent's own
 // Naru MCP capability, so everything the screens show went through the real agent path:
-//   main orchestrator: "@project" mentions → starts project orchestrators and delegates "PLAN"
-//   PLAN (project orchestrator): intent contract, plan, two workers and a reviewer, four tasks
+//   project orchestrator: says what it understood of a goal, and answers the person's later words,
+//   in the job's conversation (AP-D069); SLOW in them keeps it in its turn for a while first
+//   PLAN (project orchestrator): intent contract, plan, two workers and a reviewer, four tasks,
+//   and the plan in the job's conversation
 //   WORK (worker): edits, a test run, a test artifact, progress, review status
 //   APPROVE: asks the person to allow a command; ASK: asks for a product decision
 //   DEMO: starts a shared process and asks for a manual test; SLOW: a long turn
@@ -152,43 +154,34 @@ async function act(options, name, args) {
 
 function roleOf(options) {
   const text = options.systemPrompt?.append ?? "";
-  for (const role of ["main-orchestrator", "project-orchestrator", "reviewer", "specialist"]) {
+  for (const role of ["project-orchestrator", "reviewer", "specialist"]) {
     if (text.includes(`Naru-managed ${role} agent`)) return role;
   }
   return "worker";
 }
 
-async function mainOrchestrator(options, goal, origin) {
-  const projects = (await act(options, "list_projects", {})) ?? [];
-  const named = projects.filter((project) => goal.includes(`@${project.name}`));
-  if (named.length === 0) {
-    answer("어느 프로젝트의 일인지 알려 주세요. `@프로젝트` 로 적어 주시면 나눠 맡기겠습니다.");
-    return;
-  }
-  for (const project of named) {
-    if (!project.hasOrchestrator) {
-      await act(options, "spawn_agent", {
-        project_id: project.projectId,
-        role: "project-orchestrator",
-        runtime: "claude",
-      });
-    }
-    await act(options, "delegate", {
-      scope_kind: "project",
-      project_id: project.projectId,
-      verbatim: `PLAN ${project.name}: ${goal.replaceAll(/@\S+/gu, "").trim()}`,
-      origin_user_instruction_id: origin.id,
-    });
-  }
-  answer(
-    [
-      `프로젝트 ${named.length}개에 나눠 맡겼습니다.`,
-      "",
-      ...named.map((project) => `- **${project.name}**: 오케스트레이터가 계획부터 세웁니다`),
-      "",
-      "계획과 의도 계약이 올라오면 관제실의 ‘나를 기다리는 것’에서 확인해 주세요.",
-    ].join("\n"),
-  );
+/** The sandbox's keywords, left out of what the orchestrator says it understood. */
+function withoutKeywords(text) {
+  return text
+    .replaceAll(/\b[A-Z]{3,}\b/gu, "")
+    .replaceAll(/\s+/gu, " ")
+    .trim();
+}
+
+/** AP-D069: the person's word reached the project's orchestrator; it says what it understood. */
+async function understand(options, word) {
+  const jobId = word.originUserInstructionId ?? word.id;
+  const text =
+    word.originUserInstructionId === null
+      ? [
+          `이렇게 이해했습니다: **${withoutKeywords(word.verbatim)}**`,
+          "",
+          "- 이 프로젝트 안에서 하고, 다른 프로젝트는 건드리지 않습니다.",
+          "- 계획을 먼저 세워 이 대화에 올리겠습니다.",
+        ].join("\n")
+      : `말씀하신 것을 이 일에 반영하겠습니다: “${withoutKeywords(word.verbatim)}”`;
+  think("사람의 말을 내 말로 다시 적고, 가정한 것을 밝힌다.");
+  await act(options, "post_job_message", { job_id: jobId, text });
 }
 
 /** AP-D052: serve the merged result on the internal network and report it for the person. */
@@ -362,20 +355,21 @@ async function plan(options, goal, origin, projectId) {
       origin_user_instruction_id: origin.id,
     });
   }
-  answer(
-    [
-      "계획을 세우고 일을 나눴습니다.",
-      "",
-      "| 작업 | 맡은 에이전트 | 먼저 끝나야 하는 것 |",
-      "| --- | --- | --- |",
-      "| 로그인 화면 정리 | 작업자 1 | — |",
-      "| 세션 API | 작업자 2 | 로그인 화면 정리 |",
-      "| passkey 등록 | 작업자 1 | 로그인 화면 정리 |",
-      "| 통합 테스트 | 리뷰어 1 | 세션 API, passkey 등록 |",
-      "",
-      "의도 계약을 승인해 주시면 그 원칙 안에서 진행합니다.",
-    ].join("\n"),
-  );
+  const word = (agent) => agent?.nameWord ?? "에이전트";
+  const planText = [
+    "계획을 세우고 일을 나눴습니다.",
+    "",
+    "| 작업 | 맡은 에이전트 | 먼저 끝나야 하는 것 |",
+    "| --- | --- | --- |",
+    `| 로그인 화면 정리 | ${word(first)} | — |`,
+    `| 세션 API | ${word(second)} | 로그인 화면 정리 |`,
+    `| passkey 등록 | ${word(first)} | 로그인 화면 정리 |`,
+    `| 통합 테스트 | ${word(reviewer)} | 세션 API, passkey 등록 |`,
+    "",
+    "의도 계약을 승인해 주시면 그 원칙 안에서 진행합니다.",
+  ].join("\n");
+  answer(planText);
+  await act(options, "post_job_message", { job_id: origin.id, text: planText });
 }
 
 async function work(options, goal) {
@@ -429,17 +423,10 @@ export function query({ prompt, options }) {
       let origin;
       let latest;
       if (text.startsWith("[Naru] New events")) {
-        const delegated =
-          role === "main-orchestrator"
-            ? {
-                instructions: (
-                  (await act(options, "get_applicable_user_instructions", {})) ?? {
-                    instructions: [],
-                  }
-                ).instructions,
-                origins: [],
-              }
-            : ((await act(options, "get_delegated_work", {})) ?? { instructions: [], origins: [] });
+        const delegated = (await act(options, "get_delegated_work", {})) ?? {
+          instructions: [],
+          origins: [],
+        };
         latest = delegated.instructions.at(-1);
         if (latest !== undefined && handled.has(latest.id)) latest = undefined;
         if (latest !== undefined) handled.add(latest.id);
@@ -459,11 +446,14 @@ export function query({ prompt, options }) {
           ),
         ),
       ];
+      const personal =
+        role === "project-orchestrator" &&
+        latest?.author.kind === "human" &&
+        latest.scope.kind === "project";
+      if (personal && goal.includes("SLOW")) await sleep(8000);
+      if (personal) await understand(options, latest);
       if (role === "project-orchestrator" && reportRequests.length > 0) {
         for (const goalId of reportRequests) await reportJob(options, goalId);
-      } else if (role === "main-orchestrator" && origin !== undefined) {
-        think("목표에 나온 프로젝트를 찾고, 프로젝트마다 오케스트레이터에게 계획부터 맡긴다.");
-        await mainOrchestrator(options, goal, origin);
       } else if (goal.includes("PLAN") && origin !== undefined) {
         const projectId = latest?.scope.projectId ?? origin.scope.projectId;
         await plan(options, goal, origin, projectId);

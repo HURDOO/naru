@@ -124,6 +124,13 @@ const CheckNote = z
 const IdempotencyKey = Id.optional().describe(
   "Reuse the same UUID when retrying this exact call so Naru applies it once.",
 );
+/** An agent by id or by name (AP-D070): its word (`nameWord` in list_agents) or `project-word`. */
+const AgentRef = z
+  .string()
+  .trim()
+  .min(1)
+  .max(80)
+  .describe("The agent's id or its name word from list_agents (nameWord), e.g. maple.");
 
 function readTool<S extends z.ZodObject>(
   name: string,
@@ -437,7 +444,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       scope_kind: z.enum(["project", "task", "agent"]),
       project_id: Id,
       task_id: Id.optional(),
-      agent_session_id: Id.optional(),
+      agent_session_id: AgentRef.optional(),
       verbatim: Text(NARU_AGENT_LIMITS.instructionCharacters),
       origin_user_instruction_id: Id,
     }),
@@ -459,7 +466,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
         scope = {
           kind: "agent",
           projectId: input.project_id,
-          agentSessionId: input.agent_session_id,
+          agentSessionId: core.resolveAgentReference(context.actor, input.agent_session_id),
         };
       } else {
         scope = { kind: "project", projectId: input.project_id };
@@ -470,6 +477,21 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
         originUserInstructionId: input.origin_user_instruction_id,
       });
     },
+  ),
+  writeTool(
+    "post_job_message",
+    "Say something to the person in a job's conversation, where they follow the job: what you " +
+      "understood when its goal reached you, your plan, how the work goes. Write it as you would " +
+      "in a direct conversation with them, in their language. It is kept verbatim and wakes " +
+      "nobody; their answer comes back as a user instruction of the job.",
+    z.strictObject({
+      job_id: Id.describe(
+        "The job: the person's goal instruction, or any of their later words in it.",
+      ),
+      text: Text(NARU_AGENT_LIMITS.instructionCharacters),
+    }),
+    (core, context, input) =>
+      core.postJobMessage(context, { goalId: input.job_id, text: input.text }),
   ),
   writeTool(
     "propose_intent_contract",
@@ -515,7 +537,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       purpose: z.string().max(NARU_AGENT_LIMITS.freeTextCharacters),
       completion_criteria: List,
       priority: z.number().int().min(0).max(1_000).optional(),
-      assignee_agent_session_id: Id.optional(),
+      assignee_agent_session_id: AgentRef.optional(),
       origin_instruction_id: Id,
       depends_on: z.array(Id).max(NARU_AGENT_LIMITS.listItems).optional(),
     }),
@@ -529,7 +551,12 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
         ...(input.priority === undefined ? {} : { priority: input.priority }),
         ...(input.assignee_agent_session_id === undefined
           ? {}
-          : { assigneeAgentSessionId: input.assignee_agent_session_id }),
+          : {
+              assigneeAgentSessionId: core.resolveAgentReference(
+                context.actor,
+                input.assignee_agent_session_id,
+              ),
+            }),
         originInstructionId: input.origin_instruction_id,
         ...(input.depends_on === undefined ? {} : { dependsOn: input.depends_on }),
       }),
@@ -543,7 +570,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       expected_revision: z.number().int().positive(),
       status: AgentTaskStatusSchema.optional(),
       priority: z.number().int().min(0).max(1_000).optional(),
-      assignee_agent_session_id: Id.nullable().optional(),
+      assignee_agent_session_id: AgentRef.nullable().optional(),
       depends_on: z.array(Id).max(NARU_AGENT_LIMITS.listItems).optional(),
     }),
     (core, context, input) =>
@@ -554,7 +581,12 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
         ...(input.priority === undefined ? {} : { priority: input.priority }),
         ...(input.assignee_agent_session_id === undefined
           ? {}
-          : { assigneeAgentSessionId: input.assignee_agent_session_id }),
+          : {
+              assigneeAgentSessionId:
+                input.assignee_agent_session_id === null
+                  ? null
+                  : core.resolveAgentReference(context.actor, input.assignee_agent_session_id),
+            }),
         ...(input.depends_on === undefined ? {} : { dependsOn: input.depends_on }),
       }),
   ),
@@ -563,14 +595,16 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
     "Record the start of a task attempt.",
     z.strictObject({
       task_id: Id,
-      agent_session_id: Id.optional(),
+      agent_session_id: AgentRef.optional(),
       runtime: AgentRuntimeSchema,
       model: z.string().max(200).optional(),
     }),
     (core, context, input) =>
       core.startRun(context, {
         taskId: input.task_id,
-        ...(input.agent_session_id === undefined ? {} : { agentSessionId: input.agent_session_id }),
+        ...(input.agent_session_id === undefined
+          ? {}
+          : { agentSessionId: core.resolveAgentReference(context.actor, input.agent_session_id) }),
         runtime: input.runtime,
         ...(input.model === undefined ? {} : { model: input.model }),
       }),
@@ -904,8 +938,9 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
   ),
   readTool(
     "list_agents",
-    "List the Naru-managed agents of a project: role, runtime, status, parent and whether a person " +
-      "holds them.",
+    "List the Naru-managed agents of a project: name word, role, runtime, status, parent and " +
+      "whether a person holds them. An agent's name is `project-word`; the word alone names it, " +
+      "for the person and in every tool that takes an agent.",
     z.strictObject({ project_id: Id.optional() }),
     (core, actor, input) =>
       core.listAgentSessions(actor, ownProject(core, actor, input.project_id)),
@@ -920,9 +955,12 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
     "interrupt_agent",
     "Stop the running turn of a worker, reviewer or specialist in your project (orchestrators " +
       "only). Fails while a person holds or writes to it.",
-    z.strictObject({ agent_session_id: Id }),
-    (_core, actor, input, runtime) =>
-      requireRuntime(runtime, "agents").interrupt(actor, input.agent_session_id),
+    z.strictObject({ agent_session_id: AgentRef }),
+    (core, actor, input, runtime) =>
+      requireRuntime(runtime, "agents").interrupt(
+        actor,
+        core.resolveAgentReference(actor, input.agent_session_id),
+      ),
   ),
   writeTool(
     "create_worktree",

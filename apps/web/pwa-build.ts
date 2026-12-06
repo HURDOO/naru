@@ -392,6 +392,7 @@ function stallBody(cause) {
     "assignee-idle": "맡은 에이전트가 움직이지 않습니다.",
     blocked: "막힌 작업이 있습니다.",
     "no-activity": "맡긴 일에 진행이 없습니다.",
+    "not-read": "오케스트레이터가 맡긴 일을 아직 읽지 않았습니다.",
   }[cause];
 }
 
@@ -594,6 +595,7 @@ function isPushStallPayload(value) {
       "assignee-idle",
       "blocked",
       "no-activity",
+      "not-read",
     ].includes(value.cause)
   );
 }

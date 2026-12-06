@@ -208,6 +208,7 @@ export class OrchestratorWakeups {
         ...(resent ? { resent } : {}),
       });
       this.#core.advanceCursor(sentId(agentSessionId), toSeq);
+      this.#recordDeliveries(agentSessionId, events);
     } catch {
       // Not accepted: keep the cursor so the same batch is retried after the interval.
       entry.inFlight = null;
@@ -216,6 +217,22 @@ export class OrchestratorWakeups {
         entry.timer = null;
         void this.#tryDeliver(agentSessionId);
       }, this.#minIntervalMs);
+    }
+  }
+
+  /** The instructions this accepted turn started with, for the person's conversation (AP-D069). */
+  #recordDeliveries(agentSessionId: string, events: readonly AgentEvent[]): void {
+    const instructionIds = events
+      .filter((event) => event.type === "instruction.created")
+      .map((event) => event.subjectId);
+    if (instructionIds.length === 0) return;
+    try {
+      this.#core.recordInstructionDeliveries(
+        { kind: "system" },
+        { agentSessionId, instructionIds },
+      );
+    } catch {
+      // A receipt is what the person reads; failing to note one must not resend the turn.
     }
   }
 
@@ -267,6 +284,8 @@ const INFORMATIONAL_EVENTS: ReadonlySet<AgentEventType> = new Set([
   // A result report is for the person; changes they ask for wake through their instruction (AP-D052).
   "job.reported",
   "job.follow_up",
+  // An agent's words to the person in a job's conversation (AP-D069); the person answers there.
+  "job.message",
 ]);
 const NOTABLE_PROCESS_STATES = new Set<unknown>(["failed", "unknown"]);
 

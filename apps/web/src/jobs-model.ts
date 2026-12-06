@@ -323,6 +323,8 @@ export function stallText(cause: StallCause): string {
       return "막혀 있습니다";
     case "no-activity":
       return "진행이 없습니다";
+    case "not-read":
+      return "오케스트레이터가 맡긴 일을 아직 읽지 않았습니다";
   }
 }
 

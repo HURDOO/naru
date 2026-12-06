@@ -758,6 +758,40 @@ button.ag-chip:hover:not(:disabled) {
   color: var(--green);
 }
 
+/* The project a goal goes to (AP-D058). */
+.ag-ask-project {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.ag-ask-project select {
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--panel-raised);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ag-ask-project select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.ag-ask-hint {
+  min-width: 0;
+  flex: 1;
+  color: var(--subtle);
+  font-size: 12px;
+}
+
 .ag-stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -957,6 +991,13 @@ button.ag-chip:hover:not(:disabled) {
   align-items: center;
   gap: 6px 12px;
   color: var(--muted);
+  font-size: 12px;
+}
+
+/* Opens the job as its conversation (AP-D069). */
+.ag-job-talk {
+  margin-left: auto;
+  padding: 4px 10px;
   font-size: 12px;
 }
 
@@ -4752,5 +4793,157 @@ button.ag-tool-call:hover {
 
   .ag-jobflow-main {
     padding: 14px 12px;
+  }
+}
+
+/* 맡긴 일의 대화 (AP-D069): the job's words and messages, then the reply box. */
+.ag-conversation {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding: 24px 40px 0;
+  overflow: auto;
+}
+
+.ag-conversation > * {
+  width: min(100%, 808px);
+  box-sizing: border-box;
+}
+
+.ag-conversation-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ag-conversation-goal {
+  font-size: 20px;
+  font-weight: 800;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ag-conversation-project {
+  padding: 1px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ag-conversation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ag-conversation-log {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  margin: 0;
+  padding: 8px 0 0;
+  list-style: none;
+}
+
+.ag-receipt {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 10px;
+  margin: 0;
+  color: var(--subtle);
+  font-size: 11.5px;
+}
+
+.ag-receipt span::before {
+  margin-right: 3px;
+  content: "○";
+}
+
+.ag-receipt span[data-done="true"] {
+  color: var(--muted);
+}
+
+.ag-receipt span[data-done="true"]::before {
+  color: var(--green);
+  content: "✓";
+}
+
+.ag-conversation-message .ag-turn-head {
+  flex-wrap: wrap;
+}
+
+.ag-conversation-open {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.ag-conversation-text {
+  align-self: stretch;
+  padding: 11px 15px;
+  border: 1px solid var(--line);
+  border-radius: 4px 16px 16px;
+  background: var(--panel-soft);
+  font-size: 14.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.ag-conversation-waiting {
+  justify-content: flex-start;
+}
+
+.ag-conversation-closed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 24px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.ag-conversation-reply {
+  position: sticky;
+  bottom: 0;
+  max-width: none;
+  margin-top: auto;
+  padding: 12px 0 18px;
+  background: var(--bg);
+}
+
+@media (max-width: 900px) {
+  .ag-conversation {
+    padding: 18px 20px 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .ag-conversation {
+    gap: 12px;
+    padding: 14px 12px 0;
+  }
+
+  .ag-conversation-goal {
+    font-size: 17px;
+  }
+
+  .ag-conversation-reply {
+    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* The reply box needs the width; the note under the hero says the same. */
+  .ag-conversation-reply .ag-ask-hint {
+    display: none;
   }
 }

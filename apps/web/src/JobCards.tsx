@@ -187,6 +187,16 @@ function JobCard({
               {app.identity(agent).name} · {presenceLabel(app.presence(agent))}
             </button>
           ))}
+          {app.openConversation !== undefined && (
+            <button
+              className="ag-button ag-job-talk"
+              type="button"
+              onClick={() => app.openConversation?.(job.goal.id)}
+            >
+              <Icon name="chat" size={14} />
+              대화
+            </button>
+          )}
         </p>
       </header>
       <div className="ag-job-track">

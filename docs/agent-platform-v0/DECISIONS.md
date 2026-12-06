@@ -1713,8 +1713,29 @@ job`)에 들어가고, 머리줄에 작업 브랜치를 보인다.
   - 결과 보고(AP-D052)는 오케스트레이터의 메시지가 된다. 확인할 곳과 결정할 것은 그 메시지의 버튼이다. "에이전트가
     확인한 것"은 작업자·리뷰어의 원문 메시지를 연결한다.
 - 위임문: `delegate` 도구 설명과 지침이 AP-D060을 말한다. 평가는 저장된 위임 원문으로 사람 말 대비 길이를 잰다.
-- 계약·DB(추가형 예정): 일의 메시지 표, 말 올리기 MCP 도구, `job.*` 이벤트와 HTTP. 구체는 AP-T27을 시작할 때 이
-  결정에 더한다.
+- 계약(AP-T27 1단계, 2026-12-07, 모두 추가형이다):
+  - naru-agent v1:
+    - `AgentSession.nameWord`(AP-D070). 없던 이전 응답도 받는다.
+    - `JobMessage`, `InstructionReceipt`, `JobReplyRequest`.
+    - 명령 `job.message`: 프로젝트 오케스트레이터만.
+    - 이벤트 `job.message`: 아무도 깨우지 않는다.
+    - 멈춘 일 원인 `not-read`: 사람 말을 프로젝트 오케스트레이터가 읽지 않았다.
+  - HTTP:
+    - `GET /api/agent/jobs/:id/conversation`, `POST /api/agent/jobs/:id/reply`.
+    - `GET /api/agent/jobs`의 일에 `replies`. project 범위 목표는 작업이 없어도 보낸 순간부터 나온다.
+    - `POST /api/agent/agents`가 `main-orchestrator`를 403 `AGENT_ROLE_DENIED`로 거절한다(AP-D058). 요청 schema는
+      이전과 같아 이전 화면은 이유를 받는다.
+  - MCP: `post_job_message`. 에이전트를 받는 자리는 id와 이름(AP-D070)을 함께 받는다.
+  - 푸시: `PushStallPayload.cause`에 `not-read`. 이전 서비스 워커는 모르는 원인을 무시해 알림이 오지 않는다. server와
+    web은 같은 artifact로 올라간다.
+  - DB v28: `agent_sessions.name_word`와 부분 unique index, `agent_job_messages`, `agent_instruction_receipts` 새 표.
+    기존 값은 바뀌지 않는다. 되돌릴 때는 업그레이드 전 자동 백업을 쓴다.
+- 구현에서 정한 것:
+  - 읽음은 오케스트레이터가 이해했다는 뜻이 아니다. 도구가 그 말을 돌려줬다는 사실이다. 이해한 내용은 오케스트레이터의
+    메시지로 본다.
+  - 멈춘 일 알아차리기는 지난 하루 동안의 사람 말만 본다. 수신 기록이 없던 v28 이전의 말이 멈춘 일로 쏟아지지 않게 한다.
+  - 오케스트레이터가 읽고도 메시지를 쓰지 않는 것은 지침으로만 막는다. 대화에는 "읽었습니다. 답을 기다리는 중"이
+    보인다.
 
 ## AP-D070. 대화 이름은 `프로젝트-영단어`이고, 영단어는 목록에서 돌려쓴다
 

@@ -28,6 +28,7 @@ export type AgentNavigation = Pick<
   | "openPane"
   | "openJobWorkspace"
   | "openResult"
+  | "openConversation"
 >;
 
 export interface AgentData {

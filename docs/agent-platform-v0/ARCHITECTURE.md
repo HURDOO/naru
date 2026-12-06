@@ -486,3 +486,38 @@ AP-T17의 목록·상세 카드 화면을 Figma 시안 v1 구조로 바꿨다. �
   - 받은함 항목 `job`("완료 확인")은 의도 계약 다음, 맨 뒤다.
   - 완료 확인·결과·다시 열기 창은 `JobSheets.tsx`다. `AgentApp`이 열 때의 일을 붙잡아 두므로, 완료해 받은함에서
     빠져도 결과 창이 남는다.
+
+### 6.6.5 맡긴 일의 대화와 대화 이름 (AP-T27 1단계, AP-D058, AP-D069, AP-D070)
+
+- 입구: 관제실 입력창(`ControlRoom.tsx`의 `Ask`)은 프로젝트를 하나 고르고 project 범위 사람 지시를 만든다. 그
+  프로젝트에 오케스트레이터가 없으면 먼저 만들고, 꺼져 있으면 다시 실행한다. 보내면 그 일의 대화가 열린다.
+  `POST /api/agent/agents`는 `main-orchestrator`를 403 `AGENT_ROLE_DENIED`로 거절한다.
+- 일과 말:
+  - 일은 지금처럼 사람의 목표 지시다(`agent_jobs`, AP-D036). project 범위 목표는 보낸 순간부터 `listJobs`에 나온다.
+  - 그 일의 사람 말은 목표, 라운드를 연 지시(`job.reopened`·`job.follow_up`의 `correlationId`), 그 밖의 답장이다.
+    store `listGoalWork`가 셋째를 `replies`로 나누고, `AgentJob.replies`로 보인다.
+  - 답장: Core `replyInJob`(`POST /api/agent/jobs/:id/reply`)이 `originUserInstructionId`가 목표인 사람 지시를
+    만든다. 라운드는 그대로다. 완료한 일에는 거절한다(다시 열기를 쓴다).
+- 에이전트의 말: DB v28 `agent_job_messages`. MCP `post_job_message`(`job_id`는 목표나 그 일의 사람 말)가 Core
+  `postJobMessage`를 부른다. 명령 `job.message`는 프로젝트 오케스트레이터에게만 있고, 그 일이 닿는 프로젝트의
+  오케스트레이터만 쓴다. 이벤트 `job.message`는 아무도 깨우지 않는다.
+- 받았음: DB v28 `agent_instruction_receipts`(지시, 에이전트, `delivered_at`, `read_at`). 둘 다 처음 시각만 남는다.
+  - 전달됨: `OrchestratorWakeups`가 `instruction.created`가 든 깨우기를 runtime이 받아들인 뒤 기록한다.
+  - 읽음: `getInstructionsInForce`(`get_applicable_user_instructions`)와 `getDelegatedWork`가 에이전트에게
+    돌려준 지시를 기록한다.
+  - 멈춘 일: `StallMonitor`가 열린 작업이 있는 프로젝트에 더해, 지난 하루 동안의 사람 말을 프로젝트 오케스트레이터가
+    읽지 않은 프로젝트를 본다(`listProjectsWithUnreadWords`). 원인은 `not-read`이고 작업 원인보다 앞선다.
+- 대화 보기: `GET /api/agent/jobs/:id/conversation`(Core `getJobConversation`)이 일, 사람 말, 메시지, 수신 기록,
+  지금 받는 오케스트레이터, 나온 에이전트(정리된 것 포함)를 준다.
+  - web: `JobConversation.tsx`(관제실 위의 화면 `job`, 3초마다 다시 읽음). 순서와 수신 표시는 `job-conversation.ts`의
+    `conversationItems`·`awaiting`이 정한다. 맡긴 일 카드의 [대화]와 관제실 입력창이 연다. 에이전트 Pane 안의 관제실
+    context에는 `openConversation`이 없다.
+- 대화 이름(AP-D070):
+  - `agent_sessions.name_word`. 정리되지 않은 에이전트끼리 unique(부분 index `agent_sessions_live_name_word`).
+  - 목록과 고르기는 `agent-names.ts`다. 등록할 때 store `freeNameWord`가 정하고, 다시 연 일로 돌아온 에이전트는 그
+    사이 단어를 다른 에이전트가 쓰면 새 단어를 받는다(`unretireAgentSession`). v28이 기존 에이전트에 단어를 준다.
+  - MCP는 `delegate`·`create_task`·`update_task`·`start_run`·`interrupt_agent`의 에이전트 자리에 id, 단어, 전체
+    이름을 받는다(Core `resolveAgentReference`, 자기 프로젝트 안에서만). 지침 첫 줄이 에이전트에게 자기 단어를
+    알린다(`managedAgentIdentity`).
+  - web `agentIdentity`: 이름은 `프로젝트-단어`, 역할은 `role`로 따로 보인다. 단어가 없는 이전 에이전트는 역할과
+    번호다.

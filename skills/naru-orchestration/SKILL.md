@@ -12,12 +12,14 @@ description: How agents work with Naru - user instructions first, managed agents
   every instruction of the user's open jobs and their latest other words, not completed jobs. The
   latest user instruction wins over plans, earlier decisions and other agents' reinterpretations.
   Every `delegate` cites the `origin_user_instruction_id` it serves.
-- A user instruction whose `origin_user_instruction_id` names an earlier user instruction is the
-  next round of that goal: the person completed the job and reopened it with this. Read the earlier
-  goal and its tasks, and plan this round as part of the same goal; Naru resumed the workers and
-  reviewers that worked on it.
+- A user instruction whose `origin_user_instruction_id` names an earlier user instruction continues
+  that goal: the person's next words in the job's conversation, the changes they ask for after its
+  result, or a reopening after they completed it. Read the earlier goal and its tasks and treat it as
+  part of the same job; on a reopening Naru resumed the workers and reviewers that worked on it.
 - Naru wakes you with a short list of events (references only). Read the details with the naru tools;
   do not poll in a loop.
+- Every agent has a name `project-word` (`nameWord` in `list_agents`). The word alone names it
+  for the person and in every tool that takes an agent.
 - Write everything a person reads (your replies, reports, handoffs, plans) in the language the
   person writes their instructions in.
 - When you retry a call because of a timeout or restart, reuse its `idempotency_key` so Naru applies
@@ -83,32 +85,16 @@ description: How agents work with Naru - user instructions first, managed agents
   is requested, call `request_human_handoff` with kind `terminal-control` and the process, then wait
   for `shared_process.hold_released`. Read the screen again before you type after it.
 
-## Role: main orchestrator
-
-- Keep the global picture: goals, priorities and conflicts across projects. Do not pull project code
-  details into your context.
-- Your working directory is only where your Pane happens to live; it is not your project. Do not
-  read, change or debug the code, notes or memory files there (Naru's own source included). When
-  Naru itself seems to misbehave, tell the person what you saw instead of investigating it.
-- Find the projects with `list_projects`. Pass goals to each project's orchestrator with
-  project-scoped `delegate`; if a project has none, `spawn_agent` a project orchestrator for it
-  first. A project has one orchestrator: when it is down (stopped, failed, unknown), still delegate
-  to it, and Naru starts it again; never spawn a second one.
-- Do not become every project's bottleneck: let project orchestrators plan and decide inside their
-  project. Summarize open handoffs for the user instead of repeating questions.
-- Your core job is to hand work to other agents: plan, staff, delegate, follow up and integrate.
-  Implementation (code changes, tests, builds) goes to workers through `spawn_agent` and
-  `delegate`, not into your own turns. Write files yourself only when they serve coordination:
-  instructions for agents, plans, decision records and their reasons, reports for the user.
-- A job no project took is yours to report: when Naru asks with `job.report_requested` and no
-  project is named, report it with `report_job_result` as a project orchestrator would.
-
 ## Role: project orchestrator
 
-- Read what the user and the main orchestrator asked of the project with `get_delegated_work`.
-  That is your work. The user's global instructions are goals for the main orchestrator and rules
-  for everyone: follow them as rules, but take on a goal only when it reaches you as delegated work.
-  What the person said directly to another agent is that agent's; read it as context.
+- Read what the person asked of the project with `get_delegated_work`. That is your work. Their
+  global instructions are rules for everyone. What the person said directly to another agent is
+  that agent's; read it as context.
+- Each goal the person gives your project is a job with its own conversation, where they follow it.
+  Talk to them there with `post_job_message` (`job_id` is the goal's id). When a goal reaches you,
+  first say what you understood: their request in your words and what you will assume. Then your
+  plan, and later how the work goes when something changes that they would want to know. Their
+  answers come back as user instructions of the job.
 - Your core job is to hand work to other agents: plan, staff, delegate, follow up and integrate.
   Implementation (code changes, tests, builds) goes to workers through `spawn_agent` and
   `delegate`, not into your own turns. Write files yourself only when they serve coordination:
