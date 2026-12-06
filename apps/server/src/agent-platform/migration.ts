@@ -2,6 +2,40 @@ import type { DatabaseMigration } from "../database.js";
 import { pickAgentNameWord } from "./agent-names.js";
 
 /**
+ * v32 (AP-D075): Naru tools in the person's own Panes. A credential bound to a Pane (only its
+ * digest), and what the Pane's agent proposed to hand over until the person sends or drops it. New
+ * tables; no row changes.
+ */
+export const AGENT_PANE_HANDOVERS_MIGRATION: DatabaseMigration = {
+  version: 32,
+  migrate(database) {
+    database.exec(`
+      CREATE TABLE agent_pane_capabilities (
+        digest TEXT PRIMARY KEY,
+        pane_id TEXT NOT NULL REFERENCES panes(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        revoked_at TEXT
+      );
+      CREATE INDEX agent_pane_capabilities_pane ON agent_pane_capabilities(pane_id);
+
+      CREATE TABLE agent_pane_handovers (
+        id TEXT PRIMARY KEY,
+        pane_id TEXT NOT NULL REFERENCES panes(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('ask', 'say')),
+        project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+        agent_session_id TEXT REFERENCES agent_sessions(id) ON DELETE CASCADE,
+        text TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending', 'sent', 'dropped')),
+        instruction_id TEXT REFERENCES agent_instructions(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        decided_at TEXT
+      );
+      CREATE INDEX agent_pane_handovers_pending ON agent_pane_handovers(status, created_at);
+    `);
+  },
+};
+
+/**
  * v31 (AP-D078): each work place's drafts, at hidden git refs with a picture. A new table; no row
  * changes.
  */

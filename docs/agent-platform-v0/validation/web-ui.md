@@ -788,3 +788,24 @@ sandbox(stand-in Claude SDK와 stand-in Claude TUI)에서 `.local/ap-t22/agent-p
 
 - 못 본 것: 실제 모델 에이전트가 "3번 판으로" 말을 받아 되돌리는 것(AP-T33 2단계 인수). launchd로 도는 운영 Naru에서
   Chrome headless가 뜨는지는 naru-v2 업그레이드 뒤 확인한다.
+
+# AP-T28 첫째 항목 검증: 내 Pane의 Naru 도구 (AP-D075)
+
+- 날짜: 2026-12-07. 격리 UI sandbox와 Playwright Chromium이다. sandbox의 Claude는 MCP를 부르지 않는 대역이라, 화면
+  확인에서는 넘길 글을 sandbox의 버리는 DB에 직접 넣었다. 보내기·고치기·버리기와 오케스트레이터 띄우기는 Naru의 실제
+  경로를 탔다. MCP 프로그램과 socket은 단위·통합 테스트로 확인했다.
+
+| 항목                                                                                                | 근거                         | 상태     |
+| --------------------------------------------------------------------------------------------------- | ---------------------------- | -------- |
+| 사람이 연 Claude Pane 위에 "넘길 글 · sample 프로젝트에 맡기기"와 글, [맡기기]·[고치기]·[버리기]    | 1440 화면                    | **PASS** |
+| [고치기]로 고친 글을 [맡기기]하면 줄이 사라지고 그 글 그대로 맡긴 일이 생기며 오케스트레이터가 생김 | 같은 흐름                    | **PASS** |
+| 이름으로 말하기 줄("sample-…에게 말하기")을 키보드로 [버리기]하면 아무것도 남지 않음                | 같은 흐름                    | **PASS** |
+| 768·360px 가로 넘침 0, 줄 아래 터미널은 그대로                                                      | 화면 두 크기                 | **PASS** |
+| Pane 자격은 도구 셋에만 닿고 에이전트 도구는 없음, 취소·모르는 자격은 거부                          | `agent-pane-tools.test.ts`   | **PASS** |
+| 맡기기·이름으로 말하기는 보내기 전까지 사람 지시가 아님, 두 번 보내기 거부, 버리면 지시 없음        | `agent-pane-tools.test.ts`   | **PASS** |
+| `read_results`가 맡긴 일과 이 Pane이 넘긴 것의 상태·시작한 일을 보여 줌, 한 일의 대화와 결과        | `agent-pane-tools.test.ts`   | **PASS** |
+| MCP 프로그램이 Pane 모드에서 도구 셋만 내놓고 다른 안내, 에이전트 도구 호출은 오류                  | `agent-platform-mcp.test.ts` | **PASS** |
+| 실행할 때만 자격을 만들고 점검에서는 안 만듦, Claude `--mcp-config`(strict 없음), Codex `--config`  | `launch-profiles.test.ts`    | **PASS** |
+| format, lint, typecheck, vitest 전체(1223 통과, 7 skip), build, 재시작을 넣은 fake 인수 전체 통과   | 명령 결과                    | **PASS** |
+
+- 못 본 것: 실제 Claude Code와 Codex가 붙은 Naru 도구를 부르는 것. naru-v2 업그레이드 뒤 사용자의 Pane에서 본다.

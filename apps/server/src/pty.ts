@@ -153,7 +153,7 @@ export class PtySupervisor {
     let codexSessionHookRegistration: CodexSessionHookRegistration | null = null;
     let claudeHookRegistration: CodexSessionHookRegistration | null = null;
     try {
-      launchCommand = this.launchProfiles.resolve(context);
+      launchCommand = this.launchProfiles.resolve(context, "launch");
       if (context.pane.kind === "codex" && this.codexSessionHooks !== undefined) {
         codexSessionHookRegistration = this.codexSessionHooks.register({
           paneId,

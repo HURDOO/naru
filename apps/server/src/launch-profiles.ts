@@ -52,8 +52,19 @@ export interface PaneLaunchCommand {
   readonly launcherEnvironment?: Readonly<Record<string, string>>;
 }
 
+/** A stdio MCP server Naru gives a Pane's agent: Naru's tools for the person's own Pane (AP-D075). */
+export interface NaruMcpServer {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly env: Readonly<Record<string, string>>;
+}
+
 export interface PaneLaunchResolver {
-  resolve(context: PaneContext): PaneLaunchCommand;
+  /**
+   * `launch`: the command is for a process starting now, so Naru may mint what it carries (the
+   * Pane's Naru tools). Without it nothing is minted, e.g. for a check before a launch.
+   */
+  resolve(context: PaneContext, purpose?: "launch"): PaneLaunchCommand;
   /** Checks that a launch could succeed without issuing anything single-use. */
   preflight?(context: PaneContext): void;
 }
@@ -103,6 +114,11 @@ export interface LaunchProfileRegistryOptions {
   readonly now?: () => number;
   readonly agentPanes?: AgentPaneLaunchResolver;
   readonly codexAgentPanes?: CodexAgentPaneLaunchResolver;
+  /**
+   * Naru's tools for the person's own Claude and Codex Panes (AP-D075): the MCP server, with a
+   * credential bound to the Pane, minted at each launch.
+   */
+  readonly personPaneTools?: (paneId: string) => NaruMcpServer | undefined;
 }
 
 export class LaunchProfileRegistry implements PaneLaunchResolver {
@@ -115,6 +131,7 @@ export class LaunchProfileRegistry implements PaneLaunchResolver {
   readonly #now: () => number;
   readonly #agentPanes: AgentPaneLaunchResolver | undefined;
   readonly #codexAgentPanes: CodexAgentPaneLaunchResolver | undefined;
+  readonly #personPaneTools: ((paneId: string) => NaruMcpServer | undefined) | undefined;
   #codexCheckedAt = 0;
 
   constructor(options: LaunchProfileRegistryOptions = {}) {
@@ -127,6 +144,7 @@ export class LaunchProfileRegistry implements PaneLaunchResolver {
     this.#now = options.now ?? Date.now;
     this.#agentPanes = options.agentPanes;
     this.#codexAgentPanes = options.codexAgentPanes;
+    this.#personPaneTools = options.personPaneTools;
   }
 
   preflight(context: PaneContext): void {
@@ -154,8 +172,11 @@ export class LaunchProfileRegistry implements PaneLaunchResolver {
     this.resolve(context);
   }
 
-  resolve(context: PaneContext): PaneLaunchCommand {
+  resolve(context: PaneContext, purpose?: "launch"): PaneLaunchCommand {
     const environment = childEnvironment(this.#environment);
+    // Only a process starting now gets the Pane's Naru tools: their credential is minted here.
+    const paneTools = (): NaruMcpServer | undefined =>
+      purpose === "launch" ? this.#personPaneTools?.(context.pane.id) : undefined;
     if (context.pane.kind === "terminal") {
       if (context.pane.launchProfile !== "shell") {
         throw new AppError("REQUEST_INVALID", 409, "허용되지 않은 터미널 실행 프로필입니다.");
@@ -173,10 +194,30 @@ export class LaunchProfileRegistry implements PaneLaunchResolver {
         throw new AppError("REQUEST_INVALID", 409, "허용되지 않은 Claude Code 실행 프로필입니다.");
       }
       const executable = this.#authenticatedClaude(context, environment);
+      const tools = paneTools();
       const args =
-        this.#claudeActivityHookCommand === undefined
+        this.#claudeActivityHookCommand === undefined && tools === undefined
           ? []
-          : ["--settings", claudeActivityHookSettings(this.#claudeActivityHookCommand)];
+          : [
+              "--settings",
+              personClaudeSettings(this.#claudeActivityHookCommand, tools !== undefined),
+            ];
+      // Added to the person's own MCP servers, not in place of them (no --strict-mcp-config).
+      if (tools !== undefined) {
+        args.push(
+          "--mcp-config",
+          JSON.stringify({
+            mcpServers: {
+              naru: {
+                type: "stdio",
+                command: tools.command,
+                args: [...tools.args],
+                env: { ...tools.env },
+              },
+            },
+          }),
+        );
+      }
       const sessionId = ClaudeSessionIdSchema.safeParse(context.pane.claudeSessionId);
       if (sessionId.success) args.push("--resume", sessionId.data);
       return { file: executable, args, environment };
@@ -203,12 +244,14 @@ export class LaunchProfileRegistry implements PaneLaunchResolver {
     const profile = codexProfile(context.pane.launchProfile);
     const executable = resolveCodexExecutable(this.#codexExecutable, this.#environment);
     this.#ensureCodexAvailable(executable, context.projectPath, environment);
+    const tools = paneTools();
     return {
       file: executable,
       args: codexArguments(
         profile,
         context.pane.codexSessionResumable ? context.pane.codexSessionId : null,
         this.#codexSessionHookCommand,
+        tools === undefined ? [] : codexMcpOverrides(tools),
       ),
       environment,
     };
@@ -331,10 +374,46 @@ function codexProfile(profileId: string): CodexProfileDefinition {
   throw new AppError("CODEX_CONFIG_INVALID", 409, "허용된 Codex 실행 프로필을 찾을 수 없습니다.");
 }
 
+/** Claude flag settings for the person's own Pane: Naru's activity hooks, and its tools allowed. */
+function personClaudeSettings(hookCommand: string | undefined, naruTools: boolean): string {
+  const settings =
+    hookCommand === undefined
+      ? {}
+      : (JSON.parse(claudeActivityHookSettings(hookCommand)) as Record<string, unknown>);
+  // Calling them only proposes: the person sends what they hand over from the bar (AP-D075).
+  return JSON.stringify(
+    naruTools ? { ...settings, permissions: { allow: ["mcp__naru"] } } : settings,
+  );
+}
+
+/** Codex `--config` overrides that add Naru's MCP server for the person's own Pane (AP-D075). */
+function codexMcpOverrides(server: NaruMcpServer): string[] {
+  const toml = (value: string): string => {
+    if (value.length > 4_096 || /[\r\n\0]/.test(value)) {
+      throw new AppError("CODEX_CONFIG_INVALID", 500, "Naru 도구 설정이 올바르지 않습니다.");
+    }
+    return `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+  };
+  const env = Object.entries(server.env)
+    .map(([name, value]) => {
+      if (!/^[A-Z_][A-Z0-9_]*$/.test(name)) {
+        throw new AppError("CODEX_CONFIG_INVALID", 500, "Naru 도구 설정이 올바르지 않습니다.");
+      }
+      return `${name}=${toml(value)}`;
+    })
+    .join(",");
+  return [
+    `mcp_servers.naru.command=${toml(server.command)}`,
+    `mcp_servers.naru.args=[${server.args.map(toml).join(",")}]`,
+    `mcp_servers.naru.env={${env}}`,
+  ];
+}
+
 function codexArguments(
   profile: CodexProfileDefinition,
   codexSessionId: string | null,
   sessionHookCommand: string | undefined,
+  extraConfig: readonly string[] = [],
 ): string[] {
   const args: string[] = [
     "--config",
@@ -352,6 +431,7 @@ function codexArguments(
       args.push("--config", override);
     }
   }
+  for (const override of extraConfig) args.push("--config", override);
   if (codexSessionId !== null) {
     const parsedSessionId = CodexSessionIdSchema.safeParse(codexSessionId);
     if (!parsedSessionId.success) {

@@ -619,3 +619,26 @@ AP-T17의 목록·상세 카드 화면을 Figma 시안 v1 구조로 바꿨다. �
 - web: `DraftStrip.tsx`가 미리보기 줄 아래에 판 사진 줄을 보인다(5초마다 다시 읽음). 하나를 고르면 크게, 둘이면
   나란히 보이고, 별표를 단다. 맨 끝(최신)에 있을 때만 새 판으로 따라간다. 되돌리기 버튼은 없다(AP-D076).
 - 지침: 에이전트는 사람이 판을 가리키면 그 ref에서 작업 자리 파일을 되살리고 미리보기를 다시 띄운다.
+
+### 6.6.10 사람이 직접 연 Pane의 Naru 도구 (AP-T28 첫째 항목, AP-D071, AP-D075)
+
+- 자격: DB v32 `agent_pane_capabilities`(digest만, Pane이 지워지면 함께 지워짐). Core `issuePaneCapability`(사람·Naru),
+  `authenticatePane`, `revokePaneCapabilities`(Naru). 토큰 모양은 에이전트 자격과 같고 다른 표에 있다.
+- 실행: `LaunchProfileRegistry.resolve(context, "launch")`일 때만 `personPaneTools(paneId)`로 자격을 만든다.
+  `"launch"`는 Claude·Codex 통합 port의 `launch()`와 legacy PTY 실행만 넘기고, 점검(`preflight`)은 넘기지 않는다.
+  - Claude(`claude-code`): `--settings`(Naru 활동 hook + `permissions.allow: ["mcp__naru"]`)와 `--mcp-config`
+    (`naru` stdio 서버)를 더한다. `--strict-mcp-config`는 쓰지 않는다.
+  - Codex(`codex-main`·`codex-quick`): `--config mcp_servers.naru.command/args/env`를 `resume` 앞에 더한다.
+  - MCP 서버의 환경은 `NARU_AGENT_SOCKET`, `NARU_AGENT_CAPABILITY`, `NARU_AGENT_TOOLSET=pane`이다. Claude·Codex 자신의
+    환경에는 자격이 없다.
+- MCP와 socket: `agent-mcp-cli`는 `NARU_AGENT_TOOLSET=pane`이면 `paneToolDefinitions()`만 내놓고 다른 안내를 준다.
+  `AgentSocketServer.handle`은 에이전트 자격이 아니면 Pane 자격을 보고, Pane에는 `PANE_TOOLS`만 실행한다.
+- 도구(`pane-tools.ts`): `ask_project`(프로젝트 이름 또는 id, 글), `talk_to_agent`(이름 단어 또는 전체 이름, 글),
+  `read_results`(맡긴 일 목록과 이 Pane이 넘긴 것, 또는 한 일의 대화와 마지막 결과 보고). 앞의 둘은 Core
+  `proposeHandover`로 넘길 글(DB v32 `agent_pane_handovers`, `pending`)만 만든다.
+- 사람의 결정: `GET /api/agent/handovers`(받는 곳 이름을 붙임), `POST /api/agent/handovers/:id/send`(고친 글,
+  idempotency), `POST /api/agent/handovers/:id/drop`. 보내면 Core `sendHandover`가 원문 사람 지시를 만든다(ask는
+  프로젝트 범위, say는 그 에이전트 범위). route는 ask에 오케스트레이터가 없으면 그 Pane의 runtime으로 등록해 띄우고,
+  꺼진 대상은 다시 띄운다.
+- web: `pane-handovers.tsx`가 3초마다 읽고, `WorkspaceLayout`의 `paneBanner`가 Claude·Codex Pane의 터미널 위에
+  `HandoverBar`를 보인다. 터미널은 그 아래에서 그대로 쓴다.

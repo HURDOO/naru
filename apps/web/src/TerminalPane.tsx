@@ -75,6 +75,11 @@ interface TerminalPaneProps {
    */
   cover?: ReactNode;
   /**
+   * Shown above the terminal, which stays usable below it: what the Pane's agent proposed to hand
+   * over to Naru, for the person to send, edit or drop (AP-D075).
+   */
+  banner?: ReactNode;
+  /**
    * Naru starts new runtimes in this Pane on its own (an agent's runner and TUI, AP-D011): attach
    * to the next one when the Pane runs again, without a reload.
    */
@@ -142,6 +147,7 @@ export function TerminalPane({
   screenReaderMode,
   toolbarExtras,
   cover = null,
+  banner = null,
   followRuntime = false,
   onActivate,
   onFocus,
@@ -1815,6 +1821,7 @@ export function TerminalPane({
         Alt와 특수키 도구 및 한글 보조 입력을 사용할 수 있습니다. 출력을 길게 누르거나 선택 도구로
         범위를 지정한 뒤 복사하거나 클립보드 내용을 붙여넣을 수 있습니다.
       </p>
+      {!covered && banner}
       <div className="pane-body">
         <div
           className={`terminal-host ${controlsPane ? "is-controller" : "is-observer"}`}

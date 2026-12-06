@@ -60,6 +60,7 @@ import type {
   JobMessage,
   WorkPreview,
   WorkDraft,
+  PaneHandover,
   JobReport,
   Plan,
   ProjectStall,
@@ -165,6 +166,12 @@ export interface JobConversation {
   readonly recipientAgentSessionIds: readonly string[];
   /** The agents named above, including cleaned-up ones. */
   readonly agents: readonly AgentSession[];
+}
+
+/** A handover waiting over the person's Pane, with whom it goes to as they read it (AP-D075). */
+export interface PaneHandoverView extends PaneHandover {
+  /** The project, or the agent's `project-word`. */
+  readonly to: string;
 }
 
 /**
@@ -776,6 +783,26 @@ export class NaruApi {
   }
 
   /** The person asks the job's orchestrators for its result report again (AP-D052). */
+  /** What the agents in the person's own Panes proposed to hand over, waiting (AP-D075). */
+  handovers(): Promise<{ handovers: PaneHandoverView[] }> {
+    return this.#request(`/api/agent/handovers`);
+  }
+
+  /** The person sends a handover as written or edited: it becomes their own words. */
+  sendHandover(handoverId: string, text: string): Promise<unknown> {
+    return this.#agentWrite(`/api/agent/handovers/${handoverId}/send`, {
+      text,
+      idempotencyKey: key(),
+    });
+  }
+
+  /** The person drops a handover; nothing of it is recorded. */
+  dropHandover(handoverId: string): Promise<unknown> {
+    return this.#agentWrite(`/api/agent/handovers/${handoverId}/drop`, {
+      idempotencyKey: key(),
+    });
+  }
+
   /** A work place's drafts, oldest first (AP-D078). */
   drafts(workProjectId: string): Promise<{ drafts: WorkDraft[] }> {
     return this.#request(`/api/agent/drafts?workProjectId=${encodeURIComponent(workProjectId)}`);

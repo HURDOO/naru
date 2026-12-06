@@ -21,7 +21,12 @@ import { NaruCodexIntegration } from "./integrations/codex/port.js";
 import { NaruClaudeIntegration } from "./integrations/claude/port.js";
 import { CodexIntegrationServer } from "./integrations/codex/server.js";
 import { AgentPlatformCore } from "./agent-platform/core.js";
-import { AgentSocketServer } from "./agent-platform/agent-socket.js";
+import {
+  AgentSocketServer,
+  NARU_AGENT_CAPABILITY_ENV,
+  NARU_AGENT_SOCKET_ENV,
+  NARU_AGENT_TOOLSET_ENV,
+} from "./agent-platform/agent-socket.js";
 import { OrchestratorWakeups } from "./agent-platform/wakeups.js";
 import { ClaudeAgentPanes } from "./agent-runtime/claude/agent-panes.js";
 import { CodexAgentPanes } from "./agent-runtime/codex/agent-panes.js";
@@ -120,6 +125,26 @@ if (sessionRuntime.owner === "durable-host") {
     claudeActivityHookCommand: CLAUDE_ACTIVITY_HOOK_COMMAND,
     ...(agentPanes === undefined ? {} : { agentPanes }),
     ...(codexAgentPanes === undefined ? {} : { codexAgentPanes }),
+    // Naru's three tools in the person's own Claude and Codex Panes (AP-D075).
+    ...(agentPlatform === undefined || agentSocket === undefined
+      ? {}
+      : {
+          personPaneTools: (paneId: string) => {
+            const { node, entries } = agentProcessEntries(config.environment === "production");
+            return {
+              command: node.file,
+              args: [...node.args, entries.mcp],
+              env: {
+                [NARU_AGENT_SOCKET_ENV]: agentSocket.socketPath,
+                [NARU_AGENT_CAPABILITY_ENV]: agentPlatform.issuePaneCapability(
+                  { kind: "system" },
+                  paneId,
+                ),
+                [NARU_AGENT_TOOLSET_ENV]: "pane",
+              },
+            };
+          },
+        }),
   });
   const codexIntegration = new NaruCodexIntegration(repository, sessionRuntime, launchProfiles);
   const claudeIntegration =

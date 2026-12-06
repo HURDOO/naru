@@ -61,6 +61,8 @@ interface WorkspaceLayoutProps {
   paneExtras?: (pane: Pane) => ReactNode;
   /** What to show over a terminal Pane instead of it: an agent's conversation (AP-D028). */
   paneCover?: (pane: Pane) => ReactNode;
+  /** Above a terminal Pane, which stays usable: what its agent proposed to hand over (AP-D075). */
+  paneBanner?: (pane: Pane) => ReactNode;
   /** A managed agent's Pane, where Naru starts new runtimes on its own (AP-D039). */
   agentPane?: (pane: Pane) => boolean;
   renderSlot?: (slot: WorkspaceViewSlotNode) => ReactNode;
@@ -392,6 +394,7 @@ function PaneSurface(props: WorkspaceLayoutProps & { pane: Pane }): React.JSX.El
         screenReaderMode={props.screenReaderMode}
         toolbarExtras={toolbar}
         cover={cover}
+        banner={props.paneBanner?.(props.pane) ?? null}
         followRuntime={props.agentPane?.(props.pane) ?? false}
         onActivate={() => props.onActivate(props.pane.id)}
         onFocus={() => props.onFocus(props.pane.id)}

@@ -54,6 +54,7 @@ import type { AgentBoard } from "./api";
 import { WorkspaceLayout } from "./WorkspaceLayout";
 import { AgentPaneCover, AgentViewSwitch, WorkspaceAgents } from "./AgentPane";
 import { useAgentPanes } from "./agent-pane-views";
+import { useHandoverBanner } from "./pane-handovers";
 import { PANE_DRAG_TYPE, startPaneDrag } from "./pane-drag";
 import "./workspace-screen.css";
 
@@ -638,6 +639,7 @@ function ViewStage(
   },
 ): React.JSX.Element {
   const agentPanes = useAgentPanes();
+  const handoverBanner = useHandoverBanner(props.api, props.mutationAllowed);
   const { view, actions, editing } = props;
   const panes = props.workspace.panes;
   const shown = viewPaneIds(view.layout)
@@ -915,6 +917,7 @@ function ViewStage(
             splitEnabled={arrangement === null}
             paneTitle={props.nameOf}
             paneCover={(pane) => (agentPanes.covered(pane) ? <AgentPaneCover pane={pane} /> : null)}
+            paneBanner={handoverBanner}
             agentPane={(pane) => agentPanes.agentFor(pane) !== undefined}
             paneExtras={(pane) => (
               <PaneHeaderExtras
@@ -1132,6 +1135,7 @@ function PaneStage(
   },
 ): React.JSX.Element {
   const agentPanes = useAgentPanes();
+  const handoverBanner = useHandoverBanner(props.api, props.mutationAllowed);
   const { pane } = props;
   const owner = props.ownerFor(pane);
   const layout = useMemo(() => viewPaneNode(pane.id), [pane.id]);
@@ -1177,6 +1181,7 @@ function PaneStage(
           paneCover={(target) =>
             agentPanes.covered(target) ? <AgentPaneCover pane={target} /> : null
           }
+          paneBanner={handoverBanner}
           agentPane={(target) => agentPanes.agentFor(target) !== undefined}
           paneExtras={() => (
             <PaneHeaderExtras

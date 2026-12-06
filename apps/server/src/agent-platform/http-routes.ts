@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -18,6 +19,7 @@ import {
   ResolveHandoffRequestSchema,
   SetAgentHoldRequestSchema,
   SetProcessHoldRequestSchema,
+  SendHandoverRequestSchema,
   type Actor,
   type AgentApprovalDecision,
   type AgentRuntimeState,
@@ -366,6 +368,83 @@ export function registerAgentPlatformRoutes(
     const { id } = IdParamsSchema.parse(request.params);
     IdempotentRequestSchema.parse(request.body);
     return requirePreviews().stop(id);
+  });
+
+  /** What the agents in the person's own Panes proposed to hand over, waiting (AP-D075). */
+  app.get("/api/agent/handovers", (request) => {
+    guards.requireSession(request);
+    const projects = new Map(
+      core.listProjects(HUMAN).map((project) => [project.projectId, project.name]),
+    );
+    // Who it goes to, as the person reads it: the project, or the agent's `project-word`.
+    const to = (handover: { projectId: string | null; agentSessionId: string | null }) => {
+      const project = projects.get(handover.projectId ?? "") ?? "";
+      if (handover.agentSessionId === null) return project;
+      const word = core.getAgentSession(HUMAN, handover.agentSessionId).nameWord;
+      return word ? `${project}-${word}` : project;
+    };
+    return {
+      handovers: core
+        .listPendingHandovers(HUMAN)
+        .map((handover) => ({ ...handover, to: to(handover) })),
+    };
+  });
+
+  /**
+   * The person sends a handover from the bar over their Pane, as written or edited. A goal for a
+   * project needs its orchestrator running, as the control room's 맡기기 does; words to an agent
+   * that is down start it again.
+   */
+  app.post("/api/agent/handovers/:id/send", async (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    const input = SendHandoverRequestSchema.parse(request.body);
+    const runtimeKind = core.handoverRuntime(HUMAN, id);
+    const sent = core.sendHandover(
+      { actor: HUMAN, idempotencyKey: input.idempotencyKey },
+      { handoverId: id, text: input.text },
+    );
+    const control = runtime;
+    if (control !== undefined) {
+      const { handover } = sent;
+      let target =
+        handover.kind === "ask"
+          ? core.leadProjectOrchestrator(handover.projectId!)
+          : core.getAgentSession(HUMAN, handover.agentSessionId!);
+      if (handover.kind === "ask" && (target === null || target.retiredAt)) {
+        target = core.registerAgentSession(
+          { actor: HUMAN, idempotencyKey: randomUUID() },
+          {
+            projectId: handover.projectId,
+            role: "project-orchestrator",
+            runtime: runtimeKind,
+            native: false,
+            observation: "transcript",
+            conversationWriter: "orchestrator",
+          },
+        );
+      }
+      if (
+        target !== null &&
+        !target.retiredAt &&
+        (target.status === "stopped" ||
+          target.status === "failed" ||
+          target.status === "unknown" ||
+          target.status === "starting")
+      ) {
+        const id = target.id;
+        await runtimeCall(() => control.launch(id, {})).catch(() => undefined);
+      }
+    }
+    return sent;
+  });
+
+  /** The person drops a handover; nothing of it becomes their words. */
+  app.post("/api/agent/handovers/:id/drop", (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    IdempotentRequestSchema.parse(request.body);
+    return core.dropHandover(HUMAN, id);
   });
 
   /** A work place's drafts, oldest first (AP-D078). */

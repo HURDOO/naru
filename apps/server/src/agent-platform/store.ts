@@ -20,6 +20,7 @@ import {
   type SharedProcess,
   type WorkPreview,
   type WorkDraft,
+  type PaneHandover,
   type HandoffReceipt,
   HandoffPayloadSchema,
   HandoffResolutionSchema,
@@ -1434,6 +1435,104 @@ export class AgentPlatformStore {
     ).map((json) => JobReportSchema.parse(JSON.parse(json)));
   }
 
+  // Naru tools in the person's own Panes (AP-D075) ----------------------------------------------
+
+  insertPaneCapability(digest: string, paneId: string, createdAt: string): void {
+    this.#database
+      .prepare("INSERT INTO agent_pane_capabilities (digest, pane_id, created_at) VALUES (?, ?, ?)")
+      .run(digest, paneId, createdAt);
+  }
+
+  /** The Pane a credential is bound to, while neither it nor its Pane is gone. */
+  findPaneByCapability(digest: string): string | null {
+    const row = this.#database
+      .prepare(
+        `SELECT c.pane_id FROM agent_pane_capabilities AS c JOIN panes AS p ON p.id = c.pane_id
+         WHERE c.digest = ? AND c.revoked_at IS NULL`,
+      )
+      .get(digest) as { pane_id: string } | undefined;
+    return row?.pane_id ?? null;
+  }
+
+  /** A Pane's kind, for the runtime its handovers' orchestrator starts with. */
+  getPaneKind(paneId: string): string | null {
+    const row = this.#database.prepare("SELECT kind FROM panes WHERE id = ?").get(paneId) as
+      { kind: string } | undefined;
+    return row?.kind ?? null;
+  }
+
+  revokePaneCapabilities(paneId: string, at: string): void {
+    this.#database
+      .prepare(
+        "UPDATE agent_pane_capabilities SET revoked_at = ? WHERE pane_id = ? AND revoked_at IS NULL",
+      )
+      .run(at, paneId);
+  }
+
+  insertHandover(handover: PaneHandover): void {
+    this.#database
+      .prepare(
+        `INSERT INTO agent_pane_handovers (
+           id, pane_id, kind, project_id, agent_session_id, text, status, instruction_id,
+           created_at, decided_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        handover.id,
+        handover.paneId,
+        handover.kind,
+        handover.projectId,
+        handover.agentSessionId,
+        handover.text,
+        handover.status,
+        handover.instructionId,
+        handover.createdAt,
+        handover.decidedAt,
+      );
+  }
+
+  getHandover(id: string): PaneHandover | null {
+    const row = this.#database
+      .prepare("SELECT * FROM agent_pane_handovers WHERE id = ?")
+      .get(id) as HandoverRow | undefined;
+    return row === undefined ? null : handoverFromRow(row);
+  }
+
+  /** Pending handovers of every Pane, or a Pane's latest ones, oldest first. */
+  listHandovers(filter: { readonly pending: true } | { readonly paneId: string }): PaneHandover[] {
+    const rows =
+      "pending" in filter
+        ? this.#database
+            .prepare(
+              "SELECT * FROM agent_pane_handovers WHERE status = 'pending' ORDER BY created_at",
+            )
+            .all()
+        : this.#database
+            .prepare(
+              `SELECT * FROM (SELECT * FROM agent_pane_handovers WHERE pane_id = ?
+               ORDER BY created_at DESC LIMIT 20) ORDER BY created_at`,
+            )
+            .all(filter.paneId);
+    return (rows as HandoverRow[]).map(handoverFromRow);
+  }
+
+  decideHandover(
+    id: string,
+    decision: {
+      readonly status: "sent" | "dropped";
+      readonly text: string;
+      readonly instructionId: string | null;
+      readonly at: string;
+    },
+  ): void {
+    this.#database
+      .prepare(
+        `UPDATE agent_pane_handovers SET status = ?, text = ?, instruction_id = ?, decided_at = ?
+         WHERE id = ? AND status = 'pending'`,
+      )
+      .run(decision.status, decision.text, decision.instructionId, decision.at, id);
+  }
+
   // Work place drafts (AP-D078) ---------------------------------------------------------------
 
   insertDraft(draft: WorkDraft & { readonly tree: string }): void {
@@ -2103,6 +2202,34 @@ function agentSessionFromRow(row: AgentSessionRow): AgentSession {
     nameWord: row.name_word,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+interface HandoverRow {
+  id: string;
+  pane_id: string;
+  kind: "ask" | "say";
+  project_id: string | null;
+  agent_session_id: string | null;
+  text: string;
+  status: "pending" | "sent" | "dropped";
+  instruction_id: string | null;
+  created_at: string;
+  decided_at: string | null;
+}
+
+function handoverFromRow(row: HandoverRow): PaneHandover {
+  return {
+    id: row.id,
+    paneId: row.pane_id,
+    kind: row.kind,
+    projectId: row.project_id,
+    agentSessionId: row.agent_session_id,
+    text: row.text,
+    status: row.status,
+    instructionId: row.instruction_id,
+    createdAt: row.created_at,
+    decidedAt: row.decided_at,
   };
 }
 

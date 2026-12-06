@@ -743,6 +743,34 @@ export const WorkPreviewSchema = z.strictObject({
 export type WorkPreview = z.infer<typeof WorkPreviewSchema>;
 
 /**
+ * What the agent in the person's own Claude or Codex Pane proposes to hand over (AP-D075): a goal
+ * for a project (`ask`) or words to an agent by its name (`say`). Nothing is recorded as the
+ * person's words until the person sends it from the bar over that Pane; they may edit it first.
+ */
+export const PaneHandoverSchema = z.strictObject({
+  id: Id,
+  paneId: Id,
+  kind: z.enum(["ask", "say"]),
+  /** `ask`: the project given the goal. `say`: the agent's project. */
+  projectId: Id.nullable(),
+  /** `say`: the agent spoken to. */
+  agentSessionId: Id.nullable(),
+  text: z.string().trim().min(1).max(NARU_AGENT_LIMITS.instructionCharacters),
+  status: z.enum(["pending", "sent", "dropped"]),
+  /** The person's words it became once sent. */
+  instructionId: Id.nullable(),
+  createdAt: Timestamp,
+  decidedAt: Timestamp.nullable(),
+});
+export type PaneHandover = z.infer<typeof PaneHandoverSchema>;
+
+export const SendHandoverRequestSchema = z.strictObject({
+  /** The text as the person sends it, edited or not. */
+  text: z.string().trim().min(1).max(NARU_AGENT_LIMITS.instructionCharacters),
+  idempotencyKey: IdempotencyKeySchema,
+});
+
+/**
  * One draft of a work place (AP-D063, AP-D078): its files at a hidden git ref, taken when an agent
  * that works there ended a turn and the files changed, with a picture of its preview.
  */

@@ -203,6 +203,38 @@ describe("Agent Platform socket and MCP bin", () => {
     });
   });
 
+  it("serves the person's own Pane only its three tools over stdio (AP-D075)", async () => {
+    const fixture = await platform();
+    const mcp = startMcp(fixture.server.socketPath, fixture.paneToken(), "pane");
+    const init = (await mcp.request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "fixture", version: "0" },
+    })) as { result: { instructions: string } };
+    expect(init.result.instructions).toContain("ask_project");
+    mcp.notify("notifications/initialized");
+    const listed = (await mcp.request("tools/list", {})) as {
+      result: { tools: { name: string }[] };
+    };
+    expect(listed.result.tools.map((tool) => tool.name)).toEqual([
+      "ask_project",
+      "talk_to_agent",
+      "read_results",
+    ]);
+    const asked = (await mcp.request("tools/call", {
+      name: "ask_project",
+      arguments: { project: "mcp", text: "태그 페이지를 만들어 줘" },
+    })) as { result: { content: { text: string }[]; isError?: boolean } };
+    expect(asked.result.isError).toBeUndefined();
+    expect(JSON.parse(asked.result.content[0]!.text)).toMatchObject({ status: "pending" });
+    // An agent's tool is not there, whatever the Pane's agent asks for.
+    const refused = (await mcp.request("tools/call", {
+      name: "delegate",
+      arguments: {},
+    })) as { result: { isError?: boolean } };
+    expect(refused.result.isError).toBe(true);
+  });
+
   it("serves MCP over stdio and records delegations under the bound orchestrator", async () => {
     const fixture = await platform();
     const mcp = startMcp(fixture.server.socketPath, fixture.orchestratorToken);
@@ -307,13 +339,26 @@ async function platform() {
     goalId,
     orchestratorToken: core.issueAgentCapability(HUMAN, orchestrator),
     workerToken: core.issueAgentCapability(HUMAN, worker),
+    /** The person's own Claude Pane with Naru's tools (AP-D075). */
+    paneToken: () => {
+      const workspace = repository.getWorkspace(project.id);
+      const pane = repository.createPane(project.id, {
+        kind: "claude",
+        workspaceVersion: workspace.version,
+        targetPaneId: workspace.panes[0]?.id ?? null,
+        direction: "horizontal",
+      });
+      return core.issuePaneCapability({ kind: "system" }, pane.id);
+    },
   };
 }
 
-function startMcp(socketPath: string, capability: string | undefined) {
+function startMcp(socketPath: string, capability: string | undefined, toolset?: "pane") {
   const environment: NodeJS.ProcessEnv = { ...process.env, [NARU_AGENT_SOCKET_ENV]: socketPath };
   if (capability === undefined) delete environment[NARU_AGENT_CAPABILITY_ENV];
   else environment[NARU_AGENT_CAPABILITY_ENV] = capability;
+  if (toolset === undefined) delete environment.NARU_AGENT_TOOLSET;
+  else environment.NARU_AGENT_TOOLSET = toolset;
   const child = spawn(
     process.execPath,
     ["--import", "tsx", join(process.cwd(), "apps/server/src/agent-mcp-cli.ts")],

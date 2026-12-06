@@ -15,6 +15,10 @@ import type { AgentPlatformErrorCode } from "@naru/contracts/naru-agent/v1";
 import { AppError } from "../errors.js";
 import { AgentPlatformError, type AgentPlatformCore } from "./core.js";
 import { AGENT_TOOLS, HOOK_TOOLS, type AgentToolRuntime } from "./tools.js";
+import { PANE_TOOLS, type PaneTool } from "./pane-tools.js";
+
+/** `pane`: the MCP server of the person's own Pane lists only the Pane tools (AP-D075). */
+export const NARU_AGENT_TOOLSET_ENV = "NARU_AGENT_TOOLSET";
 
 /**
  * Owner-only UDS through which the per-session MCP bin reaches AgentPlatformCore (AP-D004). The
@@ -141,18 +145,26 @@ export class AgentSocketServer {
     const parsed = AgentSocketRequestSchema.safeParse(input);
     if (!parsed.success) return failure("INVALID", "The request envelope is invalid.");
     const actor = this.#core.authenticateAgent(parsed.data.capability);
-    if (actor === null) return failure("DENIED", "The agent capability was not accepted.");
-    const tool = [...AGENT_TOOLS, ...HOOK_TOOLS].find(
-      (candidate) => candidate.name === parsed.data.tool,
-    );
+    // The person's own Pane reaches only its few tools, never an agent's (AP-D075).
+    const paneId = actor === null ? this.#core.authenticatePane(parsed.data.capability) : null;
+    if (actor === null && paneId === null) {
+      return failure("DENIED", "The agent capability was not accepted.");
+    }
+    const tool =
+      actor !== null
+        ? [...AGENT_TOOLS, ...HOOK_TOOLS].find((candidate) => candidate.name === parsed.data.tool)
+        : PANE_TOOLS.find((candidate) => candidate.name === parsed.data.tool);
     if (tool === undefined) return failure("UNKNOWN_TOOL", "No such Naru tool.");
     try {
-      const result: unknown = await tool.run(
-        this.#core,
-        actor,
-        parsed.data.arguments,
-        this.#runtime,
-      );
+      const result: unknown =
+        actor !== null
+          ? await (tool as (typeof AGENT_TOOLS)[number]).run(
+              this.#core,
+              actor,
+              parsed.data.arguments,
+              this.#runtime,
+            )
+          : await (tool as PaneTool).run(this.#core, paneId!, parsed.data.arguments);
       return { version: 1, ok: true, result };
     } catch (error) {
       if (error instanceof AgentPlatformError) return failure(error.code, error.message);

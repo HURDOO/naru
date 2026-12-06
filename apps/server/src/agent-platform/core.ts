@@ -24,6 +24,7 @@ import {
   type HandoffPayload,
   type Instruction,
   type InstructionReceipt,
+  type PaneHandover,
   type HandoffReceipt,
   type InstructionScope,
   type IntentContract,
@@ -1581,6 +1582,184 @@ export class AgentPlatformCore {
   }
 
   /** Resolves a presented capability to its agent actor, or null when unknown, revoked or ended. */
+  // Naru tools in the person's own Panes (AP-D075) ----------------------------------------------
+
+  /**
+   * A credential for the Naru tools of the person's own Claude or Codex Pane, minted when Naru
+   * launches it. It reaches only the Pane tools, never an agent's.
+   */
+  issuePaneCapability(actor: Actor, paneId: string): string {
+    if (actor.kind === "agent") {
+      throw new AgentPlatformError("AGENT_ROLE_DENIED", "Agents cannot mint capabilities.");
+    }
+    const token = randomBytes(32).toString("base64url");
+    this.#store.insertPaneCapability(capabilityDigest(token), paneId, this.#timestamp());
+    return token;
+  }
+
+  /** The Pane a credential belongs to, or null. */
+  authenticatePane(token: string): string | null {
+    if (!CAPABILITY_PATTERN.test(token)) return null;
+    return this.#store.findPaneByCapability(capabilityDigest(token));
+  }
+
+  revokePaneCapabilities(actor: Actor, paneId: string): void {
+    this.#requireSystem(actor);
+    this.#store.revokePaneCapabilities(paneId, this.#timestamp());
+  }
+
+  /**
+   * The agent in the person's Pane proposes to hand over (AP-D075): a goal for a project, or words
+   * to an agent by its name. It waits over that Pane until the person sends, edits or drops it.
+   */
+  proposeHandover(
+    paneId: string,
+    input:
+      | { readonly kind: "ask"; readonly project: string; readonly text: string }
+      | { readonly kind: "say"; readonly agent: string; readonly text: string },
+  ): PaneHandover {
+    const text = input.text.trim();
+    if (text === "")
+      throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Nothing to hand over.");
+    let projectId: string;
+    let agentSessionId: string | null = null;
+    if (input.kind === "ask") {
+      projectId = this.#projectNamed(input.project);
+    } else {
+      const agent = this.#requireAgentSession(this.resolveAgentReference(HUMAN_ACTOR, input.agent));
+      if (agent.retiredAt || agent.projectId === null) {
+        throw new AgentPlatformError("AGENT_NOT_FOUND", `No live agent is named ${input.agent}.`);
+      }
+      agentSessionId = agent.id;
+      projectId = agent.projectId;
+    }
+    const handover: PaneHandover = {
+      id: this.#newId(),
+      paneId,
+      kind: input.kind,
+      projectId,
+      agentSessionId,
+      text,
+      status: "pending",
+      instructionId: null,
+      createdAt: this.#timestamp(),
+      decidedAt: null,
+    };
+    this.#store.insertHandover(handover);
+    return handover;
+  }
+
+  /** A connected project by its name (any case) or id; Naru's worktrees are not projects. */
+  #projectNamed(reference: string): string {
+    const projects = this.#store
+      .listProjects()
+      .filter((project) => this.#store.getWorktree(project.id) === null);
+    const wanted = reference.trim().toLowerCase();
+    const found = projects.filter(
+      (project) => project.id === reference || project.name.toLowerCase() === wanted,
+    );
+    if (found.length !== 1) {
+      throw new AgentPlatformError(
+        "AGENT_NOT_FOUND",
+        `No single project is named ${reference}. Projects: ${projects.map((item) => item.name).join(", ")}.`,
+      );
+    }
+    return found[0]!.id;
+  }
+
+  /** What a Pane handed over lately, with what became of it, for its agent. */
+  listPaneHandovers(paneId: string): PaneHandover[] {
+    return this.#store.listHandovers({ paneId });
+  }
+
+  /** Everything waiting over the person's Panes. */
+  listPendingHandovers(actor: Actor): PaneHandover[] {
+    this.#requireHuman(actor);
+    return this.#store.listHandovers({ pending: true });
+  }
+
+  /** The runtime of the Pane a handover came from: an orchestrator it needs starts with it. */
+  handoverRuntime(actor: Actor, handoverId: string): "claude" | "codex" {
+    this.#requireHuman(actor);
+    const handover = this.#store.getHandover(handoverId);
+    return handover !== null && this.#store.getPaneKind(handover.paneId) === "codex"
+      ? "codex"
+      : "claude";
+  }
+
+  /**
+   * The person sends a handover from the bar over their Pane, as written or edited: it becomes
+   * their own words, verbatim (AP-D002). A goal for a project starts a job; words to an agent
+   * are addressed to it.
+   */
+  sendHandover(
+    context: CommandContext,
+    input: { readonly handoverId: string; readonly text: string },
+  ): { readonly handover: PaneHandover; readonly instruction: Instruction } {
+    this.#requireHuman(context.actor);
+    return this.#command(
+      context,
+      "handover.send",
+      input,
+      "instruction",
+      (events) => {
+        const handover = this.#requirePendingHandover(input.handoverId);
+        const scope: InstructionScope =
+          handover.kind === "ask"
+            ? { kind: "project", projectId: handover.projectId! }
+            : {
+                kind: "agent",
+                projectId: handover.projectId,
+                agentSessionId: handover.agentSessionId!,
+              };
+        this.#assertScope(scope);
+        const instruction = this.#instruction({
+          scope,
+          author: { kind: "human" },
+          channel: "naru-ui",
+          originUserInstructionId: null,
+          supersedesId: null,
+          verbatim: input.text.trim(),
+        });
+        events.push(instructionCreated(instruction));
+        this.#store.decideHandover(handover.id, {
+          status: "sent",
+          text: input.text.trim(),
+          instructionId: instruction.id,
+          at: this.#timestamp(),
+        });
+        return instruction.id;
+      },
+      (id) => {
+        const instruction = this.#requireInstruction(id);
+        const handover = this.#store.getHandover(input.handoverId)!;
+        return { handover, instruction };
+      },
+    );
+  }
+
+  /** The person drops a handover: nothing of it is recorded as their words. */
+  dropHandover(actor: Actor, handoverId: string): PaneHandover {
+    this.#requireHuman(actor);
+    const handover = this.#requirePendingHandover(handoverId);
+    this.#store.decideHandover(handover.id, {
+      status: "dropped",
+      text: handover.text,
+      instructionId: null,
+      at: this.#timestamp(),
+    });
+    return this.#store.getHandover(handover.id)!;
+  }
+
+  #requirePendingHandover(handoverId: string): PaneHandover {
+    const handover = this.#store.getHandover(handoverId);
+    if (handover === null) throw notFound("handover");
+    if (handover.status !== "pending") {
+      throw new AgentPlatformError("AGENT_INVALID_STATE", "It was already sent or dropped.");
+    }
+    return handover;
+  }
+
   authenticateAgent(token: string): Actor | null {
     if (!CAPABILITY_PATTERN.test(token)) return null;
     // Lookup is by SHA-256 digest of a 256-bit token, so timing reveals nothing useful.

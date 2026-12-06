@@ -87,7 +87,7 @@ export class NaruClaudeIntegration implements NaruClaudeIntegrationPort {
 
   launch(bootstrap: string): ClaudeLaunchPlan {
     const verified = this.#verify(bootstrap, "launch");
-    const command = this.launchProfiles.resolve(this.#requireClaudePane(verified.paneId));
+    const command = this.launchProfiles.resolve(this.#requireClaudePane(verified.paneId), "launch");
     if (
       !this.repository.claimIntegrationLaunch(
         verified.bindingId,
