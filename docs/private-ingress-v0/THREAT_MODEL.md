@@ -105,3 +105,37 @@ PI-01 contract tests prove schema shape, mode separation, generic accepted/rejec
 redaction, and deterministic intent digest behavior. They do not prove interface ownership, DNS,
 TLS validity, socket enforcement, browser authentication, PTY continuity, or production safety.
 Those claims require PI-02 through PI-09 and their explicit production approval gates.
+
+## 8. Preview entrance (PI-D021)
+
+A preview listener serves content the owner did not author line by line: a development server, often
+one an agent just wrote. That content runs in the browser on an origin that shares the canonical
+hostname, so cookies are not separated by the browser. Ports do not isolate cookies.
+
+```text
+canonical Origin page (Naru)
+  -> POST /_gateway/preview/tickets (session + CSRF + exact Origin)
+  -> credentialless, sandboxed iframe on the preview origin
+  -> GET /_gateway/preview/enter (one-time ticket -> port-scoped preview cookie)
+  -> Gateway: preview cookie only, principal origin = preview origin, previewBinding
+  -> exact loopback app upstream at /_gateway/preview/<path>
+  -> app relay -> an HTTP server on this computer
+```
+
+| Threat                                                                 | Required control                                                                                                                                                      | Owner            |
+| ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| The Gateway session cookie reaches preview content                     | The browser sends it to every port of the hostname; the preview entrance never authenticates with it and removes it, and the app embeds only a `credentialless` frame | Gateway/app      |
+| Preview content calls the app API with the owner's principal           | Preview requests reach the upstream only under `/_gateway/preview` with `origin` set to the preview origin; a verifier expecting the canonical Origin rejects them    | Gateway/app      |
+| Preview content sends same-site requests to the canonical entrance     | Exact Origin for unsafe HTTP and WebSocket as before; non-navigation `Sec-Fetch-Site: same-site` or `cross-site` requests are refused when preview ports exist        | Gateway          |
+| Preview content obtains or replays an entry ticket                     | Tickets are minted only for an authenticated canonical-Origin request with CSRF, bound to one preview port, single use, 30 seconds, never sent upstream               | Gateway          |
+| A preview session outlives the owner's session                         | Every preview request rechecks the parent Gateway session; logout, revocation, expiry and restart end it                                                              | Gateway          |
+| The upstream sets or overwrites a Gateway-owned cookie                 | `__Host-` names, `HttpOnly`; Gateway-owned names are stripped from upstream requests and from upstream `Set-Cookie` on both entrances                                 | Gateway          |
+| Another site frames the preview or the preview frames the app          | Preview responses carry `frame-ancestors <canonical Origin>`; the canonical entrance keeps `frame-ancestors 'none'`                                                   | Gateway/app      |
+| A preview port is opened as a way around source admission or TLS       | Preview listeners reuse the canonical address, TLS material and lifecycle, source admission and limits; none of them is configurable per port                         | Gateway          |
+| A stale frame shows a different server than the address it displays    | The app rebinds a slot with a new `previewBinding` and refuses requests whose signed binding is not current                                                           | app              |
+| The relay becomes a proxy to other machines                            | The app relays only to HTTP servers on loopback or on an address currently assigned to a local interface, never to its own port                                       | app              |
+| Preview traffic exhausts the assertion replay cache of the app API     | The app keeps a separate replay store for preview principals                                                                                                          | app              |
+| A Gateway that does not know `previewPorts` starts without the control | Strict config schema: an older Gateway rejects the field; distribution renders it only with a supporting artifact                                                     | Gateway/distrib. |
+
+Out of scope for this control set: the content of the development server itself. It is the owner's
+or an agent's code and already runs with the owner's shell permissions on the computer.

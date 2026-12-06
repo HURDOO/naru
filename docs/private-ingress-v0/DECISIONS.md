@@ -227,3 +227,56 @@
 - migration: 이번 local-only cutover에서만 private admission을 만들고 검증한다. 실제 repository
   path, Origin, listener, source address와 TLS reference는 source·fixture·로그에 기록하지 않는다.
   Remote 추가·push, DNS·VPN·certificate 변경과 legacy 정리는 수행하지 않는다.
+
+## PI-D021. 미리보기 출입구는 canonical listener에서 파생한 보조 listener다
+
+- 상태: accepted (2026-12-06, 사용자 결정 "2번 방향이 맞는거같아"). 구현·격리 검증(2026-12-06), primary
+  Gateway 반영(2026-12-07, 테스트 앱용 미리보기 port). 브라우저 Pane(T37)을 위한 변경이다. 브라우저 Pane의 Naru
+  쪽과 그 결정 AP-D054, 이 출입구의 Task는 `upgrade/orchestration` branch에 있고, 이 branch에는 Gateway 쪽만
+  있다.
+- 배경: 브라우저 Pane은 이 컴퓨터의 HTTP 개발 서버를 Naru 화면 안의 iframe으로 보여 준다. HTTPS 화면은 HTTP
+  iframe을 열 수 없고, canonical Origin의 경로 아래로 중계하면 개발 서버 페이지가 Naru와 같은 출처가 된다.
+  그래서 같은 hostname의 다른 port, 곧 다른 출처가 필요하다.
+- 결정:
+  - `direct-private-tls` Gateway는 Gateway-managed app registration마다 선택적 `previewPorts`를 받는다. port
+    하나가 미리보기 출처 `https://<canonical hostname>:<port>` 하나다.
+  - `PrivateIngressV0` schema, canonical Origin과 "하나의 canonical Origin, 하나의 active ingress"(PI-D008)는
+    바뀌지 않는다. 미리보기 listener는 새 ingress profile이 아니다. canonical listener의 exact private IPv4, TLS
+    material과 last-known-good lifecycle, source admission, header·timeout 상한을 그대로 쓰고 따로 설정할 수 없다.
+  - 미리보기 출처는 인증 의식을 하지 않는다. Passkey, bootstrap, login, logout, session과 app 목록 endpoint가
+    없고 Gateway session cookie와 CSRF token을 인증으로 받지 않는다.
+  - 입장:
+    - canonical Origin의 `POST /_gateway/preview/tickets`(session, CSRF, exact Origin)가 미리보기 출처 하나에
+      대한 ticket을 만든다. ticket은 30초 안에 한 번만 쓸 수 있다.
+    - 미리보기 출처의 `GET /_gateway/preview/enter`가 ticket을 미리보기 session으로 바꾸고 그 port 전용
+      `__Host-` cookie(HttpOnly, Secure, SameSite=Strict)를 준 뒤 요청한 경로로 보낸다.
+    - 미리보기 session은 ticket을 만든 Gateway session이 유효한 동안만 유효하다. logout, revocation, 만료와
+      Gateway 재시작으로 끝난다.
+  - 전달: 미리보기 요청은 그 app의 exact loopback upstream에 `/_gateway/preview` 뒤에 원래 경로를 붙여 보낸다.
+    app의 route prefix는 쓰지 않는다. signed principal의 `origin`은 미리보기 출처이고, ticket을 만들 때 받은
+    불투명 값 `previewBinding`을 담는다.
+  - 격리:
+    - 미리보기 principal은 canonical Origin을 기대하는 verifier에서 `ASSERTION_ORIGIN_MISMATCH`로 거부된다.
+      미리보기를 모르는 app은 이 요청을 인증된 요청으로 처리하지 않는다.
+    - canonical 출입구는 Gateway session cookie만, 미리보기 출입구는 그 port의 미리보기 cookie만 인증으로
+      받는다. 두 출입구 모두 Gateway가 소유한 cookie를 upstream에 넘기지 않고, upstream이 같은 이름으로 보낸
+      `Set-Cookie`를 버린다.
+    - 미리보기 port가 있는 Gateway의 canonical 출입구는 `Sec-Fetch-Site`가 `same-site`나 `cross-site`인 요청을
+      문서 navigation이 아니면 거부한다.
+    - 미리보기 응답에는 `Content-Security-Policy: frame-ancestors <canonical Origin>`을 더하고 upstream의
+      `X-Frame-Options`를 지운다. canonical Origin의 화면만 미리보기를 frame에 넣을 수 있다.
+  - 미리보기 출입구의 요청 검사: exact Host, 제공된 Origin은 그 미리보기 출처와 같아야 하고 reserved identity
+    header는 거부한다. unsafe method에 CSRF header를 요구하지 않는다. 개발 서버의 form과 fetch가 그대로
+    동작해야 하고, 다른 site의 요청에는 SameSite=Strict cookie가 가지 않는다.
+  - 상한: app당 미리보기 port 64개, Gateway당 128개. port 하나가 한 번에 주소 하나를 맡으므로, 여러 프로젝트를
+    다루는 app이 50개 안팎을 열 수 있게 잡았다(사용자: "50개 정도까진 넉넉하게"). 쓰지 않은 ticket은 256개,
+    미리보기 session은 1024개까지 두고, 넘으면 ticket은 가장 오래된 것부터, session은 가장 오래 쓰지 않은 것부터
+    버린다.
+- 호환성·migration:
+  - `previewPorts`가 없으면 listener, 응답과 assertion이 이전과 같다. Gateway config는 v2에 선택 field를 더한다.
+    이 field를 모르는 Gateway는 config를 거부하므로 지원하는 artifact로만 렌더한다(WV0-D017).
+  - `GatewayPrincipalV1`에 선택 field `previewBinding`을 더한다. canonical 출입구의 principal에는 넣지 않으므로
+    기존 consumer가 받는 payload는 같다.
+  - `loopback-proxy` ingress는 미리보기 port를 받지 않는다. 외부 proxy의 route가 필요하므로 PI-10 범위다.
+- 운영 경계: port를 여는 것은 listener 변경이다. plan이 port 수와 재시작 범위를 보이고 exact digest 승인 뒤에만
+  연다. DNS, certificate, VPN과 source policy는 바꾸지 않는다. 같은 hostname과 certificate를 쓴다.
