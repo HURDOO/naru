@@ -61,6 +61,49 @@ describe("Gateway browser listener adapters", () => {
     expect(denied.destroy).toHaveBeenCalledOnce();
   });
 
+  it("binds a preview entrance under the canonical address, admission and TLS reloads", async () => {
+    const { config } = createDirectGatewayTestFixture();
+    let reloadTarget: unknown;
+    const listener = createGatewayBrowserListener(config, {
+      directTlsBootstrap: {
+        loadInitial: () => ({ key: "fixture-key", cert: "fixture-certificate" }),
+        start: (server) => {
+          reloadTarget = server;
+        },
+      },
+      networkInterfaces: () => ({
+        utunFixture: [privateInterface("10.44.0.2")],
+      }),
+    });
+    const canonical = fakeBrowserServer();
+    const preview = fakeBrowserServer();
+    const canonicalContext = vi.fn();
+    const previewContext = vi.fn();
+    Object.assign(canonical.port.server, { setSecureContext: canonicalContext });
+    Object.assign(preview.port.server, { setSecureContext: previewContext });
+
+    await listener.listen(canonical.port);
+    await listener.listenPreview?.(preview.port, 9_443);
+    expect(preview.listen).toHaveBeenCalledWith({ host: "10.44.0.2", port: 9_443 });
+
+    const denied = fakeTlsSocket("10.44.0.11");
+    preview.secureConnection(denied.socket);
+    expect(denied.destroy).toHaveBeenCalledOnce();
+    const admitted = fakeTlsSocket("10.44.0.10");
+    preview.secureConnection(admitted.socket);
+    expect(admitted.destroy).not.toHaveBeenCalled();
+
+    (reloadTarget as { setSecureContext(options: unknown): void }).setSecureContext({
+      key: "next-key",
+    });
+    expect(canonicalContext).toHaveBeenCalledWith({ key: "next-key" });
+    expect(previewContext).toHaveBeenCalledWith({ key: "next-key" });
+
+    // Binding the same entrance again after a failure installs nothing twice.
+    await listener.listenPreview?.(preview.port, 9_443);
+    expect(preview.prependListener).toHaveBeenCalledTimes(2);
+  });
+
   it("drops new raw connections when the last-known-good certificate is expired", async () => {
     const { config } = createDirectGatewayTestFixture();
     const listener = createGatewayBrowserListener(config, {

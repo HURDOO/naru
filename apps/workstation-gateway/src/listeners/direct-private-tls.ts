@@ -1,4 +1,5 @@
 import type { ServerOptions } from "node:https";
+import type { SecureContextOptions } from "node:tls";
 import { networkInterfaces as systemNetworkInterfaces, type NetworkInterfaceInfo } from "node:os";
 import { PrivateIpv4AddressSchema } from "@naru/contracts/private-ingress/v0";
 import type { TlsMaterialLifecycleStatus } from "@naru/tls-material";
@@ -23,6 +24,7 @@ export class DirectPrivateTlsListener implements GatewayBrowserListenerAdapter {
   readonly #networkInterfaces: GatewayNetworkInterfaces;
   readonly #sourceAdmission: PrivateIpv4SourceAdmission;
   readonly #tlsProvider: DirectPrivateTlsMaterialProvider;
+  readonly #previewServers = new Set<GatewayBrowserServerPort["server"]>();
   #sourceAdmissionInstalled = false;
   #connectionGuardInstalled = false;
   #tlsLifecycleStarted = false;
@@ -62,7 +64,7 @@ export class DirectPrivateTlsListener implements GatewayBrowserListenerAdapter {
       this.#connectionGuardInstalled = true;
     }
     try {
-      this.#tlsProvider.start?.(server.server);
+      this.#tlsProvider.start?.(this.#secureContextTarget(server.server));
       this.#tlsLifecycleStarted = true;
       await server.listen({
         host: this.config.browserIngress.listener.host,
@@ -73,6 +75,38 @@ export class DirectPrivateTlsListener implements GatewayBrowserListenerAdapter {
       this.#tlsLifecycleStarted = false;
       throw error;
     }
+  }
+
+  async listenPreview(server: GatewayBrowserServerPort, port: number): Promise<void> {
+    assertActiveLocalPrivateIpv4(
+      this.config.browserIngress.listener.host,
+      this.#networkInterfaces(),
+    );
+    if (!this.#previewServers.has(server.server)) {
+      installPrivateIpv4SourceAdmission(server.server, this.#sourceAdmission);
+      installTlsAvailabilityGuard(
+        server.server,
+        () => this.#tlsProvider.acceptsNewConnections?.() !== false,
+      );
+      this.#previewServers.add(server.server);
+    }
+    await server.listen({ host: this.config.browserIngress.listener.host, port });
+  }
+
+  /**
+   * A reloaded certificate reaches the preview listeners with the canonical one: they serve the
+   * same hostname and must never keep material the canonical listener has replaced.
+   */
+  #secureContextTarget(canonical: unknown): unknown {
+    if (!isSecureContextServer(canonical)) return canonical;
+    return {
+      setSecureContext: (options: SecureContextOptions): void => {
+        canonical.setSecureContext(options);
+        for (const preview of this.#previewServers) {
+          if (isSecureContextServer(preview)) preview.setSecureContext(options);
+        }
+      },
+    };
   }
 
   close(): void {
@@ -88,6 +122,17 @@ export class DirectPrivateTlsListener implements GatewayBrowserListenerAdapter {
       }
     );
   }
+}
+
+function isSecureContextServer(
+  value: unknown,
+): value is { setSecureContext(options: SecureContextOptions): void } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "setSecureContext" in value &&
+    typeof value.setSecureContext === "function"
+  );
 }
 
 export function installTlsAvailabilityGuard(

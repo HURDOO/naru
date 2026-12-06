@@ -8,6 +8,7 @@ import { WorkstationGatewayConfigSchema } from "../../../apps/workstation-gatewa
 import { verifyDistributionArtifact } from "./artifact.js";
 import { createInstanceConfiguration, renderEnvironmentFile } from "./configuration.js";
 import {
+  PREVIEW_PORTS_PER_APP,
   createInstanceLayout,
   createInstanceNamespace,
   describeOriginTransition,
@@ -443,6 +444,130 @@ describe("T14 distribution identity and configuration", () => {
     ]);
     expect(generated.host.appRegistrations).toHaveLength(2);
     expect(generated.naruEnvironment.NARU_GATEWAY_APP_ID).toBe("naru");
+  });
+
+  it("opens preview ports only from opt-in fields and leaves other configuration as it was", () => {
+    const fixture = createPrivateIngressDistributionFixture();
+    const artifact = verifyDistributionArtifact(fixture.artifactRoot);
+    const hostname = new URL(fixture.intent.canonicalBrowserOrigin).hostname;
+    const app = { appId: "claude-lab", routePrefix: "/claude-lab", upstreamPort: 45999 };
+    const withoutPorts = parseInstallationIntent({
+      ...fixture.intent,
+      additionalGatewayApps: [app],
+    });
+    const before = createInstanceConfiguration(
+      withoutPorts,
+      artifact.summary,
+      createInstanceLayout(withoutPorts, artifact.summary),
+    );
+    expect(before.naruEnvironment).not.toHaveProperty("NARU_PREVIEW_ORIGINS");
+    expect(JSON.stringify(before.gateway)).not.toContain("previewPorts");
+
+    const ports = (count: number, first: number): number[] =>
+      Array.from({ length: count }, (_value, index) => first + index);
+    // Fifty addresses at once for one Naru, with a few more for an app beside it.
+    const intent = parseInstallationIntent({
+      ...fixture.intent,
+      previewPorts: ports(50, 47_100),
+      additionalGatewayApps: [{ ...app, previewPorts: ports(4, 47_001) }],
+    });
+    const layout = createInstanceLayout(intent, artifact.summary);
+    const generated = createInstanceConfiguration(intent, artifact.summary, layout);
+    expect(WorkstationGatewayConfigSchema.parse(generated.gateway).appRegistrations).toEqual([
+      expect.objectContaining({ appId: "naru", previewPorts: ports(50, 47_100) }),
+      expect.objectContaining({ appId: "claude-lab", previewPorts: ports(4, 47_001) }),
+    ]);
+    // This instance's Naru gets only its own preview origins, not another app's.
+    const origins = generated.naruEnvironment.NARU_PREVIEW_ORIGINS?.split(",") ?? [];
+    expect(origins).toHaveLength(50);
+    expect(origins[0]).toBe(`https://${hostname}:47100`);
+    expect(generated.host).toEqual(before.host);
+
+    const listenerPort = fixture.intent.ingress.listener.port;
+    for (const patch of [
+      { previewPorts: [] },
+      { previewPorts: [47001, 47001] },
+      { previewPorts: [0] },
+      { previewPorts: [70_000] },
+      { previewPorts: ["47001"] },
+      { previewPorts: [listenerPort] },
+      { previewPorts: ports(PREVIEW_PORTS_PER_APP + 1, 47_100) },
+      { previewPorts: [47001], additionalGatewayApps: [{ ...app, previewPorts: [47001] }] },
+      {
+        previewPorts: ports(PREVIEW_PORTS_PER_APP, 47_100),
+        additionalGatewayApps: [
+          { ...app, previewPorts: ports(PREVIEW_PORTS_PER_APP, 47_200) },
+          {
+            appId: "other-lab",
+            routePrefix: "/other-lab",
+            upstreamPort: 45998,
+            previewPorts: [47_300],
+          },
+        ],
+      },
+    ]) {
+      expect(
+        () => parseInstallationIntent({ ...fixture.intent, ...patch }),
+        JSON.stringify(patch),
+      ).toThrow("review ports");
+    }
+
+    // A loopback (Tailscale Serve) Gateway opens no preview listener.
+    const legacy = createDistributionFixture();
+    expect(() => parseInstallationIntent({ ...legacy.intent, previewPorts: [47001] })).toThrow(
+      "Preview ports require a direct private TLS ingress intent.",
+    );
+  });
+
+  it("gives an app behind another Gateway the preview origins that Gateway opened", () => {
+    const fixture = createDistributionFixture();
+    const binding = {
+      instanceId: "primary-u501-123456789abc",
+      appId: "claude-lab",
+      ownerSubject: "owner-u501-123456789abc",
+      verifierKeysFile: `${fixture.root}/primary-verifier.json`,
+    };
+    const base = {
+      ...fixture.intent,
+      naruAppBasePath: "/claude-lab",
+      claudeExecutable: fixture.codexExecutable,
+      externalGateway: binding,
+    };
+    const artifact = verifyDistributionArtifact(fixture.artifactRoot);
+    const plain = parseInstallationIntent(base);
+    expect(
+      createInstanceConfiguration(
+        plain,
+        artifact.summary,
+        createInstanceLayout(plain, artifact.summary),
+      ).naruEnvironment,
+    ).not.toHaveProperty("NARU_PREVIEW_ORIGINS");
+
+    const intent = parseInstallationIntent({
+      ...base,
+      externalGateway: { ...binding, previewPorts: [47011, 47012] },
+    });
+    const generated = createInstanceConfiguration(
+      intent,
+      artifact.summary,
+      createInstanceLayout(intent, artifact.summary),
+    );
+    const hostname = new URL(intent.canonicalBrowserOrigin).hostname;
+    expect(generated.naruEnvironment.NARU_PREVIEW_ORIGINS).toBe(
+      `https://${hostname}:47011,https://${hostname}:47012`,
+    );
+    // Its own Gateway registration gets no listener: the ports belong to the other Gateway.
+    expect(JSON.stringify(generated.gateway)).not.toContain("previewPorts");
+
+    const canonicalPort = Number(new URL(intent.canonicalBrowserOrigin).port || "443");
+    for (const previewPorts of [[], [47011, 47011], [canonicalPort]]) {
+      expect(() =>
+        parseInstallationIntent({ ...base, externalGateway: { ...binding, previewPorts } }),
+      ).toThrow("review ports");
+    }
+    expect(() => parseInstallationIntent({ ...base, previewPorts: [47011] })).toThrow(
+      "Preview ports require a direct private TLS ingress intent.",
+    );
   });
 
   it("rejects unsafe, overlapping, and package-owned additional Gateway routes", () => {

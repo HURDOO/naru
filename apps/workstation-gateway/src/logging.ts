@@ -12,6 +12,9 @@ export interface GatewayLogRecord {
     | "proxy.request-started"
     | "proxy.request-failed"
     | "proxy.websocket-closed"
+    | "preview.listener-started"
+    | "preview.listener-failed"
+    | "preview.request-denied"
     | "storage.failed"
     | "tls.material.reloaded"
     | "tls.material.reload-rejected";

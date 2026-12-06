@@ -45,6 +45,11 @@ interface WorkstationInstallationIntentCommon {
   readonly additionalGatewayApps?: readonly AdditionalGatewayApp[];
   /** Optional binding for an independently hosted Naru behind another Workstation Gateway. */
   readonly externalGateway?: ExternalGatewayBinding;
+  /**
+   * Opt-in preview listeners of this instance's Naru (WV0-D017): other ports of the canonical
+   * hostname on the direct private listener. Absent means none, as in every existing installation.
+   */
+  readonly previewPorts?: readonly number[];
   readonly defaultAgentPaneKind?: "codex" | "claude";
   readonly allowedProjectRoots: readonly string[];
   /** Opt-in exact Project roots; other roots remain strict parents. */
@@ -63,13 +68,21 @@ export interface AdditionalGatewayApp {
   readonly appId: string;
   readonly routePrefix: string;
   readonly upstreamPort: number;
+  /** Opt-in preview listeners the Gateway opens for this app (WV0-D017). */
+  readonly previewPorts?: readonly number[];
 }
+
+/** Preview ports of one app and of one Gateway (PI-D021). */
+export const PREVIEW_PORTS_PER_APP = 64;
+export const PREVIEW_PORTS_PER_GATEWAY = 128;
 
 export interface ExternalGatewayBinding {
   readonly instanceId: string;
   readonly appId: string;
   readonly ownerSubject: string;
   readonly verifierKeysFile: string;
+  /** The preview ports that Gateway opened for this app (WV0-D017). */
+  readonly previewPorts?: readonly number[];
 }
 
 export interface WorkstationInstallationIntentV1 extends WorkstationInstallationIntentCommon {
@@ -223,6 +236,7 @@ export function parseInstallationIntent(value: unknown): WorkstationInstallation
     "naruAppBasePath",
     "additionalGatewayApps",
     "externalGateway",
+    "previewPorts",
     "defaultAgentPaneKind",
     "allowedProjectRoots",
     "exactProjectRoots",
@@ -271,6 +285,12 @@ export function parseInstallationIntent(value: unknown): WorkstationInstallation
     naruAppBasePath ?? "/",
   );
   const externalGateway = parseExternalGatewayBinding(value.externalGateway);
+  const previewPorts = parsePreviewPorts(value.previewPorts, "Naru");
+  assertPreviewPorts(value.version, value.ingress, canonicalBrowserOrigin, {
+    naru: previewPorts,
+    additional: additionalGatewayApps,
+    external: externalGateway,
+  });
   const defaultAgentPaneKind = parseDefaultAgentPaneKind(value.defaultAgentPaneKind);
   if (defaultAgentPaneKind === "claude" && claudeExecutable === undefined) {
     throw new Error("Claude default Pane requires a configured Claude executable.");
@@ -301,6 +321,7 @@ export function parseInstallationIntent(value: unknown): WorkstationInstallation
     ...(naruAppBasePath === undefined ? {} : { naruAppBasePath }),
     ...(additionalGatewayApps === undefined ? {} : { additionalGatewayApps }),
     ...(externalGateway === undefined ? {} : { externalGateway }),
+    ...(previewPorts === undefined ? {} : { previewPorts }),
     ...(defaultAgentPaneKind === undefined ? {} : { defaultAgentPaneKind }),
     allowedProjectRoots,
     ...(exactProjectRoots === undefined ? {} : { exactProjectRoots }),
@@ -736,7 +757,14 @@ function parseDefaultAgentPaneKind(value: unknown): "codex" | "claude" | undefin
 function parseExternalGatewayBinding(value: unknown): ExternalGatewayBinding | undefined {
   if (value === undefined) return undefined;
   if (!isRecord(value)) throw new Error("External Gateway binding must be an object.");
-  assertExactKeys(value, ["instanceId", "appId", "ownerSubject", "verifierKeysFile"]);
+  assertExactKeys(value, [
+    "instanceId",
+    "appId",
+    "ownerSubject",
+    "verifierKeysFile",
+    "previewPorts",
+  ]);
+  const previewPorts = parsePreviewPorts(value.previewPorts, "External Gateway");
   const identifier = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
   for (const name of ["instanceId", "appId", "ownerSubject"] as const) {
     if (typeof value[name] !== "string" || !identifier.test(value[name])) {
@@ -755,7 +783,65 @@ function parseExternalGatewayBinding(value: unknown): ExternalGatewayBinding | u
     appId: value.appId as string,
     ownerSubject: value.ownerSubject as string,
     verifierKeysFile: requireAbsolutePath(value.verifierKeysFile, "External Gateway verifier file"),
+    ...(previewPorts === undefined ? {} : { previewPorts }),
   };
+}
+
+function parsePreviewPorts(value: unknown, owner: string): readonly number[] | undefined {
+  if (value === undefined) return undefined;
+  if (
+    !Array.isArray(value) ||
+    value.length === 0 ||
+    value.length > PREVIEW_PORTS_PER_APP ||
+    value.some((port) => !Number.isInteger(port) || port < 1 || port > 65_535) ||
+    new Set(value).size !== value.length
+  ) {
+    throw new Error(
+      `${owner} preview ports must be between one and ${PREVIEW_PORTS_PER_APP} distinct TCP ports.`,
+    );
+  }
+  return [...(value as number[])];
+}
+
+/**
+ * Preview listeners are other ports of the canonical hostname on the direct private listener
+ * (PI-D021). The Gateway that opens them needs a v2 private ingress intent; an instance behind
+ * another Gateway only names the ports that Gateway opened for it.
+ */
+function assertPreviewPorts(
+  version: unknown,
+  ingress: unknown,
+  canonicalBrowserOrigin: string,
+  ports: {
+    readonly naru: readonly number[] | undefined;
+    readonly additional: readonly AdditionalGatewayApp[] | undefined;
+    readonly external: ExternalGatewayBinding | undefined;
+  },
+): void {
+  const opened = [
+    ...(ports.naru ?? []),
+    ...(ports.additional ?? []).flatMap((app) => app.previewPorts ?? []),
+  ];
+  const canonicalPort = Number(normalizedPort(new URL(canonicalBrowserOrigin)));
+  if (ports.external?.previewPorts?.includes(canonicalPort) === true) {
+    throw new Error("External Gateway preview ports must differ from the canonical Origin port.");
+  }
+  if (opened.length === 0) return;
+  if (version !== PRIVATE_INGRESS_DISTRIBUTION_SCHEMA_VERSION) {
+    throw new Error("Preview ports require a direct private TLS ingress intent.");
+  }
+  const listenerPort =
+    isRecord(ingress) && isRecord(ingress.listener) ? ingress.listener.port : undefined;
+  if (
+    opened.length > PREVIEW_PORTS_PER_GATEWAY ||
+    new Set(opened).size !== opened.length ||
+    opened.includes(canonicalPort) ||
+    (typeof listenerPort === "number" && opened.includes(listenerPort))
+  ) {
+    throw new Error(
+      "Preview ports must be distinct across apps and differ from the canonical listener port.",
+    );
+  }
 }
 
 function parseAdditionalGatewayApps(
@@ -771,7 +857,7 @@ function parseAdditionalGatewayApps(
   const routes = [naruRoutePrefix];
   for (const raw of value as unknown[]) {
     if (!isRecord(raw)) throw new Error("Additional Gateway app must be an object.");
-    assertExactKeys(raw, ["appId", "routePrefix", "upstreamPort"]);
+    assertExactKeys(raw, ["appId", "routePrefix", "upstreamPort", "previewPorts"]);
     if (typeof raw.appId !== "string" || !/^[a-z][a-z0-9-]{0,63}$/.test(raw.appId)) {
       throw new Error("Additional Gateway app ID is invalid.");
     }
@@ -798,7 +884,13 @@ function parseAdditionalGatewayApps(
     }
     appIds.add(raw.appId);
     routes.push(routePrefix);
-    apps.push({ appId: raw.appId, routePrefix, upstreamPort: raw.upstreamPort as number });
+    const previewPorts = parsePreviewPorts(raw.previewPorts, "Additional Gateway app");
+    apps.push({
+      appId: raw.appId,
+      routePrefix,
+      upstreamPort: raw.upstreamPort as number,
+      ...(previewPorts === undefined ? {} : { previewPorts }),
+    });
   }
   return apps;
 }

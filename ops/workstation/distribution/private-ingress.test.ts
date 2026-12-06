@@ -122,6 +122,50 @@ describe("PI-05 private ingress distribution", () => {
     ).toMatchObject({ status: "blocked", actual: "an exact listener target is unavailable" });
   });
 
+  it("checks preview ports on the exact listener address before maintenance handoff", async () => {
+    const fixture = createPrivateIngressDistributionFixture();
+    const intent = parseInstallationIntent({
+      ...fixture.intent,
+      previewPorts: [47001],
+      additionalGatewayApps: [
+        {
+          appId: "claude-lab",
+          routePrefix: "/claude-lab",
+          upstreamPort: 45999,
+          previewPorts: [47011],
+        },
+      ],
+    });
+    if (intent.version !== 2) throw new Error("Fixture intent must be private ingress v2.");
+    const probed: { host: string; port: number }[] = [];
+    const plan = await planDistribution(intent, "install", new FakeWorkstationRuntime(), {
+      privateIngressPreflight: fixture.privateIngressPreflight,
+      probeListenerTargets: (targets) => {
+        probed.push(...targets);
+        return Promise.resolve({ available: true, detail: "fixture available" });
+      },
+    });
+    expect(plan.status).not.toBe("blocked");
+    const host = intent.ingress.listener.host;
+    expect(probed).toEqual(
+      expect.arrayContaining([
+        { host, port: intent.ingress.listener.port },
+        { host, port: 47001 },
+        { host, port: 47011 },
+      ]),
+    );
+    // The public plan names no port or address.
+    const publicPlan = JSON.stringify(redactDistributionPlan(plan));
+    expect(publicPlan).not.toContain("47001");
+    expect(publicPlan).not.toContain(host);
+
+    const blocked = await planDistribution(intent, "install", new FakeWorkstationRuntime(), {
+      privateIngressPreflight: fixture.privateIngressPreflight,
+      probeListenerTargets: () => Promise.resolve({ available: false, detail: "fixture conflict" }),
+    });
+    expect(blocked.status).toBe("blocked");
+  });
+
   it("rejects a stale approval after TLS material changes", async () => {
     const fixture = createPrivateIngressDistributionFixture();
     const runtime = new FakeWorkstationRuntime();

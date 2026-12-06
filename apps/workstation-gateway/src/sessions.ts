@@ -90,6 +90,19 @@ export class GatewaySessionStore {
     return this.#view(stored, Math.min(stored.expiresAt, now + this.#idleTtlMs));
   }
 
+  /**
+   * Reads a session by ID without counting as activity. A preview session lives only while its
+   * parent session does, and preview traffic must not keep that parent alive (PI-D021).
+   */
+  peek(sessionId: string): AuthenticatedGatewaySession | undefined {
+    const now = this.clock.nowMs();
+    const stored = this.repository.getSessionById(sessionId);
+    if (stored === undefined || stored.revokedAt !== undefined) return undefined;
+    const idleExpiresAt = stored.lastSeenAt + this.#idleTtlMs;
+    if (now >= stored.expiresAt || now >= idleExpiresAt) return undefined;
+    return this.#view(stored, Math.min(stored.expiresAt, idleExpiresAt));
+  }
+
   rotateCsrf(session: AuthenticatedGatewaySession): string {
     const csrfToken = randomBytes(24).toString("base64url");
     if (!this.repository.updateSessionCsrf(session.sessionId, this.#digest("csrf", csrfToken))) {

@@ -321,6 +321,8 @@ export function createInstanceConfiguration(
         upstream: { kind: "loopback", origin: layout.loopback.naruOrigin },
         includeCredentialRef: true,
         enabled: true,
+        // Absent keeps the registration, and the configuration digest, as they were (WV0-D017).
+        ...(intent.previewPorts === undefined ? {} : { previewPorts: intent.previewPorts }),
       },
       ...(intent.additionalGatewayApps ?? []).map((app) => ({
         appId: app.appId,
@@ -329,6 +331,7 @@ export function createInstanceConfiguration(
         upstream: { kind: "loopback" as const, origin: `http://127.0.0.1:${app.upstreamPort}` },
         includeCredentialRef: true,
         enabled: true,
+        ...(app.previewPorts === undefined ? {} : { previewPorts: app.previewPorts }),
       })),
     ],
   };
@@ -347,6 +350,8 @@ export function createInstanceConfiguration(
   const durableRoots = Object.fromEntries(
     layout.rootMappings.map((root) => [root.rootId, root.path]),
   );
+  // This Naru's preview ports: its own, or the ones another Gateway opened for it (WV0-D017).
+  const naruPreviewPorts = intent.externalGateway?.previewPorts ?? intent.previewPorts;
   const naruEnvironment: Readonly<Record<string, string>> = {
     NODE_ENV: "production",
     NARU_AUTH_MODE: "gateway-managed",
@@ -371,6 +376,13 @@ export function createInstanceConfiguration(
     NARU_GATEWAY_OWNER_SUBJECT: intent.externalGateway?.ownerSubject ?? layout.ownerSubject,
     NARU_GATEWAY_VERIFIER_KEYS_FILE:
       intent.externalGateway?.verifierKeysFile ?? layout.files.gatewayVerifierKeys,
+    ...(naruPreviewPorts === undefined
+      ? {}
+      : {
+          NARU_PREVIEW_ORIGINS: naruPreviewPorts
+            .map((port) => previewOrigin(layout.browser.origin, port))
+            .join(","),
+        }),
     NARU_SESSION_OWNER: "durable-host",
     NARU_DURABLE_SESSION_SOCKET_PATH: layout.sockets.host,
     NARU_DURABLE_SESSION_CREDENTIAL_FILE: layout.files.hostCredential,
@@ -413,6 +425,11 @@ export function createInstanceConfiguration(
     ...(localSessionCli === undefined ? {} : { localSessionCli }),
     launchAgents,
   };
+}
+
+/** A preview origin is another port of the canonical hostname (PI-D021). */
+function previewOrigin(canonicalOrigin: string, port: number): string {
+  return new URL(`https://${new URL(canonicalOrigin).hostname}:${port}`).origin;
 }
 
 export function renderEnvironmentFile(values: Readonly<Record<string, string>>): string {

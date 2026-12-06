@@ -1915,7 +1915,15 @@ function configuredListenerTargets(
   layout: WorkstationInstanceLayout,
 ): readonly ListenerProbeTarget[] {
   return isPrivateIngressInstallationIntent(intent)
-    ? [intent.ingress.listener, { host: "127.0.0.1", port: layout.ports.naru }]
+    ? [
+        intent.ingress.listener,
+        { host: "127.0.0.1", port: layout.ports.naru },
+        // Preview listeners bind other ports of the same exact address (WV0-D017).
+        ...[
+          ...(intent.previewPorts ?? []),
+          ...(intent.additionalGatewayApps ?? []).flatMap((app) => app.previewPorts ?? []),
+        ].map((port) => ({ host: intent.ingress.listener.host, port })),
+      ]
     : [
         { host: "127.0.0.1", port: layout.ports.gateway },
         { host: "127.0.0.1", port: layout.ports.naru },
