@@ -546,3 +546,6 @@ Gateway 계약은 PI-D021(PI-14), 배포 계약은 WV0-D017이다. `docs/TASKS.m
 - 후속: 외부 사이트를 Pane에서 열기(AP-D054 "외부 사이트는 후속 작업").
 - 후속: 미리보기 port를 바꾸는 reconfigure 뒤에도 service worker가 보관한 화면이 새 목록을 쓰게 하기. port 수를
   늘리기 전에 한다.
+- 후속: 운영 `/naru` 반영. 브라우저 Pane만 main으로 따로 옮기지 않고, 이 branch를 main에 합칠 때 같이 간다
+  (2026-12-07 사용자 결정 "걍 B로 하자 급한거 아님"). 그때 운영 DB migration, Host 재시작 시점과 위의 service
+  worker 항목을 함께 다룬다.
