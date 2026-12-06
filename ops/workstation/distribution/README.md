@@ -110,6 +110,21 @@ credential, socket, data와 receipt는 독립이며 v1 `ingress.kind: "none"`의
 검증한다. 이 mode에서도 독립 instance의 내부 loopback Gateway job은 distribution lifecycle을
 위해 생성되지만 외부 browser route나 Passkey bootstrap에는 사용하지 않는다.
 
+미리보기 port(WV0-D017, PI-D021)는 opt-in이다. 브라우저 Pane이 이 컴퓨터의 개발 서버를 보여 줄 때
+쓰는, canonical hostname의 다른 port다. 값은 서로 다른 TCP port 1~64개이고(Gateway 전체로는 128개까지)
+필드가 없으면 아무것도 열지 않는다. port 수가 동시에 볼 수 있는 서로 다른 주소의 수다.
+
+- intent 최상위 `"previewPorts": [47001, 47002]`: 이 instance의 Naru. Gateway registration과 Naru
+  환경(`NARU_PREVIEW_ORIGINS`) 양쪽에 렌더한다.
+- `additionalGatewayApps[]`의 `"previewPorts"`: 추가 앱. Gateway가 listener만 연다.
+- `externalGateway` binding의 `"previewPorts"`: 다른 Gateway가 이 앱에 열어 준 port. 이 instance의
+  Naru 환경에만 렌더한다.
+
+앞의 둘은 `direct-private-tls` v2 intent에서만 받고, canonical listener port와 겹치거나 앱 사이에 겹치면
+거부한다. plan은 새 port를 exact listener 주소에서 잡아 보고, 쓸 수 없으면 blocked다. 이 필드를
+모르는 Gateway는 config를 거부하므로 Gateway payload를 먼저 올린 뒤 reconfigure로 port를 연다.
+Gateway registration만 바뀌면 Gateway만, `NARU_PREVIEW_ORIGINS`가 바뀌면 Naru만 재시작한다.
+
 Naru Agent Platform은 opt-in이다. `workstation intent --claude-agent-sdk <sdk.mjs>`가 intent에 선택적
 `agentPlatform.claudeAgentSdkPath`를 넣고, Naru 환경에 `NARU_AGENT_PLATFORM=1`과
 `NARU_CLAUDE_AGENT_SDK_PATH`를 렌더한다(WV0-D016). `--claude`가 필요하다. 필드가 없는 intent와 기존
