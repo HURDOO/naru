@@ -251,11 +251,14 @@
     - 미리보기 session은 ticket을 만든 Gateway session이 유효한 동안만 유효하다. logout, revocation, 만료와
       Gateway 재시작으로 끝난다.
   - 전달: 미리보기 요청은 그 app의 exact loopback upstream에 `/_gateway/preview` 뒤에 원래 경로를 붙여 보낸다.
-    app의 route prefix는 쓰지 않는다. signed principal의 `origin`은 미리보기 출처이고, ticket을 만들 때 받은
-    불투명 값 `previewBinding`을 담는다.
+    app의 route prefix는 쓰지 않는다. signed principal은 base principal과 다른 schema인
+    `GatewayPreviewPrincipalV1`이다. `origin`은 미리보기 출처이고, ticket을 만들 때 받은 불투명 값
+    `previewBinding`을 반드시 담는다. wire 형식, header와 서명 key는 base assertion과 같다.
   - 격리:
-    - 미리보기 principal은 canonical Origin을 기대하는 verifier에서 `ASSERTION_ORIGIN_MISMATCH`로 거부된다.
-      미리보기를 모르는 app은 이 요청을 인증된 요청으로 처리하지 않는다.
+    - base verifier는 미리보기 principal을 읽지 못한다. base schema가 strict라서 `previewBinding`이 있는
+      assertion은 Origin을 보기도 전에 `ASSERTION_MALFORMED`다. 미리보기를 모르는 app은 이 요청을 인증된
+      요청으로 처리하지 않는다.
+    - 미리보기 verifier는 base principal을 받지 않고, `origin`이 그 app의 미리보기 출처 중 하나일 때만 받는다.
     - canonical 출입구는 Gateway session cookie만, 미리보기 출입구는 그 port의 미리보기 cookie만 인증으로
       받는다. 두 출입구 모두 Gateway가 소유한 cookie를 upstream에 넘기지 않고, upstream이 같은 이름으로 보낸
       `Set-Cookie`를 버린다.
@@ -273,8 +276,11 @@
 - 호환성·migration:
   - `previewPorts`가 없으면 listener, 응답과 assertion이 이전과 같다. Gateway config는 v2에 선택 field를 더한다.
     이 field를 모르는 Gateway는 config를 거부하므로 지원하는 artifact로만 렌더한다(WV0-D017).
-  - `GatewayPrincipalV1`에 선택 field `previewBinding`을 더한다. canonical 출입구의 principal에는 넣지 않으므로
-    기존 consumer가 받는 payload는 같다.
+  - 미리보기 계약과 verifier는 새 module에 둔다(`@naru/contracts/workstation-gateway/preview/v1`,
+    `@naru/gateway-verifier/preview`). 기존 Gateway 계약 module과 verifier는 바꾸지 않는다. 그래서 미리보기를
+    쓰지 않는 app과 Host의 build 산출물은 byte 단위로 이전과 같고, Gateway를 올려도 그 app은 재시작하지
+    않는다(WV0-D014). 처음에는 `GatewayPrincipalV1`에 선택 field를 더했는데, 그러면 그 module을 쓰는 운영
+    Naru와 Host까지 재시작 대상이 되어 배포 전에 이렇게 바꿨다.
   - `loopback-proxy` ingress는 미리보기 port를 받지 않는다. 외부 proxy의 route가 필요하므로 PI-10 범위다.
 - 운영 경계: port를 여는 것은 listener 변경이다. plan이 port 수와 재시작 범위를 보이고 exact digest 승인 뒤에만
   연다. DNS, certificate, VPN과 source policy는 바꾸지 않는다. 같은 hostname과 certificate를 쓴다.

@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { WORKSTATION_GATEWAY_PREVIEW_LIMITS } from "@naru/contracts/workstation-gateway/preview/v1";
 import {
   ExactHttpsOriginSchema,
   GatewayAppModeSchema,
-  WORKSTATION_GATEWAY_PREVIEW_LIMITS,
   isWorkstationGatewayBrowserPath,
 } from "@naru/contracts/workstation-gateway/v1";
 import { GatewayIngressV0Schema, type PrivateIngressV0 } from "@naru/contracts/private-ingress/v0";

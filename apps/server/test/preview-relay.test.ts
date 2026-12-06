@@ -11,6 +11,7 @@ import {
 } from "@naru/contracts/workstation-gateway/v1";
 import { OpenPreviewResponseSchema } from "@naru/contracts";
 import { createGatewayAssertion } from "@naru/gateway-verifier";
+import { createGatewayPreviewAssertion } from "@naru/gateway-verifier/preview";
 import { WebSocketServer, type RawData } from "ws";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
@@ -34,6 +35,10 @@ const AUDIENCE = "naru";
 const OWNER = "local-owner";
 const KEY_ID = "gateway-test-key";
 const NARU_PORT = 4174;
+
+type PrincipalPatch = Partial<GatewayPrincipalV1> & {
+  readonly previewBinding?: string | undefined;
+};
 
 const closers: Array<() => Promise<unknown>> = [];
 
@@ -279,7 +284,7 @@ describe("preview relay", () => {
     const opened = OpenPreviewResponseSchema.parse(
       (await fixture.open(`http://127.0.0.1:${server.port}/`)).json(),
     );
-    const preview = (patch: Partial<GatewayPrincipalV1> = {}) => ({
+    const preview = (patch: PrincipalPatch = {}) => ({
       [WORKSTATION_GATEWAY_ASSERTION_HEADER]: fixture.assertion({
         origin: opened.origin,
         previewBinding: opened.binding,
@@ -345,12 +350,14 @@ describe("preview relay", () => {
       headers: preview(),
     });
     expect(api.statusCode).toBe(401);
+    // The last one is a base principal that names the preview origin: not a preview principal.
     for (const patch of [
       { origin: "https://naru.fixture.invalid:9999" },
+      { origin: ORIGIN },
       { sub: "other-owner" },
       { aud: "other-app" },
       { previewBinding: undefined },
-    ] as Partial<GatewayPrincipalV1>[]) {
+    ] as PrincipalPatch[]) {
       const refused = await fixture.app.inject({
         method: "GET",
         url: "/_gateway/preview/",
@@ -620,25 +627,29 @@ async function createFixture(options: { readonly previewOrigins?: readonly strin
   });
   await app.ready();
   closers.push(() => app.close());
-  const assertion = (patch: Partial<GatewayPrincipalV1> = {}): string => {
+  // With a binding it is a preview principal, signed the way the preview entrance signs; without
+  // one it is the base principal of the canonical entrance.
+  const assertion = (patch: PrincipalPatch = {}): string => {
     const now = Math.floor(Date.now() / 1_000);
-    const principal = {
-      version: 1 as const,
+    const { previewBinding, ...rest } = patch;
+    const principal: GatewayPrincipalV1 = {
+      version: 1,
       iss: ISSUER,
       aud: AUDIENCE,
       sub: OWNER,
       authTime: now - 10,
-      methods: ["passkey"] as ["passkey"],
-      userVerified: true as const,
+      methods: ["passkey"],
+      userVerified: true,
       origin: ORIGIN,
       ingressProfile: "fixture-ingress",
       issuedAt: now,
       expiresAt: now + 60,
       assertionId: randomUUID(),
-      ...patch,
+      ...rest,
     };
-    if (principal.previewBinding === undefined) delete principal.previewBinding;
-    return createGatewayAssertion(principal, KEY_ID, keys.privateKey);
+    return previewBinding === undefined
+      ? createGatewayAssertion(principal, KEY_ID, keys.privateKey)
+      : createGatewayPreviewAssertion({ ...principal, previewBinding }, KEY_ID, keys.privateKey);
   };
   const open = (url: string) =>
     app.inject({

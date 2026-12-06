@@ -4,11 +4,13 @@ import websocket from "@fastify/websocket";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import {
   GatewayPreviewTicketRequestV1Schema,
-  WORKSTATION_GATEWAY_CSRF_HEADER,
   WORKSTATION_GATEWAY_PREVIEW_TICKETS_PATH,
+  type GatewayPreviewTicketResponseV1,
+} from "@naru/contracts/workstation-gateway/preview/v1";
+import {
+  WORKSTATION_GATEWAY_CSRF_HEADER,
   isWorkstationGatewayBrowserPath,
   type GatewayBrowserFailureResponseV1,
-  type GatewayPreviewTicketResponseV1,
 } from "@naru/contracts/workstation-gateway/v1";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";

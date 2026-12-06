@@ -10,29 +10,6 @@ export const WORKSTATION_GATEWAY_CSRF_HEADER = "x-workstation-gateway-csrf" as c
  */
 export const WORKSTATION_GATEWAY_BROWSER_ROUTE_PREFIX = "/_gateway" as const;
 export const WORKSTATION_GATEWAY_LOGIN_PATH = "/_gateway/login" as const;
-/** Canonical Origin only: mints a one-time ticket for one preview origin (PI-D021). */
-export const WORKSTATION_GATEWAY_PREVIEW_TICKETS_PATH = "/_gateway/preview/tickets" as const;
-/** Preview origin only: turns a ticket into that port's preview session (PI-D021). */
-export const WORKSTATION_GATEWAY_PREVIEW_ENTER_PATH = "/_gateway/preview/enter" as const;
-/**
- * Upstream path prefix of every preview request. The principal's `origin` is the preview origin,
- * so an app that expects the canonical Origin rejects these requests (PI-D021).
- */
-export const WORKSTATION_GATEWAY_PREVIEW_UPSTREAM_PREFIX = "/_gateway/preview" as const;
-
-/**
- * One preview port shows one address at a time, so an app that works on many projects wants many:
- * the limits leave room for about fifty per app and a second app beside it.
- */
-export const WORKSTATION_GATEWAY_PREVIEW_LIMITS = {
-  portsPerApp: 64,
-  portsPerGateway: 128,
-  ticketTtlSeconds: 30,
-  pendingTickets: 256,
-  sessions: 1_024,
-  bindingCharacters: 128,
-  enterPathCharacters: 2_048,
-} as const;
 
 export const WORKSTATION_GATEWAY_LIMITS = {
   identifierCharacters: 128,
@@ -127,31 +104,6 @@ export function isWorkstationGatewayBrowserPath(pathname: string): boolean {
   );
 }
 
-/** An opaque value the app chose for one preview slot assignment; the Gateway only carries it. */
-export const GatewayPreviewBindingSchema = z
-  .string()
-  .min(1)
-  .max(WORKSTATION_GATEWAY_PREVIEW_LIMITS.bindingCharacters)
-  .regex(/^[A-Za-z0-9_-]+$/);
-
-export const GatewayPreviewTicketRequestV1Schema = z.strictObject({
-  origin: ExactHttpsOriginSchema,
-  binding: GatewayPreviewBindingSchema,
-});
-export type GatewayPreviewTicketRequestV1 = z.infer<typeof GatewayPreviewTicketRequestV1Schema>;
-
-export const GatewayPreviewTicketResponseV1Schema = z.strictObject({
-  version: z.literal(WORKSTATION_GATEWAY_CONTRACT_VERSION),
-  ok: z.literal(true),
-  ticket: z
-    .string()
-    .min(32)
-    .max(128)
-    .regex(/^[A-Za-z0-9_-]+$/),
-  expiresAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-});
-export type GatewayPreviewTicketResponseV1 = z.infer<typeof GatewayPreviewTicketResponseV1Schema>;
-
 export const GatewayPrincipalV1Schema = z
   .strictObject({
     version: z.literal(WORKSTATION_GATEWAY_CONTRACT_VERSION),
@@ -165,8 +117,6 @@ export const GatewayPrincipalV1Schema = z
     ingressProfile: GatewayIdentifierSchema,
     credentialRef: GatewayIdentifierSchema.optional(),
     tailscaleLogin: z.string().min(1).max(320).optional(),
-    /** Present only on preview-entrance principals, whose `origin` is a preview origin. */
-    previewBinding: GatewayPreviewBindingSchema.optional(),
     issuedAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
     expiresAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
     assertionId: GatewayIdentifierSchema,

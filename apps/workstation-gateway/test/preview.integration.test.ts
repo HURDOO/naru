@@ -3,16 +3,17 @@ import { readFileSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { AddressInfo } from "node:net";
+import { WORKSTATION_GATEWAY_PREVIEW_LIMITS } from "@naru/contracts/workstation-gateway/preview/v1";
 import {
   WORKSTATION_GATEWAY_ASSERTION_HEADER,
   WORKSTATION_GATEWAY_CSRF_HEADER,
-  WORKSTATION_GATEWAY_PREVIEW_LIMITS,
 } from "@naru/contracts/workstation-gateway/v1";
 import {
   GatewayAssertionError,
   InMemoryGatewayReplayStore,
   verifyGatewayAssertion,
 } from "@naru/gateway-verifier";
+import { verifyGatewayPreviewAssertion } from "@naru/gateway-verifier/preview";
 import WebSocket, { type RawData, WebSocketServer } from "ws";
 import { afterEach, describe, expect, it } from "vitest";
 import { createTestTlsState } from "../../../packages/tls-material/test/support.js";
@@ -201,23 +202,40 @@ describe("Gateway preview entrance", () => {
     const assertion = seen?.headers[WORKSTATION_GATEWAY_ASSERTION_HEADER];
     expect(typeof assertion).toBe("string");
     const verifierKey = gatewayVerifierKey(harness.gateway.keys);
-    const verify = (expectedOrigin: string) =>
-      verifyGatewayAssertion(assertion as string, {
-        expectedIssuer: harness.gateway.config.instanceId,
-        expectedAudience: "fixture-app",
-        expectedOrigin,
-        resolveKey: (keyId) => (keyId === verifierKey.keyId ? verifierKey.publicKeyPem : undefined),
+    const verifier = {
+      expectedIssuer: harness.gateway.config.instanceId,
+      expectedAudience: "fixture-app",
+      resolveKey: (keyId: string) =>
+        keyId === verifierKey.keyId ? verifierKey.publicKeyPem : undefined,
+      now: () => Math.floor(harness.clock.nowMs() / 1_000),
+    };
+    const verifyPreview = (origins: readonly string[]) =>
+      verifyGatewayPreviewAssertion(assertion as string, {
+        ...verifier,
+        expectedOrigins: new Set(origins),
         replayStore: new InMemoryGatewayReplayStore(),
-        now: () => Math.floor(harness.clock.nowMs() / 1_000),
       });
-    expect(verify(PREVIEW_ORIGIN).principal).toMatchObject({
+    expect(verifyPreview([PREVIEW_ORIGIN, OTHER_PREVIEW_ORIGIN]).principal).toMatchObject({
       origin: PREVIEW_ORIGIN,
       previewBinding: "binding-a",
       sub: harness.gateway.config.ownerSubject,
     });
-    // An app that only knows the canonical Origin never treats a preview request as its own.
-    expect(() => verify(harness.browserOrigin)).toThrowError(GatewayAssertionError);
-    expect(() => verify(harness.browserOrigin)).toThrow("Origin does not match");
+    // Only the origin the request came in on, never another preview origin or the canonical one.
+    expect(() => verifyPreview([OTHER_PREVIEW_ORIGIN, harness.browserOrigin])).toThrow(
+      "Origin does not match",
+    );
+    // An app that only knows the base contract cannot even read a preview principal, whatever
+    // Origin it expects: to its verifier the assertion is malformed.
+    for (const expectedOrigin of [harness.browserOrigin, PREVIEW_ORIGIN]) {
+      const verifyBase = () =>
+        verifyGatewayAssertion(assertion as string, {
+          ...verifier,
+          expectedOrigin,
+          replayStore: new InMemoryGatewayReplayStore(),
+        });
+      expect(verifyBase).toThrowError(GatewayAssertionError);
+      expect(verifyBase).toThrow("malformed");
+    }
   });
 
   it("keeps canonical principals unchanged and strips preview cookies from canonical requests", async () => {

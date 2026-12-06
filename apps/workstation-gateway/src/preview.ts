@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
-import { WORKSTATION_GATEWAY_PREVIEW_LIMITS } from "@naru/contracts/workstation-gateway/v1";
+import { WORKSTATION_GATEWAY_PREVIEW_LIMITS } from "@naru/contracts/workstation-gateway/preview/v1";
 import type { GatewayClock } from "./sessions.js";
 import { SystemGatewayClock } from "./sessions.js";
 

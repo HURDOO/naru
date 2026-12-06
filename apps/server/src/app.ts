@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { NARU_APP_BASE_PATH_META_NAME, naruAppScopePath } from "@naru/contracts/naru-app/v1";
-import { WORKSTATION_GATEWAY_PREVIEW_UPSTREAM_PREFIX } from "@naru/contracts/workstation-gateway/v1";
+import { WORKSTATION_GATEWAY_PREVIEW_UPSTREAM_PREFIX } from "@naru/contracts/workstation-gateway/preview/v1";
 import { HandoffKindSchema, StallCauseSchema } from "@naru/contracts/naru-agent/v1";
 import type { ServerOptions } from "node:https";
 import cookie from "@fastify/cookie";

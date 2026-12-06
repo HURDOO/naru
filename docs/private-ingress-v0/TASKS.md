@@ -346,7 +346,7 @@ shared delta가 필요하면 worker가 임의 수정하지 않고 integration ma
       2026-12-06 구현·격리 검증. 검증은 `apps/workstation-gateway/test/preview.integration.test.ts`,
       `listener.test.ts`와 `pnpm test:e2e:preview`다. 운영에는 적용하지 않았다.
 - **선행 조건**: PI-09 완료. PI-10과 독립이다.
-- **산출물**: Gateway config v2의 선택 field `previewPorts`, `GatewayPrincipalV1.previewBinding`, 미리보기
+- **산출물**: Gateway config v2의 선택 field `previewPorts`, `GatewayPreviewPrincipalV1`과 그 verifier, 미리보기
   listener·ticket·session 구현, THREAT_MODEL 8절, 거부 test
 - **완료 조건**:
   - `previewPorts`가 없는 config에서 listener, 응답과 assertion이 이전과 같다.

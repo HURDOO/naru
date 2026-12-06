@@ -215,7 +215,7 @@ PI-07 actual staging이 시작되면 pinned release branch를 freeze한다. 다�
 3. `/_gateway/preview/enter`만 ticket을 받는다. 다른 요청은 그 port의 미리보기 cookie로만 인증하고,
    매번 ticket을 만든 Gateway session이 유효한지 다시 확인한다. 이 확인은 session의 idle 시간을
    늘리지 않는다.
-4. Gateway가 소유한 cookie를 지우고, `origin`이 미리보기 출처이며 `previewBinding`을 담은 principal을
+4. Gateway가 소유한 cookie를 지우고, `origin`이 미리보기 출처이며 `previewBinding`을 담은 미리보기 principal을
    만든다.
 5. app의 exact loopback upstream에 `/_gateway/preview` 뒤에 원래 경로를 붙여 전달한다. WebSocket은
    browser가 낸 subprotocol을 upstream에도 내고, 두 쪽이 고른 값이 다르면 닫는다.

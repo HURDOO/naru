@@ -5,6 +5,8 @@ import websocket from "@fastify/websocket";
 import {
   WORKSTATION_GATEWAY_PREVIEW_ENTER_PATH,
   WORKSTATION_GATEWAY_PREVIEW_LIMITS,
+} from "@naru/contracts/workstation-gateway/preview/v1";
+import {
   isWorkstationGatewayBrowserPath,
   type GatewayBrowserFailureResponseV1,
 } from "@naru/contracts/workstation-gateway/v1";
@@ -163,7 +165,7 @@ export async function buildGatewayPreviewServer(
     await Promise.resolve();
   };
   const issue = (authorization: PreviewAuthorization): string =>
-    options.issuer.issue(target.app, authorization.session, {
+    options.issuer.issuePreview(target.app, authorization.session, {
       origin: target.origin,
       binding: authorization.binding,
     }).assertion;

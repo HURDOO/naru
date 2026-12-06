@@ -5,10 +5,8 @@ import {
   type RequestOptions,
 } from "node:http";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import {
-  WORKSTATION_GATEWAY_ASSERTION_HEADER,
-  WORKSTATION_GATEWAY_PREVIEW_UPSTREAM_PREFIX,
-} from "@naru/contracts/workstation-gateway/v1";
+import { WORKSTATION_GATEWAY_PREVIEW_UPSTREAM_PREFIX } from "@naru/contracts/workstation-gateway/preview/v1";
+import { WORKSTATION_GATEWAY_ASSERTION_HEADER } from "@naru/contracts/workstation-gateway/v1";
 import WebSocket, { type RawData } from "ws";
 import { isReservedIdentityHeaderName } from "./browser-security.js";
 import { isGatewayOwnedCookieName, type GatewayManagedAppRegistration } from "./config.js";

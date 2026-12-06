@@ -29,11 +29,13 @@ import {
 } from "@naru/contracts";
 import type { AgentHistoryWindow } from "@naru/contracts/naru-agent/v1/history";
 import {
-  GatewayBrowserFailureResponseV1Schema,
   GatewayPreviewTicketResponseV1Schema,
-  WORKSTATION_GATEWAY_CSRF_HEADER,
   WORKSTATION_GATEWAY_PREVIEW_ENTER_PATH,
   WORKSTATION_GATEWAY_PREVIEW_TICKETS_PATH,
+} from "@naru/contracts/workstation-gateway/preview/v1";
+import {
+  GatewayBrowserFailureResponseV1Schema,
+  WORKSTATION_GATEWAY_CSRF_HEADER,
 } from "@naru/contracts/workstation-gateway/v1";
 import type {
   StartAuthenticationOpts,

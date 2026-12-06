@@ -6,18 +6,15 @@ import {
   type OutgoingHttpHeaders,
 } from "node:http";
 import { networkInterfaces } from "node:os";
-import {
-  WORKSTATION_GATEWAY_ASSERTION_HEADER,
-  WORKSTATION_GATEWAY_PREVIEW_UPSTREAM_PREFIX,
-} from "@naru/contracts/workstation-gateway/v1";
+import { WORKSTATION_GATEWAY_PREVIEW_UPSTREAM_PREFIX } from "@naru/contracts/workstation-gateway/preview/v1";
+import { WORKSTATION_GATEWAY_ASSERTION_HEADER } from "@naru/contracts/workstation-gateway/v1";
 import type { OpenPreviewResponse } from "@naru/contracts";
 import {
   GatewayAssertionError,
-  parseGatewayAssertion,
-  verifyGatewayAssertion,
   type GatewayAssertionReplayStore,
   type GatewayReplayClaimResult,
 } from "@naru/gateway-verifier";
+import { verifyGatewayPreviewAssertion } from "@naru/gateway-verifier/preview";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import WebSocket, { type RawData } from "ws";
 import { AppError } from "./errors.js";
@@ -247,8 +244,9 @@ export interface PreviewRequestIdentity {
 }
 
 /**
- * Accepts only a Gateway principal whose `origin` is one of this app's preview origins. The app's
- * own authenticator expects the canonical Origin, so the two never accept each other's requests.
+ * Accepts only a Gateway preview principal whose `origin` is one of this app's preview origins.
+ * The app's own authenticator reads only base principals for the canonical Origin, so the two
+ * never accept each other's requests.
  */
 export class PreviewRequestAuthenticator {
   readonly #origins: ReadonlySet<string>;
@@ -265,19 +263,14 @@ export class PreviewRequestAuthenticator {
     const assertion = headers[WORKSTATION_GATEWAY_ASSERTION_HEADER];
     if (typeof assertion !== "string" || assertion.length === 0) throw authenticationRequired();
     try {
-      // The claimed origin only selects which exact origin the signature must then prove.
-      const claimed = parseGatewayAssertion(assertion).principal.origin;
-      if (!this.#origins.has(claimed)) throw authenticationRequired();
-      const { principal } = verifyGatewayAssertion(assertion, {
+      const { principal } = verifyGatewayPreviewAssertion(assertion, {
         expectedIssuer: this.settings.issuer,
         expectedAudience: this.settings.audience,
-        expectedOrigin: claimed,
+        expectedOrigins: this.#origins,
         resolveKey: (keyId) => this.settings.verifierKeys.get(keyId),
         replayStore: this.#replay,
       });
-      if (principal.sub !== this.settings.ownerSubject || principal.previewBinding === undefined) {
-        throw authenticationRequired();
-      }
+      if (principal.sub !== this.settings.ownerSubject) throw authenticationRequired();
       return { origin: principal.origin, binding: principal.previewBinding };
     } catch (error) {
       if (error instanceof AppError) throw error;

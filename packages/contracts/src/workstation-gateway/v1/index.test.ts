@@ -4,14 +4,9 @@ import {
   ExactHttpsOriginSchema,
   GATEWAY_V1_TEST_VECTORS,
   GatewayBrowserFailureResponseV1Schema,
-  GatewayPreviewTicketRequestV1Schema,
-  GatewayPreviewTicketResponseV1Schema,
   GatewayPrincipalV1Schema,
   WORKSTATION_GATEWAY_BROWSER_ROUTE_PREFIX,
   WORKSTATION_GATEWAY_LOGIN_PATH,
-  WORKSTATION_GATEWAY_PREVIEW_ENTER_PATH,
-  WORKSTATION_GATEWAY_PREVIEW_TICKETS_PATH,
-  WORKSTATION_GATEWAY_PREVIEW_UPSTREAM_PREFIX,
   VersionedIngressProfileSchema,
   isWorkstationGatewayBrowserPath,
 } from "./index.js";
@@ -55,46 +50,6 @@ describe("Workstation Gateway v1 contracts", () => {
     ]) {
       expect(ExactHttpsOriginSchema.safeParse(origin).success).toBe(false);
     }
-  });
-
-  it("carries a preview binding only as an optional, bounded principal field", () => {
-    const principal = GATEWAY_V1_TEST_VECTORS.principal;
-    expect("previewBinding" in GatewayPrincipalV1Schema.parse(principal)).toBe(false);
-    expect(
-      GatewayPrincipalV1Schema.parse({
-        ...principal,
-        origin: "https://fixture.invalid:9443",
-        previewBinding: "binding_A-1",
-      }).previewBinding,
-    ).toBe("binding_A-1");
-    for (const previewBinding of ["", "has space", "a".repeat(129), 7]) {
-      expect(GatewayPrincipalV1Schema.safeParse({ ...principal, previewBinding }).success).toBe(
-        false,
-      );
-    }
-  });
-
-  it("publishes the preview paths and a strict ticket exchange", () => {
-    expect(WORKSTATION_GATEWAY_PREVIEW_TICKETS_PATH).toBe("/_gateway/preview/tickets");
-    expect(WORKSTATION_GATEWAY_PREVIEW_ENTER_PATH).toBe("/_gateway/preview/enter");
-    expect(WORKSTATION_GATEWAY_PREVIEW_UPSTREAM_PREFIX).toBe("/_gateway/preview");
-    expect(isWorkstationGatewayBrowserPath(WORKSTATION_GATEWAY_PREVIEW_ENTER_PATH)).toBe(true);
-    const request = { origin: "https://fixture.invalid:9443", binding: "binding-a" };
-    expect(GatewayPreviewTicketRequestV1Schema.parse(request)).toEqual(request);
-    for (const invalid of [
-      { ...request, origin: "http://fixture.invalid:9443" },
-      { ...request, origin: "https://fixture.invalid:9443/path" },
-      { ...request, binding: "" },
-      { ...request, target: "http://localhost:5173" },
-      { origin: request.origin },
-    ]) {
-      expect(GatewayPreviewTicketRequestV1Schema.safeParse(invalid).success).toBe(false);
-    }
-    const response = { version: 1, ok: true, ticket: "t".repeat(43), expiresAt: 1_780_000_030_000 };
-    expect(GatewayPreviewTicketResponseV1Schema.parse(response)).toEqual(response);
-    expect(
-      GatewayPreviewTicketResponseV1Schema.safeParse({ ...response, ticket: "short" }).success,
-    ).toBe(false);
   });
 
   it("rejects unsupported versions, extra credential material, and invalid time ordering", () => {
