@@ -45,6 +45,7 @@ import { AGENT_TOOLS } from "./apps/server/src/agent-platform/tools.ts";
 process.stdout.write(JSON.stringify({
   markdown: orchestrationSkillMarkdown(),
   tools: AGENT_TOOLS.map((tool) => tool.name),
+  parameters: AGENT_TOOLS.flatMap((tool) => Object.keys(tool.input.shape ?? {})),
 }));
 """
     output = subprocess.run(
@@ -59,10 +60,8 @@ process.stdout.write(JSON.stringify({
     if skill != contract["markdown"]:
         fail("SKILL.md differs from orchestrationSkillMarkdown(); regenerate it.")
     referenced = set(re.findall(r"`([a-z]+(?:_[a-z]+)+)`", skill))
-    known = set(contract["tools"]) | {
-        "origin_user_instruction_id",
-        "idempotency_key",
-    }
+    # Tools and the parameters they take; the skill names both.
+    known = set(contract["tools"]) | set(contract["parameters"])
     missing = sorted(name for name in referenced if name not in known and "." not in name)
     if missing:
         fail(f"SKILL.md names tools Naru does not serve: {missing}")

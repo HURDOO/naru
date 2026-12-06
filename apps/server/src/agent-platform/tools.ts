@@ -434,7 +434,10 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
   ),
   writeTool(
     "delegate",
-    "Send a delegation message. It must cite the original user instruction it serves. Who receives " +
+    "Send a delegation message. It must cite the original user instruction it serves, and carries " +
+      "only project rules the receiver does not load and coordination only you know (who does " +
+      "what, dependencies, conditions it cannot find out); leave out what it already loads " +
+      "(AGENTS.md, CLAUDE.md, Naru's guidance) and standing safety or process lines. Who receives " +
       "it depends on scope_kind: `agent` reaches exactly agent_session_id (use it for a reviewer or " +
       "any agent that is not the task's assignee); `task` reaches the task's assignee only; " +
       "`project` reaches the project's orchestrator. Arguments that do not belong to the scope are " +
