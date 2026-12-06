@@ -97,12 +97,14 @@ async function start(plan: RunnerPlan): Promise<void> {
     const sdk = await loadClaudeSdk(plan.sdkEntry);
     const resumeRef = await resumableRef(sdk, plan.resumeRef);
     if (resumeRef !== plan.resumeRef) {
-      console_("no saved conversation to resume · starting a new one");
+      console_("no saved conversation to resume · starting a new one under the same name");
     }
     // Claude inherits the Host's environment policy; the plan adds to it, never the reverse.
     runner = new ClaudeRunner(sdk, {
       ...plan,
       resumeRef,
+      // Nothing of it was saved: a new conversation under the name Naru knows (AP-T30).
+      ...(resumeRef !== plan.resumeRef ? { newSessionId: plan.resumeRef } : {}),
       environment: { ...inheritedEnvironment(), ...plan.environment },
     });
     runner.onEvent((event) => {

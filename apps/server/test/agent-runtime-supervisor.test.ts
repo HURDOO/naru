@@ -26,10 +26,14 @@ afterEach(async () => {
 
 // A scripted stand-in for the user-installed SDK (AP-D012): same exports, no model.
 const FAKE_SDK = `
+import { existsSync } from "node:fs";
+// A marker next to this file: nothing of any conversation was saved (an agent without a turn), so
+// a new conversation gets a new name unless it is given one (\`sessionId\`).
+const NOTHING_SAVED = existsSync(new URL("./nothing-saved", import.meta.url));
 export function query({ prompt, options }) {
   let interrupted = false;
   async function* run() {
-    yield { type: "system", subtype: "init", session_id: options.resume ?? "fake-session-1" };
+    yield { type: "system", subtype: "init", session_id: options.resume ?? options.sessionId ?? (NOTHING_SAVED ? "fake-session-2" : "fake-session-1") };
     for await (const message of prompt) {
       const text = message.message.content;
       if (process.env.FAKE_SDK_PROMPTS) {
@@ -56,6 +60,7 @@ export function query({ prompt, options }) {
   return iterator;
 }
 export async function getSessionMessages(sessionId) {
+  if (NOTHING_SAVED) return [];
   // A screenshot a tool returned: its bytes alone are over the channel's line bound (AP-D040).
   const screenshot = { type: "image", source: { type: "base64", media_type: "image/png", data: "A".repeat(2 * 1024 * 1024) } };
   return [
@@ -150,7 +155,7 @@ function setup() {
     return { core, supervisor, server };
   }
   const status = (core: AgentPlatformCore) => core.getAgentSession(HUMAN, worker).status;
-  return { naru, worker, status, consoleLines, attention, ctx, launches };
+  return { naru, worker, status, consoleLines, attention, ctx, launches, directory };
 }
 
 describe("managed agent supervisor with a real runner process", () => {
@@ -305,6 +310,45 @@ describe("managed agent supervisor with a real runner process", () => {
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(fixture.launches).toHaveLength(2);
     expect(second.supervisor.runtimeState(fixture.worker).phase).toBe("active");
+    await second.server.close();
+  }, 60_000);
+
+  it("lets a runner started again after a restart begin anew when nothing of its conversation was saved (AP-T30)", async () => {
+    const fixture = setup();
+    const first = await fixture.naru();
+    await first.supervisor.launch(fixture.worker);
+    await until(
+      () =>
+        first.core.getAgentSession(HUMAN, fixture.worker).runtimeSessionRef === "fake-session-1",
+      "conversation ready",
+    );
+    await first.server.close();
+    first.supervisor.close();
+    // The agent never had a turn: Claude named its conversation but saved nothing of it.
+    writeFileSync(join(fixture.directory, "nothing-saved"), "");
+    const second = await fixture.naru({ autoRelaunch: true });
+
+    await until(() => fixture.launches.length === 2, "started again", 20_000);
+    await until(
+      () =>
+        second.supervisor.runtimeState(fixture.worker).phase === "active" &&
+        second.supervisor.runtimeState(fixture.worker).connected,
+      "resumed under the same name",
+      20_000,
+    );
+    // A new conversation under the name Naru knows: not a lost one, so not failed.
+    expect(second.core.getAgentSession(HUMAN, fixture.worker).runtimeSessionRef).toBe(
+      "fake-session-1",
+    );
+    expect(fixture.status(second.core)).not.toBe("failed");
+    expect(fixture.consoleLines.join("\n")).toContain("under the same name");
+    expect(second.supervisor.writer(fixture.worker)).toEqual({
+      writer: "orchestrator",
+      generation: 2,
+    });
+    // It takes turns on the new conversation.
+    second.supervisor.sendTurn(fixture.worker, "after the restart", "orchestrator", 2);
+    await until(() => fixture.status(second.core) === "idle", "turn on the new conversation");
     await second.server.close();
   }, 60_000);
 

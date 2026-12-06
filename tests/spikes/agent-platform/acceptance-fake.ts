@@ -87,7 +87,22 @@ async function until<T>(
 
 function puppetSdk(socketPath: string): string {
   return `import { createConnection } from "node:net";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 const PUPPET = ${JSON.stringify(socketPath)};
+// Saved conversations, as Claude keeps its transcripts on disk: a runner started again after a
+// Naru restart resumes the same conversation (AP-D042), and Naru reads its history.
+const STORE = PUPPET + "-sessions";
+function saved(sessionId) {
+  try {
+    return JSON.parse(readFileSync(STORE + "/" + sessionId + ".json", "utf8"));
+  } catch {
+    return [];
+  }
+}
+function save(sessionId, said) {
+  mkdirSync(STORE, { recursive: true });
+  writeFileSync(STORE + "/" + sessionId + ".json", JSON.stringify(said));
+}
 function naru(options, tool, args) {
   const server = options.mcpServers.naru;
   return new Promise((resolve) => {
@@ -120,26 +135,28 @@ function puppet(first, options) {
   });
 }
 export function query({ prompt, options }) {
-  const said = [];
+  const sessionId = options.resume ?? crypto.randomUUID();
+  const said = options.resume === undefined ? [] : saved(options.resume);
   const name = options.extraArgs?.name ?? "";
   const role = /## Role: ([a-z -]+)/.exec(options.systemPrompt?.append ?? "")?.[1] ?? "unknown";
   async function* run() {
-    yield { type: "system", subtype: "init", session_id: options.resume ?? crypto.randomUUID() };
+    yield { type: "system", subtype: "init", session_id: sessionId };
     for await (const message of prompt) {
       const text = message.message.content;
       said.push({ type: "user", message: { role: "user", content: text } });
       const say = await puppet({ type: "turn", name, role, text }, options);
       said.push({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: say }] } });
+      save(sessionId, said);
       yield { type: "result", subtype: "success", is_error: false };
     }
   }
   const iterator = run();
   iterator.interrupt = async () => {};
-  globalThis.__naruSaid = said;
   return iterator;
 }
-export async function getSessionMessages() {
-  return globalThis.__naruSaid ?? [];
+export async function getSessionMessages(sessionId, { offset = 0, limit } = {}) {
+  const said = saved(sessionId);
+  return said.slice(offset, limit === undefined ? undefined : offset + limit);
 }
 `;
 }
@@ -998,8 +1015,7 @@ try {
   );
 
   // A13: Naru restarts while agents are live; nothing is duplicated and work continues.
-  // NARU_ACCEPTANCE_SKIP_RESTART=1 leaves the restart out to check the rest on its own: on
-  // 2026-12-07 the stand-in agents failed after this restart, also on the code before AP-T27.
+  // NARU_ACCEPTANCE_SKIP_RESTART=1 leaves the restart out to check the rest on its own.
   const restart = process.env.NARU_ACCEPTANCE_SKIP_RESTART !== "1";
   const before = await Promise.all(["alpha", "beta"].map((name) => view(name)));
   if (restart) {
@@ -1015,6 +1031,23 @@ try {
       state.agents.length === after[index]!.agents.length &&
       after[index]!.activePlan?.id === state.activePlan?.id,
   );
+  // NARU_ACCEPTANCE_TRACE=1: each agent's status changes for a while after the restart (the
+  // runners Naru starts again on its own code, AP-D042).
+  if (restart && process.env.NARU_ACCEPTANCE_TRACE === "1") {
+    const seen = new Map<string, string>();
+    const started = Date.now();
+    while (Date.now() - started < 15_000) {
+      for (const agent of await allAgents()) {
+        const line = `${agent.role} ${agent.status}`;
+        if (seen.get(agent.id) !== line) {
+          seen.set(agent.id, line);
+          const at = Math.round((Date.now() - started) / 100) / 10;
+          process.stdout.write(`TRACE +${at}s ${agent.id.slice(0, 8)} ${line}\n`);
+        }
+      }
+      await new Promise((done) => setTimeout(done, 500));
+    }
+  }
 
   // A03: the user tells the alpha project something new; the worker receives it with provenance.
   const correction = await person.post<{ id: string }>("/api/agent/instructions", {
@@ -1027,6 +1060,8 @@ try {
     (lines) => lines.some((line) => line.includes("비밀번호 입력은 절대 저장하지 않는다")),
     "worker got the update",
   );
+  // Started again on this Naru after the restart (AP-D042), none of them failed.
+  const failedAfterRestart = (await allAgents()).filter((agent) => agent.status === "failed");
   check(
     "A03",
     received.some((line) => line.startsWith("origin:비밀번호 입력은 절대 저장하지 않는다")) &&
@@ -1110,8 +1145,8 @@ try {
   if (restart) {
     check(
       "A13",
-      sameShape,
-      "after a Naru restart the plans, tasks and agents were unchanged and the agents carried the work on to integration",
+      sameShape && failedAfterRestart.length === 0,
+      `after a Naru restart the plans, tasks and agents were unchanged, no agent failed (${failedAfterRestart.length}) and the agents carried the work on to integration`,
     );
   }
 

@@ -22,6 +22,12 @@ export interface ClaudeRunnerPlan {
   readonly cwd: string;
   readonly model: string;
   readonly resumeRef: string | null;
+  /**
+   * A new conversation under this name: Naru asked to resume it, but nothing of it was saved
+   * (`resumableRef`, an agent without a turn yet). Starting anew under the same name keeps it the
+   * conversation Naru knows, so a restart does not count it as lost (AP-T30).
+   */
+  readonly newSessionId?: string | null;
   /** `--name` for native messaging (AP-D015). */
   readonly nativeName: string;
   /** `--settings` (Naru hooks); user-global settings are not loaded (AP-D013). */
@@ -62,7 +68,7 @@ export class ClaudeRunner {
   constructor(port: ClaudeSdkPort, plan: ClaudeRunnerPlan) {
     this.#port = port;
     this.#plan = plan;
-    this.#sessionId = plan.resumeRef;
+    this.#sessionId = plan.resumeRef ?? plan.newSessionId ?? null;
   }
 
   get runtimeSessionRef(): string | null {
@@ -88,6 +94,9 @@ export class ClaudeRunner {
         env: this.#plan.environment,
         model: this.#plan.model,
         ...(this.#plan.resumeRef === null ? {} : { resume: this.#plan.resumeRef }),
+        ...(this.#plan.resumeRef === null && this.#plan.newSessionId
+          ? { sessionId: this.#plan.newSessionId }
+          : {}),
         // The person's own Claude settings too (AP-D020); Naru's flag settings take precedence.
         settingSources: ["user", "project", "local"],
         settings: this.#plan.settings,
@@ -107,6 +116,12 @@ export class ClaudeRunner {
       },
     });
     this.#done = this.#consume(this.#query);
+    // A new conversation under a name Naru knows is confirmed now; the SDK names a new one only
+    // with its first prompt, and Naru's resume would not wait for a turn.
+    if (this.#plan.resumeRef === null && this.#plan.newSessionId) {
+      this.#conversationConfirmed = true;
+      this.#emit({ type: "conversation-ready", runtimeSessionRef: this.#plan.newSessionId });
+    }
   }
 
   /** Starts a turn now, or queues it behind the running one as the SDK does. */
