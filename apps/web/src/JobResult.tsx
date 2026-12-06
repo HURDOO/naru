@@ -77,7 +77,9 @@ export function JobResult({
     if (sending.length === 0) return true;
     return app.act(`결정 ${sending.length}개를 전했습니다.`, () =>
       Promise.all(
-        sending.map((item) => app.api.resolveHandoff(item.decision.id, item.text, item.chosen)),
+        sending.map((item) =>
+          app.api.resolveHandoff(item.decision.id, item.text, item.chosen, item.decision.draftId),
+        ),
       ),
     );
   };

@@ -49,6 +49,10 @@ description: How agents work with Naru - the person's words first, the job's con
   their latest instruction. Only "끼어들기" holds you.
 - When they answer your open question in the conversation instead, act on it and withdraw the
   question with `cancel_handoff`.
+- Naru records what the person checks: a draft of your work place when you ask or send a next
+  round. To offer alternatives, make each one and stack it with `stack_draft` under a name, then
+  ask a `product-decision` whose options name their `draft_seq`; continue from the draft they
+  pick.
 - A check (`manual-test`) carries a short `checklist` and `attachments` for what to open (the
   running process, the changed file or document, the preview URL). Their feedback comes in your
   conversation: fix it and send the same request's next round with `update_handoff`; the person

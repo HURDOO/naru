@@ -191,3 +191,124 @@ describe("work place drafts (AP-D078)", () => {
     expect(listed).toEqual([expect.objectContaining({ seq: 1, ref: draft.ref, starred: true })]);
   });
 });
+
+describe("versions and alternatives (AP-D079)", () => {
+  const tool = (name: string) => AGENT_TOOLS.find((candidate) => candidate.name === name)!;
+  const request = (options: { label: string; description: string; draft_seq?: number }[] = []) => ({
+    kind: "product-decision",
+    project_id: null as string | null,
+    reason: "어느 쪽이 좋을까요?",
+    blocking_task_ids: [],
+    independent_work_to_continue: [],
+    options,
+    recommendation: "A",
+    risks: [],
+    prepared_environment: [],
+    resume_condition: "고르면 그 판에서 이어 갑니다",
+  });
+
+  it("records the draft a request asks the person to check, and asks again when it changed", async () => {
+    const f = fixture({ camera: false });
+    const runtime = { drafts: f.drafts };
+    const asked = (await tool("request_human_handoff").run(
+      f.core,
+      agent(f.orchestrator),
+      { ...request(), project_id: f.project.id },
+      runtime,
+    )) as { id: string; draftId: string };
+    // No preview: still a version, without a picture.
+    const version = f.core.getDraft(HUMAN, asked.draftId);
+    expect(version).toMatchObject({ seq: 1, picture: "none" });
+
+    // The agent works on; the person answers what they saw: it is not applied.
+    writeFileSync(join(f.path, "index.html"), "<h1>고친 시안</h1>\n");
+    await f.drafts.version(f.project.id, f.orchestrator);
+    let refused: unknown;
+    try {
+      f.core.resolveHandoff(f.ctx(HUMAN), {
+        handoffId: asked.id,
+        decision: "좋아요",
+        seenDraftId: version.id,
+      });
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toMatchObject({ code: "AGENT_REVISION_STALE" });
+    expect(f.core.getHandoff(HUMAN, asked.id).status).toBe("open");
+    // Looking at the new draft, the answer goes through and says what was seen.
+    const latest = f.core.listDrafts(HUMAN, f.project.id).at(-1)!;
+    const answered = f.core.resolveHandoff(f.ctx(HUMAN), {
+      handoffId: asked.id,
+      decision: "좋아요",
+      seenDraftId: latest.id,
+    });
+    expect(answered.resolution).toMatchObject({ decision: "좋아요", seenDraftId: latest.id });
+  });
+
+  it("opens alternatives as drafts side by side and records the one picked with what to add", async () => {
+    const f = fixture({ camera: false });
+    const runtime = { drafts: f.drafts };
+    writeFileSync(join(f.path, "index.html"), "<ul>목록형</ul>\n");
+    const a = (await tool("stack_draft").run(
+      f.core,
+      agent(f.orchestrator),
+      { label: "A: 목록형" },
+      runtime,
+    )) as { draft_seq: number; ref: string };
+    writeFileSync(join(f.path, "index.html"), "<div>카드형</div>\n");
+    const b = (await tool("stack_draft").run(
+      f.core,
+      agent(f.orchestrator),
+      { label: "B: 카드형" },
+      runtime,
+    )) as { draft_seq: number };
+    expect([a.draft_seq, b.draft_seq]).toEqual([1, 2]);
+    expect(git(f.path, "cat-file", "-p", `${a.ref}:index.html`)).toBe("<ul>목록형</ul>");
+
+    const asked = (await tool("request_human_handoff").run(
+      f.core,
+      agent(f.orchestrator),
+      {
+        ...request([
+          { label: "A", description: "목록형", draft_seq: a.draft_seq },
+          { label: "B", description: "카드형", draft_seq: b.draft_seq },
+        ]),
+        project_id: f.project.id,
+      },
+      runtime,
+    )) as { id: string; draftId: string; payload: { options: { draftId?: string }[] } };
+    const drafts = f.core.listDrafts(HUMAN, f.project.id);
+    expect(asked.payload.options.map((option) => option.draftId)).toEqual([
+      drafts[0]!.id,
+      drafts[1]!.id,
+    ]);
+    expect(drafts.map((draft) => draft.label)).toEqual(["A: 목록형", "B: 카드형"]);
+    // Nothing changed since B: the version is B itself, no extra draft.
+    expect(asked.draftId).toBe(drafts[1]!.id);
+
+    const answered = f.core.resolveHandoff(f.ctx(HUMAN), {
+      handoffId: asked.id,
+      decision: "B로 하되 카드 그림자는 빼 주세요",
+      chosenOption: "B",
+      seenDraftId: drafts[1]!.id,
+    });
+    expect(answered.resolution).toMatchObject({
+      chosenOption: "B",
+      decision: "B로 하되 카드 그림자는 빼 주세요",
+      seenDraftId: drafts[1]!.id,
+    });
+
+    // A draft number that is not there is refused.
+    await expect(
+      tool("request_human_handoff").run(
+        f.core,
+        agent(f.orchestrator),
+        {
+          ...request([{ label: "C", description: "없음", draft_seq: 9 }]),
+          project_id: f.project.id,
+        },
+        runtime,
+      ),
+    ).rejects.toMatchObject({ code: "AGENT_NOT_FOUND" });
+  });
+});

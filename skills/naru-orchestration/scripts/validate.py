@@ -41,11 +41,26 @@ def validate_contract() -> None:
     # Prints the guidance Naru gives managed agents and the agent tool names it serves.
     source = r"""
 import { orchestrationSkillMarkdown } from "./apps/server/src/agent-runtime/orchestration-skill.ts";
-import { AGENT_TOOLS } from "./apps/server/src/agent-platform/tools.ts";
+import { AGENT_TOOLS, mcpToolDefinitions } from "./apps/server/src/agent-platform/tools.ts";
+// Every parameter name a tool takes, nested ones too (an option's draft_seq).
+const names = (schema) => {
+  const found = [];
+  const walk = (node) => {
+    if (node === null || typeof node !== "object") return;
+    for (const [name, value] of Object.entries(node.properties ?? {})) {
+      found.push(name);
+      walk(value);
+    }
+    walk(node.items);
+    for (const key of ["anyOf", "oneOf", "allOf"]) (node[key] ?? []).forEach(walk);
+  };
+  walk(schema);
+  return found;
+};
 process.stdout.write(JSON.stringify({
   markdown: orchestrationSkillMarkdown(),
   tools: AGENT_TOOLS.map((tool) => tool.name),
-  parameters: AGENT_TOOLS.flatMap((tool) => Object.keys(tool.input.shape ?? {})),
+  parameters: mcpToolDefinitions().flatMap((tool) => names(tool.inputSchema)),
 }));
 """
     output = subprocess.run(

@@ -2,6 +2,20 @@ import type { DatabaseMigration } from "../database.js";
 import { pickAgentNameWord } from "./agent-names.js";
 
 /**
+ * v33 (AP-D079): the draft a request asks the person to check, and an agent's name for a draft.
+ * Two nullable columns; no existing value changes.
+ */
+export const AGENT_DRAFT_VERSIONS_MIGRATION: DatabaseMigration = {
+  version: 33,
+  migrate(database) {
+    database.exec(`
+      ALTER TABLE agent_handoffs ADD COLUMN draft_id TEXT REFERENCES agent_drafts(id) ON DELETE SET NULL;
+      ALTER TABLE agent_drafts ADD COLUMN label TEXT;
+    `);
+  },
+};
+
+/**
  * v32 (AP-D075): Naru tools in the person's own Panes. A credential bound to a Pane (only its
  * digest), and what the Pane's agent proposed to hand over until the person sends or drops it. New
  * tables; no row changes.

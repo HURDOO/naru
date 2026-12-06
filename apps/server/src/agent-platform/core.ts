@@ -3181,6 +3181,100 @@ export class AgentPlatformCore {
     );
   }
 
+  // Versions and alternatives (AP-D079) ----------------------------------------------------------
+
+  /**
+   * A request's version and its alternatives are drafts of the requester's own work place: the
+   * person checks what that agent made, not something of another place.
+   */
+  #checkHandoffDrafts(
+    agent: AgentSession | null,
+    draftId: string | undefined,
+    payload: HandoffPayload,
+  ): void {
+    const drafts = [
+      ...(draftId === undefined ? [] : [draftId]),
+      ...payload.options.flatMap((option) =>
+        option.draftId === undefined ? [] : [option.draftId],
+      ),
+    ];
+    if (drafts.length === 0) return;
+    const place = agent === null ? null : (agent.workProjectId ?? agent.projectId);
+    for (const id of drafts) {
+      const draft = this.#store.getDraft(id);
+      if (draft === null || (place !== null && draft.workProjectId !== place)) {
+        throw new AgentPlatformError(
+          "AGENT_INVALID_REFERENCE",
+          "A draft named here is not one of your work place's drafts.",
+        );
+      }
+    }
+  }
+
+  /**
+   * The person answers the version they looked at (T6): when the request moved to a newer draft,
+   * or its work place has one since, the answer waits until they look at it.
+   */
+  #requireCurrentVersion(handoff: Handoff, seenDraftId: string | undefined): void {
+    if (handoff.draftId === null || handoff.draftId === undefined || seenDraftId === undefined) {
+      return;
+    }
+    const asked = this.#store.getDraft(handoff.draftId);
+    const seen = this.#store.getDraft(seenDraftId);
+    if (asked === null) return;
+    const latest = this.#store.latestDraft(asked.workProjectId);
+    const current = latest !== null && latest.seq > asked.seq ? latest : asked;
+    if (seen === null || seen.workProjectId !== asked.workProjectId || seen.seq < current.seq) {
+      throw new AgentPlatformError(
+        "AGENT_REVISION_STALE",
+        `It changed since: look at draft ${current.seq} and answer again.`,
+      );
+    }
+  }
+
+  /**
+   * What a request asks the person to look at (AP-D079): the draft it asked about, the one that is
+   * current now (newer when the work place moved on), and the draft of each alternative.
+   */
+  handoffDrafts(
+    actor: Actor,
+    handoffId: string,
+  ): {
+    readonly asked: WorkDraft | null;
+    readonly current: WorkDraft | null;
+    readonly options: readonly { readonly label: string; readonly draft: WorkDraft }[];
+  } {
+    this.#requireHuman(actor);
+    const handoff = this.#requireHandoff(handoffId);
+    const asked =
+      handoff.draftId === null || handoff.draftId === undefined
+        ? null
+        : this.#store.getDraft(handoff.draftId);
+    const latest = asked === null ? null : this.#store.latestDraft(asked.workProjectId);
+    return {
+      asked,
+      current: latest !== null && asked !== null && latest.seq > asked.seq ? latest : asked,
+      options: handoff.payload.options.flatMap((option) => {
+        const draft = option.draftId === undefined ? null : this.#store.getDraft(option.draftId);
+        return draft === null ? [] : [{ label: option.label, draft }];
+      }),
+    };
+  }
+
+  /** A work place's draft by its number, for an agent naming its alternatives (AP-D079). */
+  draftIdBySeq(actor: Actor, workProjectId: string, seq: number): string {
+    this.#authorize(actor, "state.read", this.workPlaceProject(workProjectId));
+    const draft = this.#store.findDraft(workProjectId, seq);
+    if (draft === null) throw notFound(`draft ${seq}`);
+    return draft.id;
+  }
+
+  /** The latest draft of a work place, for Naru recording a request's version. */
+  latestDraft(actor: Actor, workProjectId: string): WorkDraft | null {
+    this.#requireSystem(actor);
+    return this.#store.latestDraft(workProjectId);
+  }
+
   // Work place drafts (AP-D063, AP-D076, AP-D078) ------------------------------------------------
 
   /** The latest draft's number and tree, for Naru to number the next and skip an unchanged one. */
@@ -3204,6 +3298,8 @@ export class AgentPlatformCore {
       readonly head: string | null;
       readonly picture: WorkDraft["picture"];
       readonly agentSessionId: string | null;
+      /** The agent's name for it, e.g. an alternative (AP-D079). */
+      readonly label?: string | null;
     },
   ): WorkDraft {
     this.#requireSystem(actor);
@@ -3222,6 +3318,7 @@ export class AgentPlatformCore {
         head: input.head,
         picture: input.picture,
         agentSessionId: input.agentSessionId,
+        label: input.label ?? null,
         starredAt: null,
         createdAt: this.#timestamp(),
       };
@@ -3641,6 +3738,8 @@ export class AgentPlatformCore {
       readonly payload: HandoffPayload;
       /** The job it belongs to (AP-D050); Naru finds it when not given. */
       readonly jobGoalId?: string;
+      /** The version the person checks: a draft of the requester's work place (AP-D079). */
+      readonly draftId?: string;
     },
   ): Handoff {
     const agent = this.#authorize(context.actor, "handoff.request", input.projectId);
@@ -3652,6 +3751,7 @@ export class AgentPlatformCore {
       (events) => {
         if (input.projectId !== null) this.#requireProject(input.projectId);
         this.#checkHandoffPayload(input.projectId, input.payload);
+        this.#checkHandoffDrafts(agent, input.draftId, input.payload);
         if (input.kind === "manual-test") this.#requireReviewedPiece(agent, input.payload);
         const handoff: Handoff = {
           id: this.#newId(),
@@ -3668,6 +3768,7 @@ export class AgentPlatformCore {
             input.payload.blockingTaskIds,
           ),
           round: 1,
+          draftId: input.draftId ?? null,
           createdAt: this.#timestamp(),
           updatedAt: null,
           resolvedAt: null,
@@ -3722,6 +3823,8 @@ export class AgentPlatformCore {
       readonly handoffId: string;
       readonly decision: string;
       readonly chosenOption?: string;
+      /** The draft the person looked at (AP-D079). */
+      readonly seenDraftId?: string;
     },
   ): Handoff {
     this.#requireHuman(context.actor);
@@ -3732,10 +3835,15 @@ export class AgentPlatformCore {
       "handoff",
       (events) => {
         const handoff = this.#requireHandoff(input.handoffId);
+        this.#requireCurrentVersion(handoff, input.seenDraftId);
         const resolved: Handoff = {
           ...handoff,
           status: "resolved",
-          resolution: { decision: input.decision, chosenOption: input.chosenOption ?? null },
+          resolution: {
+            decision: input.decision,
+            chosenOption: input.chosenOption ?? null,
+            ...(input.seenDraftId === undefined ? {} : { seenDraftId: input.seenDraftId }),
+          },
           resolvedAt: this.#timestamp(),
         };
         if (!this.#store.closeHandoff(resolved)) {
@@ -3759,10 +3867,15 @@ export class AgentPlatformCore {
    */
   updateHandoff(
     context: CommandContext,
-    input: { readonly handoffId: string; readonly payload: HandoffPayload },
+    input: {
+      readonly handoffId: string;
+      readonly payload: HandoffPayload;
+      /** The next round's version (AP-D079); the last one stays when not given. */
+      readonly draftId?: string;
+    },
   ): Handoff {
     const current = this.#requireHandoff(input.handoffId);
-    this.#authorize(context.actor, "handoff.update", current.projectId);
+    const agent = this.#authorize(context.actor, "handoff.update", current.projectId);
     if (
       context.actor.kind !== "agent" ||
       current.requestedBy.kind !== "agent" ||
@@ -3778,10 +3891,12 @@ export class AgentPlatformCore {
       (events) => {
         const handoff = this.#requireHandoff(input.handoffId);
         this.#checkHandoffPayload(handoff.projectId, input.payload);
+        this.#checkHandoffDrafts(agent, input.draftId, input.payload);
         const updated: Handoff = {
           ...handoff,
           payload: input.payload,
           round: (handoff.round ?? 1) + 1,
+          draftId: input.draftId ?? handoff.draftId ?? null,
           updatedAt: this.#timestamp(),
         };
         if (!this.#store.updateOpenHandoff(updated)) {

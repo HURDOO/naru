@@ -227,6 +227,8 @@ export const HandoffKindSchema = z.enum([
 export const HandoffOptionSchema = z.strictObject({
   label: Title,
   description: FreeText,
+  /** An alternative shown as a draft of the work place (AP-D079); absent for a plain option. */
+  draftId: Id.optional(),
 });
 /** A relative path inside a project or worktree: no root, no `..`, no backslash or control. */
 const RelativePath = Reference.refine(
@@ -270,6 +272,8 @@ export const HandoffStatusSchema = z.enum(["open", "resolved", "cancelled"]);
 export const HandoffResolutionSchema = z.strictObject({
   decision: z.string().trim().min(1).max(NARU_AGENT_LIMITS.instructionCharacters),
   chosenOption: Title.nullable(),
+  /** The draft the person looked at when they answered (AP-D079); absent before. */
+  seenDraftId: Id.nullable().optional(),
 });
 export const HandoffSchema = z.strictObject({
   id: Id,
@@ -283,6 +287,11 @@ export const HandoffSchema = z.strictObject({
   jobGoalId: Id.nullable().optional(),
   /** 1, then one more each time its agent updates it after feedback (AP-D050). */
   round: z.number().int().positive().optional(),
+  /**
+   * The version the person checks (AP-D079): the draft of the requester's work place taken when
+   * it asked or sent its next round. Null without one; absent before.
+   */
+  draftId: Id.nullable().optional(),
   createdAt: Timestamp,
   /** When its agent last updated it; null before any update. */
   updatedAt: Timestamp.nullable().optional(),
@@ -789,6 +798,8 @@ export const WorkDraftSchema = z.strictObject({
   picture: z.enum(["taken", "none"]),
   /** The agent whose turn it followed. */
   agentSessionId: Id.nullable(),
+  /** The agent's name for it, e.g. an alternative "A: 목록형" (AP-D079); absent or null otherwise. */
+  label: z.string().trim().min(1).max(80).nullable().optional(),
   starredAt: Timestamp.nullable(),
   createdAt: Timestamp,
 });
@@ -812,6 +823,8 @@ export const IdempotentRequestSchema = z.strictObject({ idempotencyKey: Idempote
 export const ResolveHandoffRequestSchema = z.strictObject({
   decision: z.string().trim().min(1).max(NARU_AGENT_LIMITS.instructionCharacters),
   chosenOption: Title.optional(),
+  /** The draft the person looked at (AP-D079): a newer one means they answer it again. */
+  seenDraftId: Id.optional(),
   idempotencyKey: IdempotencyKeySchema,
 });
 export type ResolveHandoffRequest = z.infer<typeof ResolveHandoffRequestSchema>;

@@ -841,8 +841,9 @@ export class AgentPlatformStore {
       .prepare(
         `INSERT INTO agent_handoffs (
            id, project_id, kind, status, requested_by_kind, requested_by_agent_session_id,
-           payload_json, resolution_json, job_goal_id, round, created_at, updated_at, resolved_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           payload_json, resolution_json, job_goal_id, round, created_at, updated_at, resolved_at,
+           draft_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         handoff.id,
@@ -858,6 +859,7 @@ export class AgentPlatformStore {
         handoff.createdAt,
         handoff.updatedAt ?? null,
         handoff.resolvedAt,
+        handoff.draftId ?? null,
       );
   }
 
@@ -866,13 +868,14 @@ export class AgentPlatformStore {
     return (
       this.#database
         .prepare(
-          `UPDATE agent_handoffs SET payload_json = ?, round = ?, updated_at = ?
+          `UPDATE agent_handoffs SET payload_json = ?, round = ?, updated_at = ?, draft_id = ?
            WHERE id = ? AND status = 'open'`,
         )
         .run(
           JSON.stringify(handoff.payload),
           handoff.round ?? 1,
           handoff.updatedAt ?? null,
+          handoff.draftId ?? null,
           handoff.id,
         ).changes === 1
     );
@@ -1540,8 +1543,8 @@ export class AgentPlatformStore {
       .prepare(
         `INSERT INTO agent_drafts (
            id, work_project_id, project_id, seq, ref, commit_sha, tree_sha, head_sha, picture,
-           agent_session_id, starred_at, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           agent_session_id, starred_at, created_at, label
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         draft.id,
@@ -1556,7 +1559,24 @@ export class AgentPlatformStore {
         draft.agentSessionId,
         draft.starredAt,
         draft.createdAt,
+        draft.label ?? null,
       );
+  }
+
+  /** The latest draft of a work place, if any. */
+  latestDraft(workProjectId: string): WorkDraft | null {
+    const row = this.#database
+      .prepare("SELECT * FROM agent_drafts WHERE work_project_id = ? ORDER BY seq DESC LIMIT 1")
+      .get(workProjectId) as DraftRow | undefined;
+    return row === undefined ? null : draftFromRow(row);
+  }
+
+  /** A work place's draft by its number. */
+  findDraft(workProjectId: string, seq: number): WorkDraft | null {
+    const row = this.#database
+      .prepare("SELECT * FROM agent_drafts WHERE work_project_id = ? AND seq = ?")
+      .get(workProjectId, seq) as DraftRow | undefined;
+    return row === undefined ? null : draftFromRow(row);
   }
 
   getDraft(id: string): WorkDraft | null {
@@ -2245,6 +2265,7 @@ interface DraftRow {
   agent_session_id: string | null;
   starred_at: string | null;
   created_at: string;
+  label: string | null;
 }
 
 function draftFromRow(row: DraftRow): WorkDraft {
@@ -2258,6 +2279,7 @@ function draftFromRow(row: DraftRow): WorkDraft {
     head: row.head_sha,
     picture: row.picture,
     agentSessionId: row.agent_session_id,
+    label: row.label,
     starredAt: row.starred_at,
     createdAt: row.created_at,
   };
@@ -2367,6 +2389,7 @@ interface HandoffRow {
   resolution_json: string | null;
   job_goal_id: string | null;
   round: number;
+  draft_id: string | null;
   created_at: string;
   updated_at: string | null;
   resolved_at: string | null;
@@ -2389,6 +2412,7 @@ function handoffFromRow(row: HandoffRow): Handoff {
         : HandoffResolutionSchema.parse(JSON.parse(row.resolution_json)),
     jobGoalId: row.job_goal_id,
     round: row.round,
+    draftId: row.draft_id,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     resolvedAt: row.resolved_at,

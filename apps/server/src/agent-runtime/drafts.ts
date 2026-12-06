@@ -95,10 +95,33 @@ export class WorkDrafts {
    * no preview to show it, is gone, or its files did not change.
    */
   take(workProjectId: string, agentSessionId: string | null): Promise<WorkDraft | null> {
+    return this.#queue(workProjectId, () =>
+      this.#take(workProjectId, agentSessionId, { requirePreview: true, reuse: false }),
+    );
+  }
+
+  /**
+   * The version a request asks the person to check (AP-D079): a draft of the work place as it is
+   * now, with or without a preview; the latest one when nothing changed. Null outside git.
+   */
+  version(workProjectId: string, agentSessionId: string | null): Promise<WorkDraft | null> {
+    return this.#queue(workProjectId, () =>
+      this.#take(workProjectId, agentSessionId, { requirePreview: false, reuse: true }),
+    );
+  }
+
+  /** An agent stacks a named alternative now (AP-D079); the latest one when nothing changed. */
+  stack(workProjectId: string, agentSessionId: string, label: string): Promise<WorkDraft | null> {
+    return this.#queue(workProjectId, () =>
+      this.#take(workProjectId, agentSessionId, { requirePreview: false, reuse: true, label }),
+    );
+  }
+
+  #queue(workProjectId: string, work: () => Promise<WorkDraft | null>): Promise<WorkDraft | null> {
     const before = this.#running.get(workProjectId) ?? Promise.resolve(null);
     const next = before
       .catch(() => null)
-      .then(() => this.#take(workProjectId, agentSessionId))
+      .then(work)
       .catch(() => null);
     this.#running.set(workProjectId, next);
     void next.finally(() => {
@@ -122,10 +145,15 @@ export class WorkDrafts {
     void this.take(place, event.subjectId);
   }
 
-  async #take(workProjectId: string, agentSessionId: string | null): Promise<WorkDraft | null> {
+  async #take(
+    workProjectId: string,
+    agentSessionId: string | null,
+    options: { readonly requirePreview: boolean; readonly reuse: boolean; readonly label?: string },
+  ): Promise<WorkDraft | null> {
     const { core } = this.#options;
-    const preview = core.getPreview(SYSTEM, workProjectId);
-    if (preview === null || preview.stoppedAt !== null) return null;
+    const shown = core.getPreview(SYSTEM, workProjectId);
+    const preview = shown === null || shown.stoppedAt !== null ? null : shown;
+    if (options.requirePreview && preview === null) return null;
     const place = this.#options.project(workProjectId);
     if (place === undefined) return null;
     await mkdir(this.#options.directory, { recursive: true, mode: 0o700 });
@@ -140,17 +168,17 @@ export class WorkDrafts {
       lastTree: last?.tree ?? null,
       scratch: this.#options.directory,
     });
-    if (snapshot === null) return null;
+    if (snapshot === null) return options.reuse ? core.latestDraft(SYSTEM, workProjectId) : null;
     // The picture goes under a name Naru gives before the record exists.
     const pending = join(this.#options.directory, `pending-${workProjectId}-${seq}.jpg`);
-    const settle = this.#options.settleMs ?? 3_000;
-    if (settle > 0) await new Promise((resolve) => setTimeout(resolve, settle));
-    const taken =
-      this.#options.camera === undefined
-        ? false
-        : await this.#options.camera
-            .shoot(`http://127.0.0.1:${preview.port}${preview.path}`, pending)
-            .catch(() => false);
+    let taken = false;
+    if (preview !== null && this.#options.camera !== undefined) {
+      const settle = this.#options.settleMs ?? 3_000;
+      if (settle > 0) await new Promise((resolve) => setTimeout(resolve, settle));
+      taken = await this.#options.camera
+        .shoot(`http://127.0.0.1:${preview.port}${preview.path}`, pending)
+        .catch(() => false);
+    }
     const draft = core.recordDraft(SYSTEM, {
       workProjectId,
       seq,
@@ -160,6 +188,7 @@ export class WorkDrafts {
       head: snapshot.head,
       picture: taken ? "taken" : "none",
       agentSessionId,
+      ...(options.label === undefined ? {} : { label: options.label }),
     });
     if (taken) await rename(pending, join(this.#options.directory, `${draft.id}.jpg`));
     return draft;

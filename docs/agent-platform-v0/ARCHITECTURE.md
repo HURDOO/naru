@@ -642,3 +642,27 @@ AP-T17의 목록·상세 카드 화면을 Figma 시안 v1 구조로 바꿨다. �
   꺼진 대상은 다시 띄운다.
 - web: `pane-handovers.tsx`가 3초마다 읽고, `WorkspaceLayout`의 `paneBanner`가 Claude·Codex Pane의 터미널 위에
   `HandoverBar`를 보인다. 터미널은 그 아래에서 그대로 쓴다.
+
+### 6.6.11 산출물 버전과 대안 비교 (AP-T31 3단계, AP-D067, AP-D079)
+
+- 기록: DB v33이 `agent_handoffs.draft_id`(판이 지워지면 null)와 `agent_drafts.label`을 더한다. 스토어
+  `latestDraft(자리)`, `findDraft(자리, 번호)`.
+- 쌓기: `WorkDrafts`는 세 길로 판을 쌓고, 작업 자리마다 한 줄로 차례를 지킨다.
+  - `take`: 차례 끝. 켜진 미리보기가 있어야 하고, 바뀌지 않았으면 쌓지 않는다(6.6.9).
+  - `version`: 요청의 판. 미리보기가 없어도 쌓고(사진 없음), 바뀌지 않았으면 마지막 판을 준다.
+  - `stack`: 에이전트가 붙인 이름(`label`)으로 쌓는다. 바뀌지 않았으면 마지막 판을 준다.
+- 도구: `request_human_handoff`·`update_handoff`가 Core를 부르기 전에 선택지의 `draft_seq`를 판 id로 바꾸고
+  (`draftIdBySeq`), 요청한 에이전트의 작업 자리를 `version`으로 쌓아 요청의 판으로 넘긴다. 같은 호출이 이미
+  기록됐으면 쌓지 않는다. MCP `stack_draft {label, project_id?}`는 판 번호, ref, 이름, 사진 여부를 준다.
+- Core: `requestHandoff`·`updateHandoff`는 `draftId`와 선택지의 `draftId`가 요청한 에이전트 작업 자리의 판인지
+  본다(`AGENT_INVALID_REFERENCE`). `updateHandoff`에 판이 없으면 앞 차수의 판을 둔다. `resolveHandoff`는
+  `seenDraftId`가 있으면 요청의 판과 그 자리의 마지막 판 중 새것보다 오래된 판인지 보고 `AGENT_REVISION_STALE`(409)로
+  거절한다. 받으면 답에 `seenDraftId`를 남긴다. `handoffDrafts`(사람)는 물은 판, 지금 판, 선택지별 판을 준다.
+- 경로: `GET /api/agent/handoffs/:id/drafts`, `POST /api/agent/handoffs/:id/resolve`의 `seenDraftId`.
+- web: `HandoffDrafts.tsx`의 `HandoffDraftView`가 결정 창에 대안 사진을 나란히(2·3열, 640px 아래는 한 열) 놓는다.
+  사진을 누르면 그 선택지를 고른다. 아래에 "확인할 판: N번"과, 대안으로 보이지 않는 판이면 그 사진을 둔다. 물은
+  판보다 새 판이 있으면 "판이 바뀌었습니다"를 보인다. `handoff-drafts.ts`의 `useHandoffDrafts`가 창이 열린 동안 5초마다
+  다시 읽고, 지금 판을 답과 함께 보낸다. 거절되면 바로 다시 읽는다. `api.resolveHandoff`는 `AGENT_REVISION_STALE`을
+  한국어 문구로 바꾼다.
+- 지침: 요청과 다음 차수에 Naru가 판을 남긴다. 대안은 하나씩 만들어 `stack_draft`로 이름을 붙여 쌓고,
+  `product-decision`의 선택지에 `draft_seq`를 붙인다. 고른 판에서 이어서 만든다.

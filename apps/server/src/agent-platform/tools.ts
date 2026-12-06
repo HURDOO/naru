@@ -26,6 +26,7 @@ import {
   type InstructionScope,
   type SharedProcess,
   type WorkPreview,
+  type WorkDraft,
 } from "@naru/contracts/naru-agent/v1";
 import {
   AgentPlatformError,
@@ -86,6 +87,11 @@ export interface AgentToolRuntime {
       projectId: string | null,
       attachments: readonly HandoffAttachment[],
     ): Promise<void>;
+  };
+  /** Work places' drafts (AP-D078, AP-D079): a request's version and named alternatives. */
+  readonly drafts?: {
+    version(workProjectId: string, agentSessionId: string | null): Promise<WorkDraft | null>;
+    stack(workProjectId: string, agentSessionId: string, label: string): Promise<WorkDraft | null>;
   };
   /** Work places' previews on their fixed ports (AP-D073). */
   readonly previews?: {
@@ -208,7 +214,21 @@ const HandoffFields = {
   blocking_task_ids: z.array(Id).max(NARU_AGENT_LIMITS.listItems),
   independent_work_to_continue: List.describe("Work that continues while waiting."),
   options: z
-    .array(z.strictObject({ label: Text(NARU_AGENT_LIMITS.titleCharacters), description: Text() }))
+    .array(
+      z.strictObject({
+        label: Text(NARU_AGENT_LIMITS.titleCharacters),
+        description: Text(),
+        draft_seq: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe(
+            "An alternative you stacked with stack_draft: its draft number. The person sees the " +
+              "alternatives side by side.",
+          ),
+      }),
+    )
     .max(8),
   recommendation: Text(),
   risks: List,
@@ -243,7 +263,7 @@ function handoffPayload(input: {
   reason: string;
   blocking_task_ids: string[];
   independent_work_to_continue: string[];
-  options: { label: string; description: string }[];
+  options: { label: string; description: string; draft_seq?: number | undefined }[];
   recommendation: string;
   risks: string[];
   prepared_environment: string[];
@@ -255,7 +275,11 @@ function handoffPayload(input: {
     reason: input.reason,
     blockingTaskIds: input.blocking_task_ids,
     independentWorkToContinue: input.independent_work_to_continue,
-    options: input.options,
+    // Draft numbers become draft ids in `withVersion`, where the work place is known.
+    options: input.options.map((option) => ({
+      label: option.label,
+      description: option.description,
+    })),
     recommendation: input.recommendation,
     risks: input.risks,
     preparedEnvironment: input.prepared_environment,
@@ -276,8 +300,16 @@ async function requestHandoff(
     job_goal_id?: string | undefined;
   },
 ): Promise<Handoff> {
-  const payload = handoffPayload(input);
-  if (!core.commandRecorded(context.actor, context.idempotencyKey)) {
+  const recorded = core.commandRecorded(context.actor, context.idempotencyKey);
+  const { payload, draftId } = await withVersion(
+    core,
+    context,
+    runtime,
+    handoffPayload(input),
+    input.options,
+    recorded,
+  );
+  if (!recorded) {
     await runtime?.workspace?.checkAttachments(
       context.actor,
       input.project_id,
@@ -289,7 +321,37 @@ async function requestHandoff(
     kind,
     payload,
     ...(input.job_goal_id === undefined ? {} : { jobGoalId: input.job_goal_id }),
+    ...(draftId === undefined ? {} : { draftId }),
   });
+}
+
+/**
+ * A request's version and alternatives (AP-D079): options naming a draft number get that draft,
+ * and the requester's work place as it is now becomes the version the person checks. A retried
+ * call takes nothing new.
+ */
+async function withVersion(
+  core: AgentPlatformCore,
+  context: CommandContext,
+  runtime: AgentToolRuntime | undefined,
+  payload: HandoffPayload,
+  options: readonly { readonly draft_seq?: number | undefined }[],
+  recorded: boolean,
+): Promise<{ readonly payload: HandoffPayload; readonly draftId?: string }> {
+  if (context.actor.kind !== "agent") return { payload };
+  const place = workPlace(core, context.actor);
+  const withDrafts: HandoffPayload = {
+    ...payload,
+    options: payload.options.map((option, index) => {
+      const seq = options[index]?.draft_seq;
+      return seq === undefined
+        ? option
+        : { ...option, draftId: core.draftIdBySeq(context.actor, place, seq) };
+    }),
+  };
+  if (recorded || runtime?.drafts === undefined) return { payload: withDrafts };
+  const version = await runtime.drafts.version(place, context.actor.agentSessionId);
+  return version === null ? { payload: withDrafts } : { payload: withDrafts, draftId: version.id };
 }
 
 /**
@@ -695,15 +757,27 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
     z.strictObject({ handoff_id: Id, ...HandoffPayloadFields }),
     async (core, context, input, runtime) => {
       const current = core.getHandoff(context.actor, input.handoff_id);
-      const payload = handoffPayload(input);
-      if (!core.commandRecorded(context.actor, context.idempotencyKey)) {
+      const recorded = core.commandRecorded(context.actor, context.idempotencyKey);
+      const { payload, draftId } = await withVersion(
+        core,
+        context,
+        runtime,
+        handoffPayload(input),
+        input.options,
+        recorded,
+      );
+      if (!recorded) {
         await runtime?.workspace?.checkAttachments(
           context.actor,
           current.projectId,
           payload.attachments ?? [],
         );
       }
-      return core.updateHandoff(context, { handoffId: input.handoff_id, payload });
+      return core.updateHandoff(context, {
+        handoffId: input.handoff_id,
+        payload,
+        ...(draftId === undefined ? {} : { draftId }),
+      });
     },
   ),
   writeTool(
@@ -940,6 +1014,43 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
           .listPreviews(actor)
           .map((preview) => requireRuntime(runtime, "previews").view(preview)),
       ),
+  ),
+  writeTool(
+    "stack_draft",
+    "Stack a draft of your work place now, under a name: an alternative you will offer the person " +
+      "(e.g. 'A: 목록형'). Make one alternative, stack it, make the next, stack it, then ask a " +
+      "product-decision whose options name their draft_seq: the person sees them side by side " +
+      "and picks one. Continue from the picked draft's ref. Returns its draft_seq and ref.",
+    z.strictObject({
+      label: Text(80).describe("Its name for the person, e.g. 'A: 목록형'."),
+      project_id: Id.optional().describe(
+        "The work place: your worktree or your project. Where you work by default.",
+      ),
+    }),
+    async (core, context, input, runtime) => {
+      if (context.actor.kind !== "agent") {
+        throw new AgentPlatformError("AGENT_ROLE_DENIED", "Agents stack drafts.");
+      }
+      const place = input.project_id ?? workPlace(core, context.actor);
+      core.authorizePreview(context.actor, place);
+      const draft = await requireRuntime(runtime, "drafts").stack(
+        place,
+        context.actor.agentSessionId,
+        input.label,
+      );
+      if (draft === null) {
+        throw new AgentPlatformError(
+          "AGENT_INVALID_STATE",
+          "No draft: the work place is not a git repository Naru can read.",
+        );
+      }
+      return {
+        draft_seq: draft.seq,
+        ref: draft.ref,
+        label: draft.label ?? null,
+        picture: draft.picture,
+      };
+    },
   ),
   readTool(
     "list_drafts",

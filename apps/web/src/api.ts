@@ -168,6 +168,14 @@ export interface JobConversation {
   readonly agents: readonly AgentSession[];
 }
 
+/** A request's drafts (AP-D079): what it asked about, what is current, and its alternatives. */
+export interface HandoffDrafts {
+  readonly asked: WorkDraft | null;
+  /** Newer than `asked` when the work place moved on since. */
+  readonly current: WorkDraft | null;
+  readonly options: readonly { readonly label: string; readonly draft: WorkDraft }[];
+}
+
 /** A handover waiting over the person's Pane, with whom it goes to as they read it (AP-D075). */
 export interface PaneHandoverView extends PaneHandover {
   /** The project, or the agent's `project-word`. */
@@ -978,16 +986,37 @@ export class NaruApi {
     );
   }
 
+  /**
+   * `seenDraftId`: the draft the person looked at (AP-D079); when the request moved on since,
+   * Naru refuses the answer so they look again.
+   */
   resolveHandoff(
     handoffId: string,
     decision: string,
     chosenOption: string | null,
+    seenDraftId?: string | null,
   ): Promise<Handoff> {
-    return this.#agentWrite(`/api/agent/handoffs/${handoffId}/resolve`, {
+    return this.#agentWrite<Handoff>(`/api/agent/handoffs/${handoffId}/resolve`, {
       decision,
       ...(chosenOption === null ? {} : { chosenOption }),
+      ...(seenDraftId === undefined || seenDraftId === null ? {} : { seenDraftId }),
       idempotencyKey: key(),
+    }).catch((failure: unknown) => {
+      if (failure instanceof ApiFailure && failure.code === "AGENT_REVISION_STALE") {
+        throw new ApiFailure(
+          "요청한 뒤 판이 바뀌었습니다. 결정 창에서 지금 판을 보고 다시 답해 주세요.",
+          failure.code,
+          failure.status,
+          failure.requestId,
+        );
+      }
+      throw failure;
     });
+  }
+
+  /** What a request asks the person to look at: its draft, the current one, its alternatives. */
+  handoffDrafts(handoffId: string): Promise<HandoffDrafts> {
+    return this.#request(`/api/agent/handoffs/${handoffId}/drafts`);
   }
 
   /** Cleans up agents and processes that no longer run (AP-D033); their Panes are removed. */

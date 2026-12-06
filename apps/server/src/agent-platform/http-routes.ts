@@ -447,6 +447,13 @@ export function registerAgentPlatformRoutes(
     return core.dropHandover(HUMAN, id);
   });
 
+  /** What a request asks the person to look at: its draft, the current one, its alternatives. */
+  app.get("/api/agent/handoffs/:id/drafts", (request) => {
+    guards.requireSession(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    return core.handoffDrafts(HUMAN, id);
+  });
+
   /** A work place's drafts, oldest first (AP-D078). */
   app.get("/api/agent/drafts", (request) => {
     guards.requireSession(request);
@@ -572,6 +579,8 @@ export function registerAgentPlatformRoutes(
         handoffId: id,
         decision: input.decision,
         ...(input.chosenOption === undefined ? {} : { chosenOption: input.chosenOption }),
+        // The version the person looked at (AP-D079): a newer one is answered again.
+        ...(input.seenDraftId === undefined ? {} : { seenDraftId: input.seenDraftId }),
       },
     );
     if (!replay && runtime !== undefined) answerHeldRequester(core, runtime, handoff);

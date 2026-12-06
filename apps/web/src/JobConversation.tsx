@@ -479,7 +479,7 @@ function Decision({ handoff }: { readonly handoff: Handoff }): React.JSX.Element
               disabled={!app.mutationAllowed}
               onClick={() =>
                 void app.act(`결정을 전했습니다: ${option.label}`, () =>
-                  app.api.resolveHandoff(handoff.id, option.label, option.label),
+                  app.api.resolveHandoff(handoff.id, option.label, option.label, handoff.draftId),
                 )
               }
             >

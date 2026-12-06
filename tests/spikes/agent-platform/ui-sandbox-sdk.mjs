@@ -10,6 +10,8 @@
 //   in the job's conversation (AP-D057)
 //   APPROVE: asks the person to allow a command; ASK: asks for a product decision
 //   DEMO: starts a shared process and asks for a manual test; SLOW: a long turn
+//   ALTS (project orchestrator): two alternatives stacked as drafts, then a decision with them as
+//   options, side by side (AP-D079)
 //   HELP (project orchestrator): asks another connected project as part of the job, whose
 //   orchestrator (started by Naru) answers in the same conversation (AP-D077)
 //   PASSWORD (project orchestrator): a deploy terminal asking for a password, handed over with
@@ -189,6 +191,51 @@ async function understand(options, word) {
       : `말씀하신 것을 이 일에 반영하겠습니다: “${withoutKeywords(word.verbatim)}”`;
   think("사람의 말을 내 말로 다시 적고, 가정한 것을 밝힌다.");
   await act(options, "post_job_message", { job_id: jobId, text });
+}
+
+/** AP-D079: two alternatives as drafts, then which one to keep, side by side for the person. */
+async function alternatives(options, projectId, jobGoalId) {
+  const cwd = options?.cwd ?? process.cwd();
+  const page = (body) =>
+    writeFileSync(
+      join(cwd, "preview", "index.html"),
+      `<!doctype html><meta charset="utf-8"><title>태그</title><body style="font:20px sans-serif;padding:24px">${body}</body>`,
+    );
+  think("태그 목록 모양을 두 가지로 만들어 보고, 사람이 나란히 보고 고르게 한다.");
+  mkdirSync(join(cwd, "preview"), { recursive: true });
+  page("<h1>태그</h1><ul><li>astro (7)</li><li>naru (5)</li><li>vite (2)</li></ul>");
+  await act(options, "start_preview", {
+    command: "python3 -m http.server $PORT --bind $HOST --directory preview",
+  });
+  await sleep(1500);
+  const a = await act(options, "stack_draft", { label: "A: 목록형" });
+  page(
+    '<h1>태그</h1><div style="display:flex;gap:12px">' +
+      ["astro 7", "naru 5", "vite 2"]
+        .map(
+          (tag) => `<div style="padding:16px;border-radius:12px;background:#e0f2f1">${tag}</div>`,
+        )
+        .join("") +
+      "</div>",
+  );
+  const b = await act(options, "stack_draft", { label: "B: 카드형" });
+  await act(options, "request_human_handoff", {
+    kind: "product-decision",
+    project_id: projectId,
+    ...(jobGoalId === undefined ? {} : { job_goal_id: jobGoalId }),
+    reason: "태그 목록을 어떤 모양으로 할까요?",
+    blocking_task_ids: [],
+    independent_work_to_continue: [],
+    options: [
+      { label: "A", description: "목록형: 글 수가 한눈에", draft_seq: a?.draft_seq },
+      { label: "B", description: "카드형: 눌러 보기 쉬움", draft_seq: b?.draft_seq },
+    ],
+    recommendation: "B",
+    risks: [],
+    prepared_environment: ["두 시안을 판으로 쌓아 둠"],
+    resume_condition: "고른 판에서 이어서 만듭니다",
+  });
+  answer("두 시안을 판으로 쌓았습니다. 나란히 보고 하나를 골라 주세요.");
 }
 
 /** AP-D077: the job needs another connected project; ask it as part of this job. */
@@ -596,6 +643,13 @@ export function query({ prompt, options }) {
             "- 계획을 먼저 이 대화에 올리겠습니다.",
           ].join("\n"),
         });
+      } else if (
+        role === "project-orchestrator" &&
+        goal.includes("ALTS") &&
+        latest?.author.kind === "human" &&
+        latest.originUserInstructionId === null
+      ) {
+        await alternatives(options, latest.scope.projectId ?? null, latest.id);
       } else if (
         role === "project-orchestrator" &&
         goal.includes("HELP") &&

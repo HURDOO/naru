@@ -294,6 +294,7 @@ const workDrafts =
 agentSocket?.useRuntime({
   ...(sharedProcesses === undefined ? {} : { processes: sharedProcesses }),
   ...(workPreviews === undefined ? {} : { previews: workPreviews }),
+  ...(workDrafts === undefined ? {} : { drafts: workDrafts }),
   ...(managedAgents === undefined
     ? {}
     : {
