@@ -538,9 +538,10 @@ Gateway 계약은 PI-D021(PI-11), 배포 계약은 WV0-D017이다. `docs/TASKS.m
     테스트 앱은 build `3065e25`로 올리고(receipt 20, Host·Gateway·Naru 재시작, DB v27) reconfigure로 미리보기
     출처를 알렸다(receipt 21, Naru만 재시작). 네 번 모두 status healthy, doctor 통과(primary 29/29, 테스트 앱 25/25).
   - 반영 직후 사용자의 첫 사용에서 화면이 뜨지 않았다. 화면의 304 응답에 `frame-src`가 빠져 있었고, 고쳤다
-    (원인과 검사는 validation/web-ui.md의 AP-T25). 이 수정을 테스트 앱에 올리는 것은 새 plan의 승인 대상이다.
-  - 남은 것: 수정본 반영, 로그인한 실제 browser와 실기기에서 테스트 앱의 브라우저 Pane 확인. 기록은
-    validation/web-ui.md의 AP-T25.
+    (원인과 검사는 validation/web-ui.md의 AP-T25). 2026-12-07 사용자 승인으로 테스트 앱을 build `abb8e3e`로
+    올렸다(receipt 22, Naru만 재시작, doctor 25/25).
+  - 남은 것: 로그인한 실제 browser와 실기기에서 테스트 앱의 브라우저 Pane 확인. 기록은 validation/web-ui.md의
+    AP-T25.
 - 후속: 외부 사이트를 Pane에서 열기(AP-D054 "외부 사이트는 후속 작업").
 - 후속: 미리보기 port를 바꾸는 reconfigure 뒤에도 service worker가 보관한 화면이 새 목록을 쓰게 하기. port 수를
   늘리기 전에 한다.
