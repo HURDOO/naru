@@ -716,3 +716,32 @@ sandbox(stand-in Claude SDK와 stand-in Claude TUI)에서 `.local/ap-t22/agent-p
 | format, lint, typecheck, vitest 전체(1196 통과, 7 skip), build, SKILL.md가 지침과 같음, validate.py     | 명령 결과                     | **PASS** |
 
 - 못 본 것: 실제 폰과 Gateway 미리보기 출입구로 [여기서 보기]를 여는 것. AP-T34의 새 테스트 앱에서 본다.
+
+# AP-T30 검증: 사람 차례와 재시작 (AP-D065, AP-D074)
+
+- 날짜: 2026-12-07. 격리 UI sandbox와 Playwright Chromium, fake runtime 인수다. 운영 instance와 테스트 앱은 건드리지
+  않았다. 검사 script는 git에 넣지 않았다.
+- sandbox의 대역 오케스트레이터는 `PASSWORD` 목표에서 비밀번호를 묻는 배포 터미널을 띄운다. 이어 `terminal-control`
+  요청과 대시보드 버튼(`security-or-external`) 요청을 낸다. 터미널이 끊기면 같은 요청의 다음 차수로 새 터미널을
+  붙인다. sandbox는 `kill -USR2`로 Naru를 다시 시작한다.
+
+| 항목                                                                                                          | 근거                                  | 상태     |
+| ------------------------------------------------------------------------------------------------------------- | ------------------------------------- | -------- |
+| 맡긴 일의 대화와 관제실 맨 위에 "사람 차례" 2줄: "지금"과 2, 기다리는 에이전트, "다음:", [터미널 열기]·[열기] | 1440 화면                             | **PASS** |
+| Naru 재시작 뒤 같은 두 줄이 같은 순서로 남음                                                                  | sandbox `USR2` 재시작                 | **PASS** |
+| 배포 터미널이 끝나면 터미널을 띄운 에이전트가 깨어 같은 요청이 2차수가 되고 새 터미널이 붙음                  | 같은 흐름(요청 차수 1 → 2)            | **PASS** |
+| 끊긴 터미널은 "터미널이 끊겼습니다"를 보이고 [터미널 열기]를 감춤                                             | 다시 준비하지 않던 대역에서 본 화면   | **PASS** |
+| [터미널 열기]에 키보드 focus가 오고 2px 표시가 보임. [열기]가 요청 시트를 엶                                  | 같은 흐름                             | **PASS** |
+| 대시보드 요청에 [진행]으로 답하면 줄에서 빠지고, 대화의 "내 답" 아래에 전달됨·읽음과 읽은 에이전트            | 같은 흐름                             | **PASS** |
+| 1440·768·360px 가로 넘침 0                                                                                    | 화면 세 크기                          | **PASS** |
+| 자기 프로세스가 `failed`·`unknown`이면 그 에이전트만 깨움                                                     | `agent-handoff-checks.test.ts`        | **PASS** |
+| 답의 전달됨(요청한 에이전트의 깨우기)과 읽음(`get_handoff_status`), 다른 에이전트가 읽은 것은 아님            | `agent-handoff-checks.test.ts`        | **PASS** |
+| T9: 저장 직후 재시작이면 다음 Naru가 전달, 전달 직후 재시작이면 `resent`로 다시 보냄, 같은 답 두 번 거절      | `agent-handoff-checks.test.ts`        | **PASS** |
+| 오케스트레이터의 요청은 열린 일이 하나면 그 일의 것, 둘이면 이름 붙인 일의 것                                 | `agent-handoff-checks.test.ts`        | **PASS** |
+| 사람 차례 고르기와 순서(승인 먼저, 결정은 뺌), 끊긴 터미널 판단                                               | `human-turns.test.ts`                 | **PASS** |
+| 저장된 것 없는 대화를 같은 id로 새로 시작해 재시작 뒤에도 실패하지 않음                                       | `agent-runtime-supervisor.test.ts` 등 | **PASS** |
+| fake 인수: 재시작(A13)을 넣고 A02·A05·A08·A10·A03·A14·A11·A15·A13·`JOB`·HOLD 모두 통과                        | `acceptance-fake.ts`                  | **PASS** |
+| format, lint, typecheck, vitest 전체(1205 통과, 7 skip), build, SKILL.md가 지침과 같음, validate.py           | 명령 결과                             | **PASS** |
+
+- 못 본 것: 실제 Host 재시작으로 터미널이 끊기는 것. sandbox에서는 터미널의 셸을 끝내 같은 상태(`failed`)를 만들었다.
+  Host 재시작에서는 `unknown`이 되고 같은 경로로 깨운다(단위 테스트).

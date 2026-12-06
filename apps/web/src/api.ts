@@ -52,6 +52,7 @@ import type {
   AgentTask,
   AgentTaskDetail,
   Handoff,
+  HandoffReceipt,
   Instruction,
   InstructionReceipt,
   InstructionScope,
@@ -153,6 +154,8 @@ export interface JobConversation {
   readonly outsideChanges?: readonly AgentEvent[];
   /** Whom each of the person's words reached and who read it, as Naru saw it. */
   readonly receipts: readonly InstructionReceipt[];
+  /** Whether the person's answers reached the agents that asked (AP-D074); absent before AP-T30. */
+  readonly handoffReceipts?: readonly HandoffReceipt[];
   /** Who the person's words go to now: the project's orchestrator. */
   readonly recipientAgentSessionIds: readonly string[];
   /** The agents named above, including cleaned-up ones. */

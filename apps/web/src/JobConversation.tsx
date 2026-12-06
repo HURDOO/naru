@@ -1,4 +1,9 @@
-import type { AgentSession, Handoff, JobReport } from "@naru/contracts/naru-agent/v1";
+import type {
+  AgentSession,
+  Handoff,
+  HandoffReceipt,
+  JobReport,
+} from "@naru/contracts/naru-agent/v1";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { InboxCard } from "./AgentInbox";
 import { useAgentApp } from "./agent-context";
@@ -10,6 +15,7 @@ import { Avatar, Icon } from "./agent-ui";
 import type { JobConversation as Conversation } from "./api";
 import { SafeMarkdown } from "./document-markdown";
 import { WorkPreviewList } from "./WorkPreviews";
+import { HumanTurnList } from "./HumanTurns";
 import {
   awaiting,
   conversationItems,
@@ -116,6 +122,7 @@ export function JobConversation({
       </header>
 
       <WorkPreviewList projectIds={job.projectIds} />
+      {!completed && <HumanTurnList jobGoalId={job.goal.id} />}
 
       <ol className="ag-conversation-log" role="log" aria-label="맡긴 일의 대화">
         {items.map((item) =>
@@ -134,6 +141,9 @@ export function JobConversation({
             <HandoffItem
               key={item.key}
               handoff={item.handoff}
+              receipt={conversation.handoffReceipts?.find(
+                (receipt) => receipt.handoffId === item.handoff.id,
+              )}
               agent={agentOf(
                 item.handoff.requestedBy.kind === "agent"
                   ? item.handoff.requestedBy.agentSessionId
@@ -315,9 +325,12 @@ function Speaker({
 function HandoffItem({
   handoff,
   agent,
+  receipt,
 }: {
   readonly handoff: Handoff;
   readonly agent: AgentSession | undefined;
+  /** Whether the answer reached the agent that asked and whether it read it (AP-D074). */
+  readonly receipt: HandoffReceipt | undefined;
 }): React.JSX.Element {
   const app = useAgentApp();
   const open = app.inbox.find((item) => item.key === `handoff:${handoff.id}`);
@@ -332,9 +345,24 @@ function HandoffItem({
         <div className="ag-conversation-text">
           <p className="ag-conversation-plain">{handoff.payload.reason}</p>
           {handoff.resolution !== null && (
-            <p className="ag-conversation-answer">
-              내 답 · {handoff.resolution.chosenOption ?? handoff.resolution.decision}
-            </p>
+            <>
+              <p className="ag-conversation-answer">
+                내 답 · {handoff.resolution.chosenOption ?? handoff.resolution.decision}
+              </p>
+              <p className="ag-receipt" aria-label="내 답이 닿은 곳">
+                <span data-done="true">기록됨</span>
+                <span data-done={receipt?.deliveredAt != null}>
+                  {receipt?.deliveredAt == null
+                    ? "전달 전"
+                    : `전달됨 ${clock(receipt.deliveredAt)}`}
+                </span>
+                <span data-done={receipt?.readAt != null}>
+                  {receipt?.readAt == null
+                    ? "아직 읽지 않음"
+                    : `읽음 ${clock(receipt.readAt)}${agent === undefined ? "" : ` · ${app.identity(agent).name}`}`}
+                </span>
+              </p>
+            </>
           )}
           {handoff.status === "cancelled" && (
             <p className="ag-muted">에이전트가 이 질문을 거둬들였습니다.</p>

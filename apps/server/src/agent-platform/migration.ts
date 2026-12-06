@@ -2,6 +2,25 @@ import type { DatabaseMigration } from "../database.js";
 import { pickAgentNameWord } from "./agent-names.js";
 
 /**
+ * v30 (AP-D074): when the person's answer to a request reached the requesting agent and when it read
+ * it. A new table; no row changes.
+ */
+export const AGENT_HANDOFF_RECEIPTS_MIGRATION: DatabaseMigration = {
+  version: 30,
+  migrate(database) {
+    database.exec(`
+      CREATE TABLE agent_handoff_receipts (
+        handoff_id TEXT NOT NULL REFERENCES agent_handoffs(id) ON DELETE CASCADE,
+        agent_session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+        delivered_at TEXT,
+        read_at TEXT,
+        PRIMARY KEY (handoff_id, agent_session_id)
+      );
+    `);
+  },
+};
+
+/**
  * v29 (AP-D073): each work place's preview on a port Naru fixed for it. A new table; no row changes.
  */
 export const AGENT_PREVIEWS_MIGRATION: DatabaseMigration = {

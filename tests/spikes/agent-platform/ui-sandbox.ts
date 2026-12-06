@@ -7,6 +7,7 @@
  * Run (Node 24) after `pnpm build`: node --import tsx tests/spikes/agent-platform/ui-sandbox.ts
  * A goal like "@sample PLAN 로그인을 passkey로" in the control room builds a whole team.
  * SANDBOX_STALL_MINUTES=1 makes a quiet team ("@sample PLAN QUIET …") stall within minutes.
+ * `kill -USR2 <pid>` restarts Naru on the same Host and data.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -33,3 +34,11 @@ const shutdown = async (): Promise<void> => {
 };
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
+// SIGUSR2 restarts Naru on the same Host, data and address, as an upgrade does (AP-T30): what
+// waits for the person must still be there.
+process.on("SIGUSR2", () => {
+  void stack.restartServer().then(
+    () => process.stdout.write("SANDBOX restarted\n"),
+    (error: unknown) => process.stdout.write(`SANDBOX restart failed: ${String(error)}\n`),
+  );
+});

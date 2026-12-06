@@ -557,3 +557,23 @@ AP-T17의 목록·상세 카드 화면을 Figma 시안 v1 구조로 바꿨다. �
 - HTTP: `GET /api/agent/previews`, `POST /api/agent/previews/:id/restart`·`/stop`(사람, 제어권 필요).
 - web: `WorkPreviews.tsx`의 `WorkPreviewList`가 맡긴 일의 대화 위쪽에 그 일의 프로젝트 미리보기를 보인다(5초마다 다시
   읽음). 문구와 낡음 판단은 `work-previews.ts`다. [여기서 보기]는 결과 화면과 같은 `PreviewFrame`(AP-D054)이다.
+
+### 6.6.7 사람 차례 (AP-T30, AP-D065, AP-D074)
+
+- 무엇: 받은함 항목 중 도구 승인과 `terminal-control`·`security-or-external`·`manual-test` 요청이다. web
+  `human-turns.ts`의 `humanTurns`가 고르고 순서를 정한다(승인 먼저, 그다음 오래된 요청). 따로 저장하지 않는다.
+- 보이는 곳: `HumanTurns.tsx`의 `HumanTurnList`. 관제실 맨 위(전체)와 맡긴 일의 대화(그 일의 `jobGoalId`만).
+  한 줄은 할 일(요청의 첫 줄), 기다리는 에이전트, 기다린 시간, "다음:"(`resumeCondition`), [터미널 열기]·[열기]다.
+- 끊긴 터미널: 요청의 `process` 첨부가 `starting`·`running`이 아니면 그 줄이 "터미널이 끊겼습니다"를 보인다. Core
+  `eventConcernsAgent`는 자기 프로세스의 `shared_process.updated`가 `failed`·`unknown`일 때 그 에이전트를 깨운다.
+  지침은 다시 준비해 `update_handoff`로 같은 요청의 다음 차수를 보내게 한다.
+- 오케스트레이터의 요청: `#handoffJob`은 `job_goal_id`가 없으면 그 프로젝트에 열린 일이 하나뿐일 때 그 일을 준다.
+- 답의 수신(T7): DB v30 `agent_handoff_receipts`. 전달됨은 `OrchestratorWakeups`가 `handoff.resolved`가 든 깨우기를
+  runtime이 받은 뒤 Core `recordHandoffDeliveries`(Naru만, 요청한 에이전트의 것만)로 남긴다. 읽음은 요청한 에이전트의
+  `getHandoff`(`get_handoff_status`)가 답한 요청에 남긴다. 둘 다 처음 시각만 남는다. `getJobConversation`의
+  `handoffReceipts`로 보이고, web은 대화의 "내 답" 아래에 보인다.
+- 재시작(T9): 요청·답은 DB에 있다. 깨우기는 runtime이 받은 뒤에만 `sent` cursor를, 차례가 끝난 뒤에만 cursor를
+  넘긴다. 그래서 저장 직후 재시작이면 다음 Naru가 전달하고, 전달 직후 재시작이면 `resent`로 다시 보낸다. 닫힌 요청에
+  다시 답하면 `AGENT_INVALID_STATE`다.
+- 재시작 뒤 runner: AP-D042로 다시 띄운 Claude runner는, 다시 열 대화에 저장된 것이 없으면(`resumableRef`) SDK
+  `sessionId`로 같은 id의 새 대화를 시작하고 곧바로 `conversation-ready`를 보낸다. 다른 id는 여전히 실패로 본다.

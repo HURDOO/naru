@@ -19,6 +19,7 @@ import {
   type Run,
   type SharedProcess,
   type WorkPreview,
+  type HandoffReceipt,
   HandoffPayloadSchema,
   HandoffResolutionSchema,
   IntentContractBodySchema,
@@ -1561,6 +1562,48 @@ export class AgentPlatformStore {
         .all(...instructionIds) as ReceiptRow[]
     ).map((row) => ({
       instructionId: row.instruction_id,
+      agentSessionId: row.agent_session_id,
+      deliveredAt: row.delivered_at,
+      readAt: row.read_at,
+    }));
+  }
+
+  /**
+   * The first time the person's answer to each request reached a turn of its agent, or that agent
+   * read it (AP-D074); later ones keep that time.
+   */
+  recordHandoffReceipt(
+    agentSessionId: string,
+    handoffIds: readonly string[],
+    field: "delivered_at" | "read_at",
+    at: string,
+  ): void {
+    const record = this.#database.prepare(
+      `INSERT INTO agent_handoff_receipts (handoff_id, agent_session_id, ${field})
+       VALUES (?, ?, ?)
+       ON CONFLICT (handoff_id, agent_session_id)
+       DO UPDATE SET ${field} = COALESCE(${field}, excluded.${field})`,
+    );
+    for (const id of handoffIds) record.run(id, agentSessionId, at);
+  }
+
+  listHandoffReceipts(handoffIds: readonly string[]): HandoffReceipt[] {
+    if (handoffIds.length === 0) return [];
+    return (
+      this.#database
+        .prepare(
+          `SELECT * FROM agent_handoff_receipts
+           WHERE handoff_id IN (${handoffIds.map(() => "?").join(", ")})
+           ORDER BY COALESCE(delivered_at, read_at), agent_session_id`,
+        )
+        .all(...handoffIds) as {
+        handoff_id: string;
+        agent_session_id: string;
+        delivered_at: string | null;
+        read_at: string | null;
+      }[]
+    ).map((row) => ({
+      handoffId: row.handoff_id,
       agentSessionId: row.agent_session_id,
       deliveredAt: row.delivered_at,
       readAt: row.read_at,

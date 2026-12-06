@@ -74,7 +74,10 @@ const COMMON = `## Working through Naru
   \`"\\u0003"\`), read until the prompt is back, then \`close_process\`.
 - When a password or other secret is asked for, hand the terminal over with a \`terminal-control\`
   request naming the process and wait for \`shared_process.hold_released\`; read the screen again
-  before you type.`;
+  before you type.
+- When a process an open request of yours names fails or is lost to a restart
+  (\`shared_process.updated\`), prepare it again and send that request's next round with
+  \`update_handoff\`, naming the new process.`;
 
 /**
  * A main orchestrator started before AP-D058 still runs with this until the person cleans it up;

@@ -70,6 +70,9 @@ description: How agents work with Naru - the person's words first, the job's con
 - When a password or other secret is asked for, hand the terminal over with a `terminal-control`
   request naming the process and wait for `shared_process.hold_released`; read the screen again
   before you type.
+- When a process an open request of yours names fails or is lost to a restart
+  (`shared_process.updated`), prepare it again and send that request's next round with
+  `update_handoff`, naming the new process.
 
 ## Role: project orchestrator
 

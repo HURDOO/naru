@@ -24,6 +24,7 @@ import {
   type HandoffPayload,
   type Instruction,
   type InstructionReceipt,
+  type HandoffReceipt,
   type InstructionScope,
   type IntentContract,
   type JobMessage,
@@ -2608,6 +2609,7 @@ export class AgentPlatformCore {
         goal.createdAt,
       ),
       receipts,
+      handoffReceipts: this.#store.listHandoffReceipts(handoffs.map((handoff) => handoff.id)),
       recipientAgentSessionIds: recipients,
       agents: [...agentIds]
         .map((id) => this.#store.getAgentSession(id))
@@ -3191,7 +3193,42 @@ export class AgentPlatformCore {
   getHandoff(actor: Actor, handoffId: string): Handoff {
     const handoff = this.#requireHandoff(handoffId);
     this.#authorize(actor, "state.read", handoff.projectId);
+    // The requesting agent read the person's answer (AP-D074).
+    if (
+      actor.kind === "agent" &&
+      handoff.status === "resolved" &&
+      handoff.requestedBy.kind === "agent" &&
+      handoff.requestedBy.agentSessionId === actor.agentSessionId
+    ) {
+      this.#store.recordHandoffReceipt(
+        actor.agentSessionId,
+        [handoff.id],
+        "read_at",
+        this.#timestamp(),
+      );
+    }
     return handoff;
+  }
+
+  /**
+   * The answers a turn of an agent started with (AP-D074): Naru delivered a wakeup that named the
+   * resolution of its own requests and the runtime accepted the turn. Only Naru records this.
+   */
+  recordHandoffDeliveries(
+    actor: Actor,
+    input: { readonly agentSessionId: string; readonly handoffIds: readonly string[] },
+  ): void {
+    this.#requireSystem(actor);
+    const own = input.handoffIds.filter((id) => {
+      const handoff = this.#store.getHandoff(id);
+      return (
+        handoff?.status === "resolved" &&
+        handoff.requestedBy.kind === "agent" &&
+        handoff.requestedBy.agentSessionId === input.agentSessionId
+      );
+    });
+    if (own.length === 0) return;
+    this.#store.recordHandoffReceipt(input.agentSessionId, own, "delivered_at", this.#timestamp());
   }
 
   // Handoffs -------------------------------------------------------------------------------------
@@ -3396,7 +3433,21 @@ export class AgentPlatformCore {
     const blocking = blockingTaskIds[0];
     if (blocking !== undefined) return this.#goalOfTask(blocking);
     if (agent === null || agent.role === "main-orchestrator") return null;
-    if (agent.role === "project-orchestrator") return null;
+    // An orchestrator runs many jobs and names the one it asks for; with only one open job in its
+    // project, the request is that job's (AP-D074), so it shows in that job's conversation.
+    if (agent.role === "project-orchestrator") {
+      const goals = this.#store
+        .listHumanGoals(40)
+        .filter((goal) => goal.scope.kind === "project" && goal.scope.projectId === projectId);
+      const completed = new Set(
+        this.#store
+          .listJobStates(goals.map((goal) => goal.id))
+          .filter((state) => state.completedAt)
+          .map((state) => state.goalId),
+      );
+      const open = goals.filter((goal) => !completed.has(goal.id));
+      return open.length === 1 ? open[0]!.id : null;
+    }
     if (agent.taskId) {
       const goal = this.#goalOfTask(agent.taskId);
       if (goal !== null) return goal;
@@ -3786,6 +3837,13 @@ export class AgentPlatformCore {
         return event.subjectId === agentSessionId;
       case "shared_process.hold_released":
         return this.#store.getSharedProcess(event.subjectId)?.agentSessionId === agentSessionId;
+      // Its own process failed or was lost to a restart, e.g. the terminal a person was to type a
+      // password into (AP-D074): the agent prepares it again.
+      case "shared_process.updated":
+        return (
+          (event.data.status === "failed" || event.data.status === "unknown") &&
+          this.#store.getSharedProcess(event.subjectId)?.agentSessionId === agentSessionId
+        );
       default:
         return false;
     }
@@ -4479,6 +4537,8 @@ export interface JobConversation {
   readonly outsideChanges: readonly AgentEvent[];
   /** Whom each of the person's words reached and who read it. */
   readonly receipts: readonly InstructionReceipt[];
+  /** When the person's answers to its requests reached the requesting agents (AP-D074). */
+  readonly handoffReceipts: readonly HandoffReceipt[];
   /** Who the person's words go to now: the project's orchestrator. */
   readonly recipientAgentSessionIds: readonly string[];
   /** The agents named above, including cleaned-up ones, for their names. */

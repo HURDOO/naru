@@ -10,6 +10,8 @@
 //   in the job's conversation (AP-D057)
 //   APPROVE: asks the person to allow a command; ASK: asks for a product decision
 //   DEMO: starts a shared process and asks for a manual test; SLOW: a long turn
+//   PASSWORD (project orchestrator): a deploy terminal asking for a password, handed over with
+//   terminal-control, then a dashboard button (security-or-external) (AP-D074)
 //   CHECK: a check request with a checklist and attachments; FIX in a later reply sends its next
 //   round (AP-D050)
 //   REPORT (with PLAN FINISH), or Naru's job.report_requested: serves the result on the internal
@@ -183,6 +185,87 @@ async function understand(options, word) {
       : `말씀하신 것을 이 일에 반영하겠습니다: “${withoutKeywords(word.verbatim)}”`;
   think("사람의 말을 내 말로 다시 적고, 가정한 것을 밝힌다.");
   await act(options, "post_job_message", { job_id: jobId, text });
+}
+
+/**
+ * AP-D074: a deploy that needs the person's hands twice: a password typed into the terminal (the
+ * agent never types it), then a button on the deploy dashboard.
+ */
+async function handsNeeded(options, projectId, jobGoalId) {
+  // Already asked: prepare again only a terminal that was lost, as the guidance says.
+  const state =
+    projectId === null
+      ? undefined
+      : await act(options, "get_project_state", { project_id: projectId });
+  const open = state?.openHandoffs ?? [];
+  const terminalAsk = open.find((item) => item.kind === "terminal-control");
+  const buttonAsk = open.find((item) => item.kind === "security-or-external");
+  const asked = terminalAsk?.payload.attachments?.find((item) => item.kind === "process");
+  const terminal = (state?.processes ?? []).find((item) => item.id === asked?.processId);
+  if (terminalAsk !== undefined && ["starting", "running"].includes(terminal?.status)) return;
+  think(
+    terminalAsk === undefined
+      ? "배포가 비밀번호를 묻는다. 비밀번호는 내가 치지 않고 사람에게 터미널을 넘긴다."
+      : "비밀번호를 기다리던 터미널이 끊겼다. 다시 띄우고 같은 요청의 다음 차수로 보낸다.",
+  );
+  const started = await act(options, "start_process", {
+    purpose: "배포",
+    // Its own process, and the terminal ends with it: ending it shows a terminal lost.
+    command:
+      "bash -c 'printf \"배포 서버 비밀번호: \"; read -rs secret; echo; echo 배포했습니다; sleep 600'; exit",
+    ports: [],
+    keep: "keep",
+  });
+  const common = {
+    project_id: projectId,
+    // The orchestrator names the job; the second request leaves it to Naru (one open job).
+    ...(jobGoalId === undefined ? {} : { job_goal_id: jobGoalId }),
+    blocking_task_ids: [],
+    independent_work_to_continue: [],
+    options: [],
+    risks: [],
+  };
+  const password = {
+    reason: "배포 서버 비밀번호를 터미널에 입력해 주세요.\n저는 비밀번호를 치지 않습니다.",
+    recommendation: "[터미널 열기]로 열고 비밀번호를 입력한 뒤 돌려주세요",
+    prepared_environment: ["배포 터미널이 비밀번호를 기다림"],
+    resume_condition: "입력하면 배포 결과를 확인하고 이 대화에 알립니다",
+    ...(started?.id === undefined
+      ? {}
+      : { attachments: [{ kind: "process", processId: started.id, label: "배포 터미널" }] }),
+  };
+  if (terminalAsk === undefined) {
+    await act(options, "request_human_handoff", {
+      ...common,
+      kind: "terminal-control",
+      ...password,
+    });
+  } else {
+    // The same request's next round, naming the new terminal.
+    await act(options, "update_handoff", {
+      handoff_id: terminalAsk.id,
+      blocking_task_ids: [],
+      independent_work_to_continue: [],
+      options: [],
+      risks: [],
+      ...password,
+    });
+  }
+  if (buttonAsk === undefined) {
+    await act(options, "request_human_handoff", {
+      ...common,
+      kind: "security-or-external",
+      reason: "배포 대시보드에서 [승인]을 눌러 주세요.",
+      recommendation: "비밀번호 입력 뒤에 누르면 됩니다",
+      prepared_environment: ["배포 대시보드의 승인 대기"],
+      resume_condition: "누르면 배포를 마치고 결과를 보고합니다",
+    });
+  }
+  answer(
+    terminalAsk === undefined
+      ? "배포가 사람 손을 두 번 기다립니다. 사람 차례에서 순서대로 해 주세요."
+      : "끊긴 배포 터미널을 다시 띄웠습니다. 같은 차례에서 비밀번호를 입력해 주세요.",
+  );
 }
 
 /** AP-D052: serve the merged result on the internal network and report it for the person. */
@@ -444,14 +527,33 @@ export function query({ prompt, options }) {
           ),
         ),
       ];
+      // The person's answers to its requests: it reads them, as Naru's receipt shows (AP-D074).
+      const answered = [
+        ...new Set(
+          [...text.matchAll(/handoff\.resolved subject=([0-9a-f-]{36})/gu)].map(
+            (match) => match[1],
+          ),
+        ),
+      ];
+      for (const handoffId of answered) {
+        await act(options, "get_handoff_status", { handoff_id: handoffId });
+      }
       const personal =
         role === "project-orchestrator" &&
         latest?.author.kind === "human" &&
-        latest.scope.kind === "project";
+        latest.scope.kind === "project" &&
+        // Only when this wakeup brings the word; other wakeups are not a new word to restate.
+        (!text.includes("subject=") || text.includes(`instruction.created subject=${latest.id}`));
       if (personal && goal.includes("SLOW")) await sleep(8000);
       if (personal) await understand(options, latest);
       if (role === "project-orchestrator" && reportRequests.length > 0) {
         for (const goalId of reportRequests) await reportJob(options, goalId);
+      } else if (role === "project-orchestrator" && goal.includes("PASSWORD")) {
+        await handsNeeded(
+          options,
+          latest?.scope.projectId ?? origin?.scope.projectId ?? null,
+          latest?.originUserInstructionId ?? latest?.id,
+        );
       } else if (goal.includes("PLAN") && origin !== undefined) {
         const projectId = latest?.scope.projectId ?? origin.scope.projectId;
         await plan(options, goal, origin, projectId);

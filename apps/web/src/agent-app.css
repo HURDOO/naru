@@ -5011,6 +5011,112 @@ button.ag-tool-call:hover {
   }
 }
 
+/* 사람 차례 (AP-D074): what only the person's hands can do, in order, with what comes next. */
+.ag-hands {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ag-hands-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 750;
+}
+
+.ag-hands-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ag-hand {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.ag-hand[data-first="true"] {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.ag-hand[data-lost="true"] {
+  border-color: color-mix(in srgb, var(--red) 45%, transparent);
+}
+
+.ag-hand-order {
+  min-width: 34px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  color: var(--subtle);
+  background: color-mix(in srgb, var(--subtle) 14%, transparent);
+  font-size: 12px;
+  font-weight: 750;
+  text-align: center;
+}
+
+.ag-hand[data-first="true"] .ag-hand-order {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.ag-hand-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ag-hand-body p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ag-hand-what {
+  font-weight: 700;
+}
+
+.ag-hand-meta,
+.ag-hand-next {
+  color: var(--subtle);
+  font-size: 13px;
+}
+
+.ag-hand-lost {
+  color: var(--red);
+  font-size: 13px;
+}
+
+.ag-hand-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+@media (max-width: 640px) {
+  .ag-hand {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .ag-hand-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+}
+
 /* 미리보기 (AP-D073): one address per work place, its state and the commit it serves. */
 .ag-previews {
   display: flex;

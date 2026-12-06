@@ -18,6 +18,7 @@ import {
   timelineRows,
 } from "./agent-model";
 import { EmptyNote, InboxCard } from "./AgentInbox";
+import { HumanTurnList } from "./HumanTurns";
 import { JobCards } from "./JobCards";
 import { activityLine } from "./jobs-model";
 import { Avatar, Icon, Pill, Progress, Sheet } from "./agent-ui";
@@ -39,6 +40,7 @@ export function ControlRoom(): React.JSX.Element {
     <div className="ag-control" data-phone={phone}>
       {phone ? (
         <>
+          <HumanTurnList />
           <InboxColumn limit={2} />
           <JobCards compact />
           <Lanes compact />
@@ -59,6 +61,7 @@ export function ControlRoom(): React.JSX.Element {
         </>
       ) : (
         <>
+          <HumanTurnList />
           <section className="ag-hero" aria-labelledby="ag-ask-title">
             <h2 id="ag-ask-title">무엇을 맡길까요?</h2>
             <p>

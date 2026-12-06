@@ -222,15 +222,21 @@ export class OrchestratorWakeups {
 
   /** The instructions this accepted turn started with, for the person's conversation (AP-D069). */
   #recordDeliveries(agentSessionId: string, events: readonly AgentEvent[]): void {
-    const instructionIds = events
-      .filter((event) => event.type === "instruction.created")
-      .map((event) => event.subjectId);
-    if (instructionIds.length === 0) return;
+    const of = (type: AgentEventType) =>
+      events.filter((event) => event.type === type).map((event) => event.subjectId);
+    const instructionIds = of("instruction.created");
+    // The person's answers to its own requests (AP-D074).
+    const handoffIds = of("handoff.resolved");
     try {
-      this.#core.recordInstructionDeliveries(
-        { kind: "system" },
-        { agentSessionId, instructionIds },
-      );
+      if (instructionIds.length > 0) {
+        this.#core.recordInstructionDeliveries(
+          { kind: "system" },
+          { agentSessionId, instructionIds },
+        );
+      }
+      if (handoffIds.length > 0) {
+        this.#core.recordHandoffDeliveries({ kind: "system" }, { agentSessionId, handoffIds });
+      }
     } catch {
       // A receipt is what the person reads; failing to note one must not resend the turn.
     }

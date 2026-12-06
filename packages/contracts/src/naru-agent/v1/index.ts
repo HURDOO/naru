@@ -399,6 +399,18 @@ export const InstructionReceiptSchema = z.strictObject({
 });
 export type InstructionReceipt = z.infer<typeof InstructionReceiptSchema>;
 
+/**
+ * When the person's answer to a request reached the requesting agent's turn and when that agent
+ * read it with `get_handoff_status` (AP-D074, T7), as Naru saw it.
+ */
+export const HandoffReceiptSchema = z.strictObject({
+  handoffId: Id,
+  agentSessionId: Id,
+  deliveredAt: Timestamp.nullable(),
+  readAt: Timestamp.nullable(),
+});
+export type HandoffReceipt = z.infer<typeof HandoffReceiptSchema>;
+
 export const ReviewKindSchema = z.enum(["correctness", "intent"]);
 export const ReviewVerdictSchema = z.enum(["pass", "needs-changes", "fail"]);
 export const ReviewSchema = z.strictObject({
