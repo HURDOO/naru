@@ -4904,3 +4904,188 @@ html[data-naru-display-mode="standalone"] .loading-screen {
     display: none;
   }
 }
+
+/* Browser Pane and previews of a server on this computer (AP-D054). */
+.browser-pane {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid #2d353a;
+  border-radius: 9px;
+  background: #101316;
+  box-shadow: 0 12px 36px #0003;
+}
+
+.browser-glyph {
+  color: #7fb0d8;
+  font-size: 14px;
+}
+
+.browser-address {
+  display: flex;
+  flex: 0 0 auto;
+  /* In a narrow Pane the buttons go under the address instead of squeezing it. */
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid #252c30;
+  background: #12171a;
+}
+
+.browser-address input {
+  min-width: 0;
+  height: 30px;
+  flex: 1 1 160px;
+  padding: 0 9px;
+  border: 1px solid #30383c;
+  border-radius: 6px;
+  background: #0c0f11;
+  color: #d8ddda;
+  font:
+    12px/1 "SFMono-Regular",
+    Menlo,
+    monospace;
+}
+
+.browser-address input:focus-visible {
+  outline: 2px solid #f5a274;
+  outline-offset: 1px;
+}
+
+.browser-address button[type="submit"],
+.preview-notice-actions button,
+.preview-new-tab {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  padding: 0 12px;
+  border: 1px solid #3a4348;
+  border-radius: 6px;
+  background: #1a2024;
+  color: #d8ddda;
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.browser-address button[type="submit"]:hover,
+.preview-notice-actions button:hover,
+.preview-new-tab:hover {
+  border-color: #56636a;
+  background: #20282d;
+}
+
+.browser-address a.icon-button {
+  flex: 0 0 auto;
+  text-decoration: none;
+}
+
+.browser-notice {
+  margin: 0;
+  padding: 6px 11px;
+  border-bottom: 1px solid #252c30;
+  color: #e0b070;
+  font-size: 11px;
+}
+
+.browser-pane-body {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  background: #101416;
+}
+
+.preview-frame-holder {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  background: #fff;
+}
+
+.preview-frame-slot {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+}
+
+.preview-frame {
+  width: 100%;
+  height: 100%;
+  flex: 1;
+  border: 0;
+  background: #fff;
+}
+
+.preview-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  margin: 0;
+  place-items: center;
+  background: #101416;
+  color: #8e999e;
+  font-size: 12px;
+}
+
+.preview-notice {
+  display: flex;
+  min-height: 100%;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  color: #a9b3b7;
+  font-size: 12px;
+  line-height: 1.65;
+  text-align: center;
+}
+
+.preview-notice p {
+  max-width: 46ch;
+  margin: 0;
+}
+
+.preview-notice code {
+  color: #d8ddda;
+}
+
+.preview-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+/* A drag across a frame would be swallowed by the previewed page. */
+body:has(.split-separator:active) .preview-frame {
+  pointer-events: none;
+}
+
+@media (pointer: coarse) {
+  .browser-address input,
+  .browser-address button[type="submit"],
+  .browser-address .icon-button,
+  .preview-notice-actions button,
+  .preview-new-tab {
+    min-height: 40px;
+  }
+
+  .browser-address .icon-button {
+    width: 40px;
+  }
+
+  .browser-address input {
+    font-size: 16px;
+  }
+}

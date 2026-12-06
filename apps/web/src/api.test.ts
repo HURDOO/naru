@@ -215,6 +215,67 @@ describe("NaruApi authentication expiry", () => {
     });
   });
 
+  it("opens a preview through Naru and enters it with a one-time Gateway ticket", async () => {
+    stubPwaOrigin(PUBLIC_PWA_BUILD_FIXTURE_ORIGIN, "/naru");
+    const preview = {
+      origin: "https://naru.example.test:9443",
+      binding: "binding-a",
+      path: "/start?x=1#top",
+      url: "http://localhost:5173/start?x=1#top",
+      leaseSeconds: 120,
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          authenticated: true,
+          authMode: "gateway-managed",
+          projectRoots: ["/srv/workstation/projects"],
+          capabilities: { terminalRestore: "staged-v1", browserPreview: true },
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          csrfToken: "gateway-csrf",
+          session: { browserOrigin: PUBLIC_PWA_BUILD_FIXTURE_ORIGIN },
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse(200, preview))
+      .mockResolvedValueOnce(
+        jsonResponse(200, { version: 1, ok: true, ticket: "t".repeat(43), expiresAt: 1 }),
+      )
+      .mockResolvedValueOnce(jsonResponse(200, { ticket: "short" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const api = new NaruApi();
+    expect(api.browserPreviewAvailable()).toBe(false);
+
+    await api.session();
+    expect(api.browserPreviewAvailable()).toBe(true);
+    expect(await api.openPreview("localhost:5173/start?x=1#top")).toEqual(preview);
+    expect(request(fetchMock, 2)).toMatchObject({
+      path: "/naru/api/previews",
+      method: "POST",
+      gatewayCsrf: "gateway-csrf",
+      body: JSON.stringify({ url: "localhost:5173/start?x=1#top" }),
+    });
+
+    const entry = new URL(await api.previewEntryUrl(preview));
+    expect(request(fetchMock, 3)).toMatchObject({
+      path: "/_gateway/preview/tickets",
+      method: "POST",
+      gatewayCsrf: "gateway-csrf",
+      body: JSON.stringify({ origin: preview.origin, binding: preview.binding }),
+    });
+    expect(entry.origin).toBe(preview.origin);
+    expect(entry.pathname).toBe("/_gateway/preview/enter");
+    expect(entry.searchParams.get("ticket")).toBe("t".repeat(43));
+    expect(entry.searchParams.get("to")).toBe("/start?x=1#top");
+
+    await expect(api.previewEntryUrl(preview)).rejects.toMatchObject({ status: 502 });
+    api.clearSession();
+    expect(api.browserPreviewAvailable()).toBe(false);
+  });
+
   it("rejects a Gateway session whose Origin drifts from rendered PWA metadata", async () => {
     stubPwaOrigin("https://custom.tailnet.ts.net");
     const fetchMock = vi

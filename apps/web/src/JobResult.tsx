@@ -16,6 +16,7 @@ import {
   type TimelineEntry,
 } from "./job-record";
 import { elapsedLabel, spanLabel } from "./jobs-model";
+import { PreviewFrame } from "./PreviewFrame";
 
 const RECORD_POLL_MS = 5_000;
 
@@ -383,6 +384,8 @@ const REACH_LABEL: Record<"lan" | "local" | "tailnet" | "other", string> = {
 function CheckRow({ report }: { readonly report: JobReport }): React.JSX.Element {
   const app = useAgentApp();
   const [copied, setCopied] = useState(false);
+  // The address shown in this screen instead of a new tab (AP-D054).
+  const [previewing, setPreviewing] = useState(false);
   const check = report.check;
   const copy = (text: string) => {
     void navigator.clipboard?.writeText(text).then(
@@ -440,6 +443,16 @@ function CheckRow({ report }: { readonly report: JobReport }): React.JSX.Element
       >
         열기<span className="sr-only"> (새 탭)</span>
       </a>
+      {check.url.startsWith("http://") && (
+        <button
+          className="ag-button"
+          type="button"
+          aria-pressed={previewing}
+          onClick={() => setPreviewing((open) => !open)}
+        >
+          {previewing ? "미리보기 닫기" : "여기서 보기"}
+        </button>
+      )}
       <button className="ag-button" type="button" onClick={() => copy(check.url)}>
         {copied ? "복사했습니다" : "주소 복사"}
       </button>
@@ -453,6 +466,11 @@ function CheckRow({ report }: { readonly report: JobReport }): React.JSX.Element
         </button>
       )}
       {check.note !== undefined && <p className="ag-result-check-note">{check.note}</p>}
+      {previewing && (
+        <div className="ag-result-preview">
+          <PreviewFrame api={app.api} url={check.url} title={`확인할 곳 미리보기: ${check.url}`} />
+        </div>
+      )}
     </div>
   );
 }

@@ -62,6 +62,10 @@ export const ErrorCodeSchema = z.enum([
   "AGENT_DEPENDENCY_CYCLE",
   "AGENT_RUNTIME_UNAVAILABLE",
   "AGENT_WRITER_REQUIRED",
+  // Browser Pane previews (AP-D054); older web builds fall back to their default message.
+  "PREVIEW_UNAVAILABLE",
+  "PREVIEW_TARGET_INVALID",
+  "PREVIEW_BUSY",
 ]);
 export type ErrorCode = z.infer<typeof ErrorCodeSchema>;
 
@@ -312,6 +316,8 @@ export const MAX_TERMINAL_SCROLLBACK_ROWS = 2_000;
 const SessionCapabilitiesSchema = z
   .object({
     terminalRestore: TerminalRestoreProtocolSchema,
+    /** This Naru can relay a preview into a browser Pane (AP-D054); absent from older servers. */
+    browserPreview: z.boolean().optional(),
   })
   .optional();
 const SessionProjectRootsSchema = z
@@ -369,8 +375,57 @@ export const UpdateProjectRequestSchema = z.object({
 });
 export type UpdateProjectRequest = z.infer<typeof UpdateProjectRequestSchema>;
 
-export const PaneKindSchema = z.enum(["terminal", "codex", "claude", "files", "docs", "tasks"]);
+export const PaneKindSchema = z.enum([
+  "terminal",
+  "codex",
+  "claude",
+  "files",
+  "docs",
+  "tasks",
+  "browser",
+]);
 export type PaneKind = z.infer<typeof PaneKindSchema>;
+
+/**
+ * The address a browser Pane shows (AP-D054). It is what the person typed or an agent attached;
+ * whether it may be opened is decided when the preview is opened, not when it is stored.
+ */
+export const BrowserPaneUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(2_048)
+  .refine((value) => !hasControlCharacter(value), "Address cannot contain control characters.");
+
+function hasControlCharacter(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export const OpenPreviewRequestSchema = z.strictObject({ url: BrowserPaneUrlSchema });
+export type OpenPreviewRequest = z.infer<typeof OpenPreviewRequestSchema>;
+
+/**
+ * A leased preview slot (AP-D054). The page asks the Gateway for a ticket for `origin` with
+ * `binding`, then frames `origin` at `path`. It opens the same address again before the lease
+ * ends to keep the slot; a different `origin` or `binding` means the frame must enter again.
+ */
+export const OpenPreviewResponseSchema = z.strictObject({
+  origin: z.string().url(),
+  binding: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[A-Za-z0-9_-]+$/),
+  path: z.string().min(1).max(2_048).startsWith("/"),
+  /** The normalized address being shown, such as `http://localhost:5173/`. */
+  url: z.string().url(),
+  leaseSeconds: z.number().int().positive(),
+});
+export type OpenPreviewResponse = z.infer<typeof OpenPreviewResponseSchema>;
 
 export const PaneStatusSchema = z.enum(["stopped", "running", "exited", "error", "ready"]);
 export type PaneStatus = z.infer<typeof PaneStatusSchema>;
@@ -567,6 +622,8 @@ export const PaneViewStateSchema = z.object({
   selectedDocumentPath: DocumentRelativePathSchema.nullable(),
   navigationOpen: z.boolean(),
   expandedDirectories: z.array(DocumentRelativePathSchema).max(256).default([]),
+  /** A browser Pane's address (AP-D054); absent on other Panes and from older servers. */
+  browserUrl: BrowserPaneUrlSchema.nullable().optional(),
 });
 export type PaneViewState = z.infer<typeof PaneViewStateSchema>;
 
@@ -764,6 +821,11 @@ export const CreatePaneRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("tasks"),
     selectedDocumentPath: DocumentRelativePathSchema.optional(),
+    ...CreatePaneRequestBase,
+  }),
+  z.strictObject({
+    kind: z.literal("browser"),
+    url: BrowserPaneUrlSchema.optional(),
     ...CreatePaneRequestBase,
   }),
 ]);
@@ -1025,6 +1087,11 @@ export const CreateWorkspaceViewPaneRequestSchema = z.discriminatedUnion("kind",
   z.strictObject({
     kind: z.literal("tasks"),
     selectedDocumentPath: DocumentRelativePathSchema.optional(),
+    ...CreateWorkspaceViewPaneRequestBase,
+  }),
+  z.strictObject({
+    kind: z.literal("browser"),
+    url: BrowserPaneUrlSchema.optional(),
     ...CreateWorkspaceViewPaneRequestBase,
   }),
 ]);

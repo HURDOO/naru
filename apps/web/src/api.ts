@@ -13,6 +13,7 @@ import {
   type PaneViewState,
   type Passkey,
   type NaruPushSubscription,
+  type OpenPreviewResponse,
   type Project,
   type ProjectDirectoryListing,
   type ProjectFileContent,
@@ -29,7 +30,10 @@ import {
 import type { AgentHistoryWindow } from "@naru/contracts/naru-agent/v1/history";
 import {
   GatewayBrowserFailureResponseV1Schema,
+  GatewayPreviewTicketResponseV1Schema,
   WORKSTATION_GATEWAY_CSRF_HEADER,
+  WORKSTATION_GATEWAY_PREVIEW_ENTER_PATH,
+  WORKSTATION_GATEWAY_PREVIEW_TICKETS_PATH,
 } from "@naru/contracts/workstation-gateway/v1";
 import type {
   StartAuthenticationOpts,
@@ -231,6 +235,7 @@ export class NaruApi {
   #authMode: SessionResponse["authMode"] | undefined;
   #projectRoots: readonly string[] = [];
   #terminalRestoreProtocol: TerminalRestoreProtocol | undefined;
+  #browserPreview = false;
   #controlSurface: { readonly connectionId: string; readonly generation: number } | undefined;
   readonly #authenticationRequiredListeners = new Set<() => void>();
 
@@ -244,12 +249,14 @@ export class NaruApi {
     this.#csrfToken = session.authMode === "app-managed" ? session.csrfToken : undefined;
     this.#projectRoots = [...session.projectRoots];
     this.#terminalRestoreProtocol = session.capabilities?.terminalRestore;
+    this.#browserPreview = session.capabilities?.browserPreview === true;
   }
 
   clearSession(): void {
     this.#csrfToken = undefined;
     this.#projectRoots = [];
     this.#terminalRestoreProtocol = undefined;
+    this.#browserPreview = false;
     this.#controlSurface = undefined;
   }
 
@@ -603,6 +610,44 @@ export class NaruApi {
 
   startNewClaude(paneId: string): Promise<Pane> {
     return this.#request<Pane>(`/api/panes/${paneId}/new-claude`, { method: "POST" }, true, true);
+  }
+
+  /** Whether this Naru can show a server on its computer inside the page (AP-D054). */
+  browserPreviewAvailable(): boolean {
+    return this.#browserPreview;
+  }
+
+  /** Leases a preview slot for an address; calling it again for the same address renews it. */
+  openPreview(url: string): Promise<OpenPreviewResponse> {
+    return this.#request<OpenPreviewResponse>(
+      "/api/previews",
+      { method: "POST", body: JSON.stringify({ url }) },
+      true,
+    );
+  }
+
+  /**
+   * The address a frame loads to enter a preview. It holds a one-time Gateway ticket, so every
+   * load of the frame needs a new one (PI-D021).
+   */
+  async previewEntryUrl(preview: OpenPreviewResponse): Promise<string> {
+    const issued = GatewayPreviewTicketResponseV1Schema.safeParse(
+      await this.#request<unknown>(
+        WORKSTATION_GATEWAY_PREVIEW_TICKETS_PATH,
+        {
+          method: "POST",
+          body: JSON.stringify({ origin: preview.origin, binding: preview.binding }),
+        },
+        true,
+      ),
+    );
+    if (!issued.success) {
+      throw new ApiFailure("미리보기 입장권을 받지 못했습니다.", "INTERNAL_ERROR", 502);
+    }
+    const entry = new URL(WORKSTATION_GATEWAY_PREVIEW_ENTER_PATH, preview.origin);
+    entry.searchParams.set("ticket", issued.data.ticket);
+    entry.searchParams.set("to", preview.path);
+    return entry.href;
   }
 
   updatePaneViewState(paneId: string, input: Partial<PaneViewState>): Promise<Pane> {

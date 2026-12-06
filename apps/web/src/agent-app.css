@@ -4084,6 +4084,17 @@ button.ag-tool-call:hover {
   font-size: 12.5px;
 }
 
+/* The address shown in the result screen itself (AP-D054). */
+.ag-result-preview {
+  display: flex;
+  height: min(70dvh, 640px);
+  min-height: 280px;
+  flex-basis: 100%;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+}
+
 .ag-result-ok {
   color: var(--green);
   font-size: 12.5px;

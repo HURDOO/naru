@@ -16,6 +16,7 @@ import {
 } from "react-resizable-panels";
 import { lazy, Suspense, useEffect, useMemo, type ReactNode } from "react";
 import type { NaruApi } from "./api";
+import { BrowserPane } from "./BrowserPane";
 import { PANE_DRAG_TYPE } from "./pane-drag";
 import type { ConnectionSnapshot, TerminalConnection } from "./terminal-connection";
 import type { WorkspaceViewMode } from "./workspace-view";
@@ -333,6 +334,24 @@ function PaneSurface(props: WorkspaceLayoutProps & { pane: Pane }): React.JSX.El
       </Suspense>
     );
   }
+  if (props.pane.kind === "browser") {
+    return (
+      <BrowserPane
+        key={props.pane.id}
+        pane={props.pane}
+        active={active}
+        panelId={panePanelId(props.pane.id)}
+        tabPanel={props.tabPanels}
+        api={props.api}
+        mutationAllowed={props.mutationAllowed}
+        toolbarExtras={toolbar}
+        onActivate={() => props.onActivate(props.pane.id)}
+        onFocus={() => props.onFocus(props.pane.id)}
+        onClose={() => props.onClose(props.pane)}
+        onViewStateChange={props.onPaneViewStateChanged}
+      />
+    );
+  }
   if (props.pane.kind === "docs" || props.pane.kind === "tasks") {
     return (
       <Suspense fallback={<DocumentPaneLoading pane={props.pane} active={active} />}>
@@ -498,6 +517,12 @@ function PaneSplitMenu({
         </button>
         <button type="button" onClick={(event) => split(event, "tasks", "vertical")}>
           <span aria-hidden="true">▤</span> 아래에 Tasks
+        </button>
+        <button type="button" onClick={(event) => split(event, "browser", "horizontal")}>
+          <span aria-hidden="true">▥</span> 오른쪽에 브라우저
+        </button>
+        <button type="button" onClick={(event) => split(event, "browser", "vertical")}>
+          <span aria-hidden="true">▤</span> 아래에 브라우저
         </button>
       </div>
     </details>

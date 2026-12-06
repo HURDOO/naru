@@ -4,11 +4,13 @@ import { messageOf } from "./agent-data";
 import { Icon } from "./agent-ui";
 import { attachmentProjectId, type CheckAttachment } from "./check-arrangement";
 import { SafeMarkdown } from "./document-markdown";
+import { PreviewFrame } from "./PreviewFrame";
 
 /**
  * The attachment place of the check arrangement (AP-D048 step 4): files and documents the agent
- * attached, read where the agent works (AP-D049), and preview links that open in a new tab.
- * It only reads; editing stays in a Files Pane.
+ * attached, read where the agent works (AP-D049), and preview links that open in a new tab or,
+ * for a server on this computer, right here (AP-D054). It only reads; editing stays in a Files
+ * Pane.
  */
 export function CheckAttachments({
   attachments,
@@ -29,7 +31,12 @@ export function CheckAttachments({
       entry.attachment.kind === "url",
   );
   const [chosen, setChosen] = useState<string | null>(null);
-  const selected = readable.find((entry) => keyOf(entry) === chosen) ?? readable[0];
+  // A preview link the person chose to see here instead of in a new tab (AP-D054).
+  const preview = links.find((entry) => keyOf(entry) === chosen);
+  const selected =
+    preview === undefined
+      ? (readable.find((entry) => keyOf(entry) === chosen) ?? readable[0])
+      : undefined;
   const [reload, setReload] = useState(0);
   const requester = (entry: CheckAttachment) =>
     entry.handoff.requestedBy.kind === "agent"
@@ -57,14 +64,16 @@ export function CheckAttachments({
           <div>
             <strong>첨부</strong>
             <span>
-              {selected === undefined
-                ? "열어 볼 것"
-                : `${from(selected)}${selected.attachment.path} · 작업 위치에서 읽음`}
+              {preview !== undefined
+                ? `${from(preview)}${preview.attachment.url} · 미리보기`
+                : selected === undefined
+                  ? "열어 볼 것"
+                  : `${from(selected)}${selected.attachment.path} · 작업 위치에서 읽음`}
             </span>
           </div>
         </div>
         <div className="pane-actions">
-          {selected !== undefined && (
+          {(selected !== undefined || preview !== undefined) && (
             <button
               className="icon-button"
               type="button"
@@ -96,7 +105,7 @@ export function CheckAttachments({
             </li>
           ))}
           {links.map((entry) => (
-            <li key={keyOf(entry)}>
+            <li key={keyOf(entry)} className="ws-check-attachment-link">
               <a href={entry.attachment.url} target="_blank" rel="noopener noreferrer">
                 <Icon name="globe" size={14} />
                 <span className="ws-check-attachment-name">
@@ -106,9 +115,30 @@ export function CheckAttachments({
                 <Icon name="external" size={12} className="ws-check-attachment-out" />
                 <span className="sr-only">(새 탭)</span>
               </a>
+              {entry.attachment.url.startsWith("http://") && (
+                <button
+                  type="button"
+                  className="ws-check-attachment-here"
+                  aria-pressed={entry === preview}
+                  onClick={() => setChosen(entry === preview ? null : keyOf(entry))}
+                >
+                  {entry === preview ? "닫기" : "여기서 보기"}
+                </button>
+              )}
             </li>
           ))}
         </ul>
+        {preview !== undefined && app !== null && (
+          <div className="ws-check-attachment-preview">
+            <PreviewFrame
+              key={`${keyOf(preview)}:${reload}`}
+              api={app.api}
+              url={preview.attachment.url}
+              title={`첨부 미리보기: ${preview.attachment.url}`}
+              onEnterFrame={onActivate}
+            />
+          </div>
+        )}
         {selected !== undefined && app !== null && (
           <AttachmentContent
             key={`${keyOf(selected)}:${selected.handoff.round ?? 1}:${reload}`}

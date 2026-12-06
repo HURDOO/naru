@@ -3462,6 +3462,8 @@ function paneKindIcon(kind: PaneKind): string {
       return "▤";
     case "tasks":
       return "✓";
+    case "browser":
+      return "◎";
   }
 }
 
@@ -3690,6 +3692,8 @@ function createPaneRequest(
       return { kind, ...base, ...(selectedDocumentPath ? { selectedDocumentPath } : {}) };
     case "tasks":
       return { kind, ...base, ...(selectedDocumentPath ? { selectedDocumentPath } : {}) };
+    case "browser":
+      return { kind, ...base };
   }
 }
 

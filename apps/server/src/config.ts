@@ -58,6 +58,8 @@ const RawConfigSchema = z.object({
   NARU_GATEWAY_APP_ID: SafeIdentifierSchema.optional(),
   NARU_GATEWAY_OWNER_SUBJECT: SafeIdentifierSchema.optional(),
   NARU_GATEWAY_VERIFIER_KEYS_FILE: z.string().min(1).optional(),
+  /** Preview origins the Gateway opened for this app (AP-D054); gateway-managed only. */
+  NARU_PREVIEW_ORIGINS: z.string().min(1).optional(),
   NARU_DATA_DIR: z.string().default(".local"),
   NARU_WEB_DIST: z.string().optional(),
   NARU_APP_BASE_PATH: z.string().default("/"),
@@ -182,8 +184,16 @@ export interface AppManagedConfig extends AppConfigBase {
 export interface GatewayManagedConfig extends AppConfigBase {
   readonly authMode: "gateway-managed";
   readonly gatewayAuth: GatewayManagedAuthSettings;
+  /**
+   * Exact preview origins of this app's Gateway (AP-D054). Absent or empty means the browser Pane
+   * cannot embed a preview here.
+   */
+  readonly previewOrigins?: readonly string[];
   readonly secureCookie: false;
 }
+
+/** The Gateway's per-app preview port limit (PI-D021). */
+export const PREVIEW_ORIGIN_LIMIT = 64;
 
 export type AppConfig = AppManagedConfig | GatewayManagedConfig;
 
@@ -300,6 +310,9 @@ export function loadConfig(
     if (gatewayValues.some((value) => value !== undefined)) {
       throw new Error("NARU_GATEWAY_* settings require NARU_AUTH_MODE=gateway-managed.");
     }
+    if (raw.NARU_PREVIEW_ORIGINS !== undefined) {
+      throw new Error("NARU_PREVIEW_ORIGINS requires NARU_AUTH_MODE=gateway-managed.");
+    }
     if (raw.NARU_PASSWORD_HASH === undefined || raw.NARU_SESSION_SECRET === undefined) {
       throw new Error(
         "NARU_PASSWORD_HASH and NARU_SESSION_SECRET are required in app-managed mode.",
@@ -366,8 +379,51 @@ export function loadConfig(
       verifierKeysFile,
       verifierKeys: loadGatewayVerifierKeys(verifierKeysFile),
     },
+    previewOrigins: parsePreviewOrigins(raw.NARU_PREVIEW_ORIGINS, originValues[0] as string),
     secureCookie: false,
   };
+}
+
+/**
+ * Preview origins are other ports of the canonical hostname (PI-D021): the same certificate and
+ * the same Gateway. Anything else is not a preview of this app.
+ */
+export function parsePreviewOrigins(value: string | undefined, canonicalOrigin: string): string[] {
+  if (value === undefined) return [];
+  const canonical = new URL(canonicalOrigin);
+  const origins = value
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      let url: URL;
+      try {
+        url = new URL(entry);
+      } catch {
+        throw new Error("NARU_PREVIEW_ORIGINS entries must be exact HTTPS origins.");
+      }
+      if (
+        url.protocol !== "https:" ||
+        url.origin !== entry ||
+        url.hostname !== canonical.hostname ||
+        url.origin === canonical.origin
+      ) {
+        throw new Error(
+          "NARU_PREVIEW_ORIGINS entries must be exact HTTPS origins on another port of the Naru hostname.",
+        );
+      }
+      return url.origin;
+    });
+  if (
+    origins.length === 0 ||
+    origins.length > PREVIEW_ORIGIN_LIMIT ||
+    new Set(origins).size !== origins.length
+  ) {
+    throw new Error(
+      `NARU_PREVIEW_ORIGINS must list between one and ${PREVIEW_ORIGIN_LIMIT} distinct origins.`,
+    );
+  }
+  return origins;
 }
 
 function parseExactProjectRoots(

@@ -142,6 +142,7 @@ const NEW_PANES: readonly { kind: PaneKind; label: string; launchProfile?: strin
   { kind: "files", label: "Files" },
   { kind: "docs", label: "Docs" },
   { kind: "tasks", label: "Tasks" },
+  { kind: "browser", label: "브라우저" },
 ];
 
 export function WorkspaceScreen(props: WorkspaceScreenProps): React.JSX.Element {
@@ -534,7 +535,10 @@ function ViewList(props: {
 
 function paneSubtitle(pane: Pane, owner: PaneOwner, withOwners: boolean): string {
   const status =
-    pane.kind === "files" || pane.kind === "docs" || pane.kind === "tasks"
+    pane.kind === "files" ||
+    pane.kind === "docs" ||
+    pane.kind === "tasks" ||
+    pane.kind === "browser"
       ? kindName(pane.kind)
       : pane.status === "running"
         ? activityLabel(pane.activity.state)
@@ -562,6 +566,8 @@ function kindName(kind: PaneKind): string {
       return "문서";
     case "tasks":
       return "작업 목록";
+    case "browser":
+      return "브라우저";
   }
 }
 
@@ -1778,7 +1784,9 @@ function PaneGlyph({ kind }: { kind: PaneKind }): React.JSX.Element {
             ? ["◇", "files"]
             : kind === "docs"
               ? ["▤", "docs"]
-              : ["✓", "tasks"];
+              : kind === "browser"
+                ? ["◎", "browser"]
+                : ["✓", "tasks"];
   return (
     <span className={`ws-pane-glyph ${className}`} aria-hidden="true">
       {glyph}

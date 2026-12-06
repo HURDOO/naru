@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { NARU_APP_BASE_PATH_META_NAME, naruAppScopePath } from "@naru/contracts/naru-app/v1";
+import { WORKSTATION_GATEWAY_PREVIEW_UPSTREAM_PREFIX } from "@naru/contracts/workstation-gateway/v1";
 import { HandoffKindSchema, StallCauseSchema } from "@naru/contracts/naru-agent/v1";
 import type { ServerOptions } from "node:https";
 import cookie from "@fastify/cookie";
@@ -44,7 +45,8 @@ import {
   UpdatePushSubscriptionRequestSchema,
   UpdatePaneViewStateRequestSchema,
 } from "@naru/contracts";
-import type { Project } from "@naru/contracts";
+import { OpenPreviewRequestSchema } from "@naru/contracts";
+import type { OpenPreviewResponse, Project } from "@naru/contracts";
 import Fastify, { LogController, type FastifyInstance, type FastifyRequest } from "fastify";
 import { z, ZodError } from "zod";
 import { normalizeClientIp, type AppConfig, type AppManagedConfig } from "./config.js";
@@ -59,6 +61,16 @@ import type { NaruRepository } from "./database.js";
 import { AppError } from "./errors.js";
 import { FileDraftRegistry } from "./file-drafts.js";
 import { GatewayRequestAuthenticator, type GatewayRequestIdentity } from "./gateway-auth.js";
+import {
+  PREVIEW_REQUEST_BODY_BYTES,
+  PreviewRequestAuthenticator,
+  PreviewSlots,
+  parsePreviewAddress,
+  relayPreviewHttp,
+  relayPreviewWebSocket,
+  systemLocalAddresses,
+  type PreviewRelay,
+} from "./preview-relay.js";
 import { GitMetadataAdapter } from "./git-metadata.js";
 import { LeaseManager, type LeaseOwner } from "./lease.js";
 import { AgentPlatformError, type AgentPlatformCore } from "./agent-platform/core.js";
@@ -158,6 +170,8 @@ export interface AppDependencies {
   agentWorktrees?: JobLifecycleOptions["worktrees"];
   /** Which Panes a person's controller device should control; agent-run Panes wait for a hold. */
   paneControlPolicy?: PaneControlPolicy;
+  /** IPv4 addresses of this computer, for deciding what a browser Pane may show (AP-D054). */
+  previewLocalAddresses?: () => readonly string[];
   /** Notes that a person typed into a Pane or wrote to an agent (hold idle timeout, AP-D005). */
   noteHumanInput?: (
     target: { readonly paneId: string } | { readonly agentSessionId: string },
@@ -189,6 +203,20 @@ export async function buildApp(
   const gatewayAuthenticator =
     config.authMode === "gateway-managed"
       ? new GatewayRequestAuthenticator(config.gatewayAuth)
+      : undefined;
+  const previewOrigins = config.authMode === "gateway-managed" ? (config.previewOrigins ?? []) : [];
+  const previewFramePolicy =
+    previewOrigins.length === 0 ? "" : `; frame-src ${previewOrigins.join(" ")}`;
+  const previewRelay: PreviewRelay | undefined =
+    config.authMode === "gateway-managed" && previewOrigins.length > 0
+      ? {
+          authenticator: new PreviewRequestAuthenticator(config.gatewayAuth, previewOrigins),
+          slots: new PreviewSlots(previewOrigins),
+          policy: {
+            ownPort: config.port,
+            localAddresses: dependencies.previewLocalAddresses ?? systemLocalAddresses,
+          },
+        }
       : undefined;
   const sessions = appManaged?.sessions;
   const requireSession = (
@@ -341,6 +369,8 @@ export async function buildApp(
   });
 
   app.addHook("onResponse", async (request, reply) => {
+    // One page of a previewed server is hundreds of requests; they are not Naru API calls.
+    if (isPreviewRelayRoute(request)) return;
     observability.event("info", "http.request.completed", {
       requestId: request.id,
       method: request.method,
@@ -351,7 +381,10 @@ export async function buildApp(
     await Promise.resolve();
   });
 
-  app.addHook("onSend", async (_request, reply, payload) => {
+  app.addHook("onSend", async (request, reply, payload) => {
+    // These are Naru's own page policies. A relayed response belongs to the previewed server and
+    // is shown on another origin, inside a frame the Gateway restricts to this app (PI-D021).
+    if (isPreviewRelayRoute(request)) return payload;
     reply
       .header("X-Content-Type-Options", "nosniff")
       .header("X-Frame-Options", "DENY")
@@ -362,7 +395,11 @@ export async function buildApp(
       )
       .header(
         "Content-Security-Policy",
-        "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; img-src 'self' data:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws: wss:",
+        // The page may frame its own preview origins and nothing else (AP-D054). Only a page
+        // frames anything, so the list, which may be dozens of origins, stays off API responses.
+        isHtmlResponse(reply.getHeader("content-type"))
+          ? PAGE_POLICY + previewFramePolicy
+          : PAGE_POLICY,
       );
     await Promise.resolve();
     return payload;
@@ -544,9 +581,55 @@ export async function buildApp(
   app.get("/api/session", (request) => {
     const identity = requireSession(request, sessions);
     return "mode" in identity
-      ? gatewaySessionResponse(config.projectRoots)
+      ? gatewaySessionResponse(config.projectRoots, previewRelay !== undefined)
       : sessionResponse(identity, config.projectRoots);
   });
+
+  // A browser Pane asks for a preview slot before it frames a server on this computer (AP-D054).
+  app.post("/api/previews", (request) => {
+    requireUnsafeRequest(request, config, sessions);
+    const input = OpenPreviewRequestSchema.parse(request.body);
+    if (previewRelay === undefined) {
+      throw new AppError(
+        "PREVIEW_UNAVAILABLE",
+        409,
+        "이 설치에서는 브라우저 Pane에 미리보기를 넣을 수 없습니다. 새 탭으로 여세요.",
+      );
+    }
+    const parsed = parsePreviewAddress(input.url, previewRelay.policy);
+    const response: OpenPreviewResponse = {
+      ...previewRelay.slots.open(parsed.target),
+      path: parsed.path,
+      url: parsed.url,
+    };
+    return response;
+  });
+
+  if (previewRelay !== undefined) {
+    // Everything the Gateway's preview entrance receives arrives here and nowhere else. The body
+    // is passed on as bytes, and the previewed server's own response headers are left alone.
+    await app.register((scope, _options, registered) => {
+      scope.removeAllContentTypeParsers();
+      scope.addContentTypeParser("*", { parseAs: "buffer" }, (_request, body, done) => {
+        done(null, body);
+      });
+      for (const url of [PREVIEW_RELAY_ROUTE, `${PREVIEW_RELAY_ROUTE}/*`]) {
+        scope.route({
+          method: "GET",
+          url,
+          handler: (request, reply) => relayPreviewHttp(previewRelay, request, reply),
+          wsHandler: (socket, request) => relayPreviewWebSocket(previewRelay, socket, request),
+        });
+        scope.route({
+          method: ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+          url,
+          bodyLimit: PREVIEW_REQUEST_BODY_BYTES,
+          handler: (request, reply) => relayPreviewHttp(previewRelay, request, reply),
+        });
+      }
+      registered();
+    });
+  }
 
   app.get("/api/push/config", (request) => {
     requireSession(request, sessions);
@@ -908,7 +991,12 @@ export async function buildApp(
     const { id } = IdParamsSchema.parse(request.params);
     const pane = dependencies.repository.getPaneContext(id)?.pane;
     if (!pane) throw new AppError("PANE_MISSING", 404, "Pane을 찾을 수 없습니다.");
-    if (pane.kind === "files" || pane.kind === "docs" || pane.kind === "tasks") {
+    if (
+      pane.kind === "files" ||
+      pane.kind === "docs" ||
+      pane.kind === "tasks" ||
+      pane.kind === "browser"
+    ) {
       throw new AppError("REQUEST_INVALID", 400, "이 Pane은 재시작할 프로세스가 없습니다.");
     }
     if (
@@ -1976,6 +2064,20 @@ function requireAppManagedUnsafeRequest(
   return session;
 }
 
+const PAGE_POLICY =
+  "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; img-src 'self' data:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws: wss:";
+
+function isHtmlResponse(contentType: unknown): boolean {
+  return typeof contentType === "string" && contentType.toLowerCase().startsWith("text/html");
+}
+
+const PREVIEW_RELAY_ROUTE = WORKSTATION_GATEWAY_PREVIEW_UPSTREAM_PREFIX;
+
+function isPreviewRelayRoute(request: FastifyRequest): boolean {
+  const route = request.routeOptions.url;
+  return route === PREVIEW_RELAY_ROUTE || route === `${PREVIEW_RELAY_ROUTE}/*`;
+}
+
 function sessionResponse(session: Session, projectRoots: readonly string[]): SessionResponse {
   return {
     authenticated: true,
@@ -1987,12 +2089,19 @@ function sessionResponse(session: Session, projectRoots: readonly string[]): Ses
   };
 }
 
-function gatewaySessionResponse(projectRoots: readonly string[]): SessionResponse {
+function gatewaySessionResponse(
+  projectRoots: readonly string[],
+  browserPreview: boolean,
+): SessionResponse {
   return {
     authenticated: true,
     authMode: "gateway-managed",
     projectRoots: [...projectRoots],
-    capabilities: { terminalRestore: TERMINAL_RESTORE_PROTOCOL },
+    capabilities: {
+      terminalRestore: TERMINAL_RESTORE_PROTOCOL,
+      // Absent rather than false, so a Naru without preview origins answers as it always did.
+      ...(browserPreview ? { browserPreview: true } : {}),
+    },
   };
 }
 

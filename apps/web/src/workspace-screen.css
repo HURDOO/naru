@@ -1063,6 +1063,27 @@
   white-space: nowrap;
 }
 
+/* A preview link and its "여기서 보기" (AP-D054). */
+.ws-check-attachment-link {
+  display: inline-flex;
+  max-width: 100%;
+  gap: 4px;
+}
+
+.ws-check-attachment-link a {
+  min-width: 0;
+}
+
+.ws-check-attachment-here {
+  flex: 0 0 auto;
+}
+
+.ws-check-attachment-preview {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+}
+
 .ws-check-attachment-out {
   flex: 0 0 auto;
   color: var(--ws-faint);

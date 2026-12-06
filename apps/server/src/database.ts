@@ -65,6 +65,7 @@ import {
 import { AgentPlatformStore } from "./agent-platform/store.js";
 import type { JobWorkspaceMembers } from "./agent-platform/core.js";
 import { CLAUDE_AGENT_LAUNCH_PROFILE, CODEX_AGENT_LAUNCH_PROFILE } from "./launch-profiles.js";
+import { BROWSER_PANE_MIGRATION } from "./browser-pane-migration.js";
 import { WORKSPACE_VIEWS_MIGRATION, WorkspaceViewStore } from "./workspace-views.js";
 
 interface ProjectRow {
@@ -775,6 +776,7 @@ export const DATABASE_MIGRATIONS: readonly DatabaseMigration[] = [
   AGENT_JOB_WORKSPACES_MIGRATION,
   AGENT_HANDOFF_ROUNDS_MIGRATION,
   AGENT_JOB_REPORTS_MIGRATION,
+  BROWSER_PANE_MIGRATION,
 ];
 
 export function runDatabaseMigrations(
@@ -1573,9 +1575,8 @@ export class NaruRepository {
           input.title ?? defaultPaneTitle(input.kind, paneNumber),
           paneLaunchProfile(input),
           now,
-          input.kind === "files" || input.kind === "docs" || input.kind === "tasks"
-            ? (input.selectedDocumentPath ?? null)
-            : null,
+          initialPaneTarget(input).selectedDocumentPath,
+          initialPaneTarget(input).browserUrl,
         );
         const layout = placeInView(view.layout, pane.id, input.placement);
         const legacy = insertCollapsedPane(workspace.layout, pane.id);
@@ -1723,9 +1724,8 @@ export class NaruRepository {
           input.title ?? defaultPaneTitle(input.kind, paneNumber),
           paneLaunchProfile(input),
           now,
-          input.kind === "files" || input.kind === "docs" || input.kind === "tasks"
-            ? (input.selectedDocumentPath ?? null)
-            : null,
+          initialPaneTarget(input).selectedDocumentPath,
+          initialPaneTarget(input).browserUrl,
         );
         const layout = splitForNewPane(
           workspace.layout,
@@ -2446,10 +2446,28 @@ export class NaruRepository {
   updatePaneViewState(paneId: string, input: UpdatePaneViewStateRequest): Pane {
     const context = this.getPaneContext(paneId);
     if (!context) throw new AppError("PANE_MISSING", 404, "Pane을 찾을 수 없습니다.");
-    if (
-      context.pane.kind !== "files" &&
-      context.pane.kind !== "docs" &&
-      context.pane.kind !== "tasks"
+    if (context.pane.kind === "browser") {
+      // A browser Pane keeps only its address (AP-D054).
+      if (
+        input.browserUrl === undefined ||
+        input.selectedDocumentPath !== undefined ||
+        input.navigationOpen !== undefined
+      ) {
+        throw new AppError("REQUEST_INVALID", 400, "브라우저 Pane에는 주소만 저장할 수 있습니다.");
+      }
+      const viewState = PaneViewStateSchema.parse({
+        ...context.pane.viewState,
+        browserUrl: input.browserUrl,
+      });
+      this.#database
+        .prepare("UPDATE panes SET view_state_json = ?, updated_at = ? WHERE id = ?")
+        .run(JSON.stringify(viewState), new Date().toISOString(), paneId);
+      return this.getPaneContext(paneId)?.pane as Pane;
+    } else if (
+      (context.pane.kind !== "files" &&
+        context.pane.kind !== "docs" &&
+        context.pane.kind !== "tasks") ||
+      input.browserUrl !== undefined
     ) {
       throw new AppError(
         "REQUEST_INVALID",
@@ -2823,6 +2841,22 @@ function createDefaultWorkspace(
   };
 }
 
+/** What a new Pane shows first: a document for a Files or Docs Pane, an address for a browser Pane. */
+function initialPaneTarget(input: CreatePaneRequest | CreateWorkspaceViewPaneRequest): {
+  readonly selectedDocumentPath: string | null;
+  readonly browserUrl?: string | null;
+} {
+  if (input.kind === "browser") {
+    return { selectedDocumentPath: null, browserUrl: input.url ?? null };
+  }
+  return {
+    selectedDocumentPath:
+      input.kind === "files" || input.kind === "docs" || input.kind === "tasks"
+        ? (input.selectedDocumentPath ?? null)
+        : null,
+  };
+}
+
 function createPaneRecord(
   projectId: string,
   kind: PaneKind,
@@ -2830,6 +2864,7 @@ function createPaneRecord(
   launchProfile: string,
   now: string,
   selectedDocumentPath: string | null = null,
+  browserUrl?: string | null,
 ): Pane {
   return {
     id: randomUUID(),
@@ -2837,14 +2872,22 @@ function createPaneRecord(
     kind,
     title,
     launchProfile,
-    status: kind === "files" || kind === "docs" || kind === "tasks" ? "ready" : "stopped",
+    status:
+      kind === "files" || kind === "docs" || kind === "tasks" || kind === "browser"
+        ? "ready"
+        : "stopped",
     exitCode: null,
     codexSessionId: null,
     codexSessionResumable: false,
     lastErrorCode: null,
     lastExitedAt: null,
     activity: { state: "idle", eventId: null, runtimeId: null, revision: 0, updatedAt: now },
-    viewState: { selectedDocumentPath, navigationOpen: true, expandedDirectories: [] },
+    viewState: {
+      selectedDocumentPath,
+      navigationOpen: true,
+      expandedDirectories: [],
+      ...(browserUrl === undefined ? {} : { browserUrl }),
+    },
     createdAt: now,
     updatedAt: now,
   };
@@ -2864,6 +2907,8 @@ function defaultPaneTitle(kind: PaneKind, paneNumber: number): string {
       return paneNumber === 1 ? "Docs" : `Docs ${paneNumber}`;
     case "tasks":
       return paneNumber === 1 ? "Tasks" : `Tasks ${paneNumber}`;
+    case "browser":
+      return paneNumber === 1 ? "Browser" : `Browser ${paneNumber}`;
   }
 }
 
@@ -2881,6 +2926,8 @@ function paneLaunchProfile(input: CreatePaneRequest | CreateWorkspaceViewPaneReq
       return "docs-readonly";
     case "tasks":
       return "tasks-readonly";
+    case "browser":
+      return "browser-preview";
   }
 }
 
