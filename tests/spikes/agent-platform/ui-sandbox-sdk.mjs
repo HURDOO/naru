@@ -11,7 +11,10 @@
 //   APPROVE: asks the person to allow a command; ASK: asks for a product decision
 //   DEMO: starts a shared process and asks for a manual test; SLOW: a long turn
 //   ALTS (project orchestrator): two alternatives stacked as drafts, then a decision with them as
-//   options, side by side (AP-D079)
+//   options, side by side (AP-D079); "N번 판" in the person's later words restores that draft
+//   (AP-D076)
+//   MAP (project orchestrator): reads the conversation map and tells the person's own
+//   conversations the preview's address by name (AP-D080)
 //   HELP (project orchestrator): asks another connected project as part of the job, whose
 //   orchestrator (started by Naru) answers in the same conversation (AP-D077)
 //   PASSWORD (project orchestrator): a deploy terminal asking for a password, handed over with
@@ -24,6 +27,7 @@
 //   tool call for a while, MISDELEGATE sends a review the wrong way and records the refusal,
 //   FINISH marks every task done at once
 /* global setTimeout, AbortController, process */
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
@@ -56,6 +60,8 @@ function saved(sessionId) {
 }
 /** Instructions already acted on: a later wakeup about other events must not redo them. */
 const handled = new Set();
+/** Naru's last refusal of a tool call, for telling the person what went wrong. */
+let lastRefusal = "";
 
 function naru(options, tool, args) {
   const server = options.mcpServers.naru;
@@ -77,7 +83,9 @@ function naru(options, tool, args) {
     });
     socket.on("end", () => {
       try {
-        resolve(JSON.parse(buffered).result);
+        const reply = JSON.parse(buffered);
+        if (reply.ok === false) lastRefusal = `${tool}: ${reply.code} ${reply.message ?? ""}`;
+        resolve(reply.result);
       } catch {
         resolve(undefined);
       }
@@ -146,6 +154,9 @@ const READ_TOOLS = new Set([
   "get_delegated_work",
   "get_applicable_user_instructions",
   "get_handoff_status",
+  "list_drafts",
+  "list_previews",
+  "list_conversations",
 ]);
 
 /** Calls a Naru tool and records it in the history like a real MCP call. */
@@ -191,6 +202,50 @@ async function understand(options, word) {
       : `말씀하신 것을 이 일에 반영하겠습니다: “${withoutKeywords(word.verbatim)}”`;
   think("사람의 말을 내 말로 다시 적고, 가정한 것을 밝힌다.");
   await act(options, "post_job_message", { job_id: jobId, text });
+}
+
+/**
+ * AP-D076: the person names a draft ("1번 판"); the agent restores its work place's files from
+ * that draft's ref. The preview keeps its address and Naru stacks the result as the next draft.
+ */
+async function restoreDraft(options, seq, jobId) {
+  const cwd = options?.cwd ?? process.cwd();
+  const listed = (await act(options, "list_drafts", {})) ?? [];
+  const draft = listed.find((item) => item.seq === seq);
+  if (draft === undefined) {
+    answer(`${seq}번 판이 없습니다.`);
+    return;
+  }
+  think(`${seq}번 판의 파일로 되돌린다.`);
+  execFileSync("git", ["restore", `--source=${draft.ref}`, "--worktree", "--", "."], { cwd });
+  tool("Bash", { command: `git restore --source=${draft.ref} --worktree -- .` }, "");
+  await act(options, "post_job_message", {
+    job_id: jobId,
+    text: `${seq}번 판으로 되돌렸습니다. 미리보기 주소는 그대로입니다.`,
+  });
+  answer(`${seq}번 판으로 되돌렸습니다.`);
+}
+
+/**
+ * AP-D080: reads the conversation map and tells the conversations the person opened the preview's
+ * address by name, so the person does not carry it between them.
+ */
+async function tellPreviewByName(options, jobId) {
+  const map = (await act(options, "list_conversations", {})) ?? [];
+  const previews = (await act(options, "list_previews", {})) ?? [];
+  const address = previews[0] === undefined ? "아직 없음" : `:${previews[0].port}`;
+  const people = map.filter((entry) => entry.kind === "person-pane");
+  for (const pane of people) {
+    await act(options, "talk_to_pane", {
+      pane: pane.name,
+      text: `미리보기 주소는 ${address}입니다.`,
+    });
+  }
+  await act(options, "post_job_message", {
+    job_id: jobId,
+    text: `지금 대화: ${map.map((entry) => entry.name).join(", ")}. 직접 여신 대화 ${people.length}곳에 미리보기 주소를 알렸습니다.`,
+  });
+  answer("대화 지도를 읽고 미리보기 주소를 알렸습니다.");
 }
 
 /** AP-D079: two alternatives as drafts, then which one to keep, side by side for the person. */
@@ -402,6 +457,11 @@ async function reportJob(options, goalId) {
       return true;
     }
   }
+  // Tells the person instead of failing silently.
+  await act(options, "post_job_message", {
+    job_id: goalId,
+    text: `결과 보고를 하지 못했습니다: ${lastRefusal}`,
+  });
   return false;
 }
 
@@ -643,6 +703,23 @@ export function query({ prompt, options }) {
             "- 계획을 먼저 이 대화에 올리겠습니다.",
           ].join("\n"),
         });
+      } else if (
+        role === "project-orchestrator" &&
+        latest?.author.kind === "human" &&
+        latest.originUserInstructionId !== null &&
+        /(\d+)번 판/u.test(goal)
+      ) {
+        await restoreDraft(
+          options,
+          Number(/(\d+)번 판/u.exec(goal)[1]),
+          latest.originUserInstructionId,
+        );
+      } else if (
+        role === "project-orchestrator" &&
+        latest?.author.kind === "human" &&
+        goal.includes("MAP")
+      ) {
+        await tellPreviewByName(options, latest.originUserInstructionId ?? latest.id);
       } else if (
         role === "project-orchestrator" &&
         goal.includes("ALTS") &&

@@ -542,6 +542,9 @@ AP-T17의 목록·상세 카드 화면을 Figma 시안 v1 구조로 바꿨다. �
 - 실행: `agent-runtime/previews.ts`의 `WorkPreviews`.
   - 포트는 처음 띄울 때 43100\~43299에서 기록에 없고 bind할 수 있는 것을 정한다. 다시 띄울 때는 앞의 것을 끄고
     포트가 풀리기를 잠깐 기다린 뒤 같은 포트로 띄운다.
+  - bind할 수 있다는 것은 모든 주소(`0.0.0.0`)와 내부망 주소에 각각 bind된다는 뜻이다(`portFree(port, 내부망 주소)`).
+    Gateway의 Browser Pane 중계(AP-D054, `NARU_PREVIEW_ORIGINS`)가 내부망 주소의 같은 포트를 잡고 있으면 와일드카드
+    bind는 되지만, 폰은 미리보기 대신 그 중계에 닿는다(AP-T33 2단계에서 찾음).
   - 프로세스는 `SharedProcessRuntime.start`로 Naru(system)가 `keep: "keep"`로 띄운다. 프로젝트에 기록하고, worktree면
     `cd '<자리>' || exit 1; `를 앞에 붙인다. 명령은 `export PORT=… HOST=0.0.0.0; <명령>; exit`다.
   - 띄울 때 그 자리의 HEAD(`git rev-parse --verify HEAD`)를 남긴다. 보일 때마다 지금 HEAD와 함께 준다.
