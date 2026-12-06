@@ -7,7 +7,7 @@ import type {
 } from "@naru/contracts/naru-agent/v1";
 import { describe, expect, it } from "vitest";
 import type { JobConversation } from "./api";
-import { awaiting, conversationItems } from "./job-conversation";
+import { awaiting, conversationItems, namedOrchestrator } from "./job-conversation";
 
 const PROJECT = "a0000000-0000-4000-8000-000000000001";
 const id = (n: number) => `c0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -174,6 +174,35 @@ describe("job conversation (AP-D069)", () => {
     expect(items.at(-1)).toMatchObject({ kind: "report", decisions: [{ id: decision.id }] });
     // An answer to the person's word ends the wait, whatever kind it is.
     expect(awaiting(items)).toBeNull();
+  });
+});
+
+describe("another project in the same job (AP-D077)", () => {
+  const OTHER = "a0000000-0000-4000-8000-000000000002";
+  const asker = agentOf(1, "project-orchestrator");
+  const joined = { ...agentOf(2, "project-orchestrator"), projectId: OTHER, nameWord: "lotus" };
+
+  it("shows what was asked of the other project without ending the person's wait", () => {
+    const goal = word(1, 1);
+    const request = word(9, 4, {
+      scope: { kind: "project", projectId: OTHER },
+      author: { kind: "agent", agentSessionId: asker.id },
+      verbatim: "태그 API를 만들어 주세요",
+    });
+    const items = conversationItems(conversation({ requests: [request] }));
+    expect(items.map((item) => item.kind)).toEqual(["person", "request"]);
+    expect(items[1]).toMatchObject({ projectId: OTHER, request: { id: request.id } });
+    expect(awaiting(items)?.word.id).toBe(goal.id);
+  });
+
+  it("routes words that name exactly one joined orchestrator to it", () => {
+    expect(namedOrchestrator("lotus야 /api/tags로 해 줘", [joined])?.id).toBe(joined.id);
+    expect(namedOrchestrator("other-lotus, 이렇게", [joined])?.id).toBe(joined.id);
+    // A word inside another word is not a name; nobody named stays with the job's own.
+    expect(namedOrchestrator("lotusflower 이야기", [joined])).toBeUndefined();
+    expect(namedOrchestrator("디자인은 그대로", [joined])).toBeUndefined();
+    const second = { ...joined, id: id(299), nameWord: "maple" };
+    expect(namedOrchestrator("lotus랑 maple 둘 다", [joined, second])).toBeUndefined();
   });
 });
 

@@ -176,10 +176,11 @@ export class AgentPlatformCore {
       readonly originUserInstructionId: string;
     },
   ): Instruction {
+    const asking = this.#askingAnotherProject(context.actor, input.scope);
     const agent = this.#authorize(
       context.actor,
       "instruction.delegate",
-      scopeProjectId(input.scope),
+      asking === null ? scopeProjectId(input.scope) : asking.projectId,
     );
     return this.#command(
       context,
@@ -194,6 +195,20 @@ export class AgentPlatformCore {
             "AGENT_INVALID_REFERENCE",
             "A delegation must reference the original human instruction.",
           );
+        }
+        if (asking !== null) {
+          // Another project's help is part of the job it serves (AP-D077): the orchestrator asks
+          // only for a job it works on, and that project joins the job.
+          const { goal, tasks, delegations } = this.#jobWork(this.#jobGoalOf(origin.id));
+          if (!this.#jobTouches(goal, tasks, delegations, asking.projectId)) {
+            throw new AgentPlatformError(
+              "AGENT_SCOPE_DENIED",
+              "Ask another project only for a job of your own project.",
+            );
+          }
+          if (this.#store.getJobState(goal.id)?.completedAt) {
+            throw new AgentPlatformError("AGENT_INVALID_STATE", "The job is completed.");
+          }
         }
         if (input.scope.kind === "agent")
           this.#assertNotHeld(context.actor, input.scope.agentSessionId);
@@ -218,6 +233,25 @@ export class AgentPlatformCore {
       },
       (id) => this.#requireInstruction(id),
     );
+  }
+
+  /**
+   * A project orchestrator asking another connected project (AP-D077), or null for any other
+   * delegation. Only project scope: the other project's orchestrator takes it.
+   */
+  #askingAnotherProject(actor: Actor, scope: InstructionScope): AgentSession | null {
+    if (actor.kind !== "agent" || scope.kind !== "project") return null;
+    const agent = this.#store.getAgentSession(actor.agentSessionId);
+    if (agent?.role !== "project-orchestrator" || agent.projectId === null) return null;
+    if (scope.projectId === agent.projectId) return null;
+    this.#requireProject(scope.projectId);
+    if (this.#store.getWorktree(scope.projectId) !== null) {
+      throw new AgentPlatformError(
+        "AGENT_INVALID_REFERENCE",
+        "Ask the project, not one of its worktrees.",
+      );
+    }
+    return agent;
   }
 
   forgetInstruction(
@@ -1653,8 +1687,18 @@ export class AgentPlatformCore {
     readonly agents: number;
     readonly hasOrchestrator: boolean;
   }[] {
-    this.#authorize(actor, "state.read", null);
-    return this.#store.listProjects().map((project) => {
+    // A project orchestrator reads the other projects' names to ask them (AP-D077), not their work.
+    const agent = actor.kind === "agent" ? this.#store.getAgentSession(actor.agentSessionId) : null;
+    this.#authorize(
+      actor,
+      "state.read",
+      agent?.role === "project-orchestrator" ? agent.projectId : null,
+    );
+    // Naru's worktrees are a project's work places, not projects to ask.
+    const projects = this.#store
+      .listProjects()
+      .filter((project) => this.#store.getWorktree(project.id) === null);
+    return projects.map((project) => {
       const agents = this.#store.listAgentSessions(project.id);
       return {
         projectId: project.id,
@@ -1704,6 +1748,26 @@ export class AgentPlatformCore {
    * Who receives an instruction (AP-D034): the agent for agent scope, the task's assignee for task
    * scope, the project's lead orchestrator for project scope and main orchestrators for global scope.
    */
+  /**
+   * An agent's request to a project that has no orchestrator left to take it (AP-D077): the
+   * project, and the runtime of the agent that asked, for the one Naru starts. Naru only.
+   */
+  orchestratorNeededFor(
+    actor: Actor,
+    instructionId: string,
+  ): { readonly projectId: string; readonly runtime: "claude" | "codex" } | null {
+    this.#requireSystem(actor);
+    const instruction = this.#store.getInstruction(instructionId);
+    if (instruction?.scope.kind !== "project" || instruction.author.kind !== "agent") return null;
+    const projectId = instruction.scope.projectId;
+    const staffed = this.#store
+      .listAgentSessions(projectId)
+      .some((agent) => agent.role === "project-orchestrator" && !agent.retiredAt);
+    if (staffed) return null;
+    const author = this.#store.getAgentSession(instruction.author.agentSessionId);
+    return { projectId, runtime: author?.runtime === "codex" ? "codex" : "claude" };
+  }
+
   instructionRecipients(actor: Actor, instructionId: string): AgentSession[] {
     if (actor.kind === "agent") {
       throw new AgentPlatformError("AGENT_ROLE_DENIED", "Only Naru resolves recipients.");
@@ -2532,13 +2596,16 @@ export class AgentPlatformCore {
       input,
       "instruction",
       (events) => {
-        const { goal } = this.#jobWork(input.goalId);
+        const { goal, tasks, delegations } = this.#jobWork(input.goalId);
         if (this.#store.getJobState(goal.id)?.completedAt) {
           throw new AgentPlatformError("AGENT_INVALID_STATE", "Reopen a completed job instead.");
         }
         this.#assertScope(goal.scope);
+        // Words go to the job's own orchestrator; naming another project's orchestrator that
+        // joined the job sends them to that project instead (AP-D077).
+        const named = this.#namedJobOrchestrator(goal, tasks, delegations, input.verbatim);
         const reply = this.#instruction({
-          scope: goal.scope,
+          scope: named === null ? goal.scope : { kind: "project", projectId: named },
           author: { kind: "human" },
           channel: "naru-ui",
           originUserInstructionId: goal.id,
@@ -2550,6 +2617,51 @@ export class AgentPlatformCore {
       },
       (id) => this.#requireInstruction(id),
     );
+  }
+
+  /** The other projects a job reached through requests (AP-D077), oldest first. */
+  #jobOtherProjects(
+    goal: Instruction,
+    tasks: readonly AgentTask[],
+    delegations: readonly Instruction[],
+  ): string[] {
+    const own = scopeProjectId(goal.scope);
+    const projects = [
+      ...delegations.map((delegation) => scopeProjectId(delegation.scope)),
+      ...tasks.map((task) => task.projectId),
+    ];
+    return [
+      ...new Set(
+        projects.filter(
+          (projectId): projectId is string =>
+            projectId !== null &&
+            projectId !== own &&
+            // A worktree is the project's own work place, not another project.
+            this.#store.getWorktree(projectId) === null,
+        ),
+      ),
+    ];
+  }
+
+  /**
+   * The other project whose orchestrator the person named in words to a job (its name word or
+   * full name), or null. Only orchestrators of projects the job reached count; naming several
+   * leaves the words with the job's own orchestrator.
+   */
+  #namedJobOrchestrator(
+    goal: Instruction,
+    tasks: readonly AgentTask[],
+    delegations: readonly Instruction[],
+    verbatim: string,
+  ): string | null {
+    const text = verbatim.toLowerCase();
+    const named = this.#jobOtherProjects(goal, tasks, delegations).filter((projectId) => {
+      const lead = this.leadProjectOrchestrator(projectId);
+      const word = lead?.nameWord;
+      if (lead === null || lead.retiredAt || word === undefined || word === null) return false;
+      return new RegExp(`(^|[^a-z0-9])${word}([^a-z0-9]|$)`, "u").test(text);
+    });
+    return named.length === 1 ? named[0]! : null;
   }
 
   /**
@@ -2570,8 +2682,25 @@ export class AgentPlatformCore {
     const handoffs = this.#store.listJobHandoffs(goal.id);
     const reports = this.#store.listJobReports(goal.id);
     const recipients = this.#recipients(goal.scope).map((agent) => agent.id);
+    // Other projects the job asked (AP-D077): their requests and orchestrators, whom the person
+    // reaches by name.
+    const own = scopeProjectId(goal.scope);
+    const requests = delegations.filter(
+      (delegation) =>
+        delegation.scope.kind === "project" &&
+        delegation.scope.projectId !== own &&
+        delegation.author.kind === "agent",
+    );
+    const joined = this.#jobOtherProjects(goal, tasks, delegations)
+      .map((projectId) => this.leadProjectOrchestrator(projectId))
+      .filter((agent): agent is AgentSession => agent !== null && !agent.retiredAt)
+      .map((agent) => agent.id);
     const agentIds = new Set([
       ...recipients,
+      ...joined,
+      ...requests.flatMap((request) =>
+        request.author.kind === "agent" ? [request.author.agentSessionId] : [],
+      ),
       ...messages.map((message) => message.authorAgentSessionId),
       ...receipts.map((receipt) => receipt.agentSessionId),
       ...handoffs.flatMap((handoff) =>
@@ -2610,7 +2739,9 @@ export class AgentPlatformCore {
       ),
       receipts,
       handoffReceipts: this.#store.listHandoffReceipts(handoffs.map((handoff) => handoff.id)),
+      requests,
       recipientAgentSessionIds: recipients,
+      joinedAgentSessionIds: joined,
       agents: [...agentIds]
         .map((id) => this.#store.getAgentSession(id))
         .filter((agent): agent is AgentSession => agent !== null),
@@ -4539,8 +4670,12 @@ export interface JobConversation {
   readonly receipts: readonly InstructionReceipt[];
   /** When the person's answers to its requests reached the requesting agents (AP-D074). */
   readonly handoffReceipts: readonly HandoffReceipt[];
+  /** What its orchestrator asked other projects, verbatim, oldest first (AP-D077). */
+  readonly requests: readonly Instruction[];
   /** Who the person's words go to now: the project's orchestrator. */
   readonly recipientAgentSessionIds: readonly string[];
+  /** Other projects' orchestrators that joined the job; the person names them to reach them. */
+  readonly joinedAgentSessionIds: readonly string[];
   /** The agents named above, including cleaned-up ones, for their names. */
   readonly agents: readonly AgentSession[];
 }

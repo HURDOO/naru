@@ -156,6 +156,10 @@ export interface JobConversation {
   readonly receipts: readonly InstructionReceipt[];
   /** Whether the person's answers reached the agents that asked (AP-D074); absent before AP-T30. */
   readonly handoffReceipts?: readonly HandoffReceipt[];
+  /** What its orchestrator asked other projects, verbatim (AP-D077); absent before AP-T28. */
+  readonly requests?: readonly Instruction[];
+  /** Other projects' orchestrators that joined the job; naming one reaches it (AP-D077). */
+  readonly joinedAgentSessionIds?: readonly string[];
   /** Who the person's words go to now: the project's orchestrator. */
   readonly recipientAgentSessionIds: readonly string[];
   /** The agents named above, including cleaned-up ones. */

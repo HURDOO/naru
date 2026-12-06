@@ -421,8 +421,9 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
   ),
   readTool(
     "list_projects",
-    "Main orchestrator only: the user's connected projects with task, handoff and agent counts and " +
-      "whether a project orchestrator is running.",
+    "The person's connected projects (not worktrees) with task, handoff and agent counts and " +
+      "whether a project orchestrator is running. A project orchestrator finds the project to ask " +
+      "here.",
     z.strictObject({}),
     (core, actor) => core.listProjects(actor),
   ),
@@ -459,9 +460,12 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       "(AGENTS.md, CLAUDE.md, Naru's guidance) and standing safety or process lines. Who receives " +
       "it depends on scope_kind: `agent` reaches exactly agent_session_id (use it for a reviewer or " +
       "any agent that is not the task's assignee); `task` reaches the task's assignee only; " +
-      "`project` reaches the project's orchestrator. Arguments that do not belong to the scope are " +
-      "rejected. An agent that is not running is started again to receive it. Fails with " +
-      "AGENT_HELD_BY_HUMAN while a human works directly with the target agent.",
+      "`project` reaches the project's orchestrator. A project orchestrator asks another project " +
+      "with scope_kind `project` and that project's id, citing the job's goal: the request becomes " +
+      "part of that job and that project's orchestrator (started if there is none) joins its " +
+      "conversation. Arguments that do not belong to the scope are rejected. An agent that is not " +
+      "running is started again to receive it. Fails with AGENT_HELD_BY_HUMAN while a human works " +
+      "directly with the target agent.",
     z.strictObject({
       scope_kind: z.enum(["project", "task", "agent"]),
       project_id: Id,

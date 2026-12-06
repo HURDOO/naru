@@ -106,6 +106,13 @@ const ROLES: Readonly<Record<Exclude<AgentRole, "main-orchestrator">, string>> =
   assignee only, so give a reviewer its work with agent scope. \`start_run\` records an attempt;
   \`list_agents\` and \`get_task_detail\` follow them; \`interrupt_agent\` stops a turn that went
   wrong.
+- When a job needs work in another project, ask that project with \`delegate\`: project scope,
+  its \`project_id\` from \`list_projects\` and the job's goal as origin. The request becomes part
+  of this job: that project's orchestrator joins this job's conversation and tells its piece
+  there. You still report the whole job.
+- A request from another project's orchestrator is part of that project's job: plan your piece
+  first, and talk in that job's conversation (\`job_id\` is its goal). That orchestrator reports the
+  job.
 - Parallel code work gets its own branch with \`create_worktree\`; pass that \`task_id\` to its
   worker and reviewer so they start there and share the job's workspace. \`merge_task\` integrates
   once \`get_merge_gate\` is open; on a conflict, have the worker merge the project branch into the

@@ -745,3 +745,23 @@ sandbox(stand-in Claude SDK와 stand-in Claude TUI)에서 `.local/ap-t22/agent-p
 
 - 못 본 것: 실제 Host 재시작으로 터미널이 끊기는 것. sandbox에서는 터미널의 셸을 끝내 같은 상태(`failed`)를 만들었다.
   Host 재시작에서는 `unknown`이 되고 같은 경로로 깨운다(단위 테스트).
+
+# AP-T28 둘째 항목 검증: 다른 프로젝트에 한 부탁 (AP-D077)
+
+- 날짜: 2026-12-07. 격리 UI sandbox와 Playwright Chromium이다. sample과 docs-site 두 프로젝트를 연결하고, sample에
+  `HELP` 목표를 맡겼다. 대역 오케스트레이터는 `list_projects`로 docs-site를 찾아 그 일의 목표를 인용해 부탁한다.
+  docs-site에는 오케스트레이터가 없었다.
+
+| 항목                                                                                              | 근거                                | 상태     |
+| ------------------------------------------------------------------------------------------------- | ----------------------------------- | -------- |
+| 대화에 부탁이 sample 오케스트레이터 이름으로 "docs-site에 부탁"과 원문으로 보임                   | 1440 화면                           | **PASS** |
+| Naru가 docs-site 오케스트레이터를 띄웠고, 그 오케스트레이터가 같은 대화에서 "받았습니다"를 말함   | 같은 흐름                           | **PASS** |
+| 대화 머리에 sample과 docs-site 두 프로젝트, 새 맡긴 일은 생기지 않음                              | 같은 흐름, `agent-job-conversation` | **PASS** |
+| 입력창 안내가 부를 이름을 알려 주고, 그 이름을 쓰는 동안 "docs-site-…에게 갑니다"로 바뀜          | 같은 흐름                           | **PASS** |
+| 이름을 부른 말은 docs-site 오케스트레이터가 읽고(읽음 표시) 같은 대화에서 답함                    | 같은 흐름                           | **PASS** |
+| 768·360px 가로 넘침 0                                                                             | 화면 두 크기                        | **PASS** |
+| 자기 일이 아닌 목표 인용, worktree, 작업자의 부탁은 거부                                          | `agent-job-conversation.test.ts`    | **PASS** |
+| 오케스트레이터가 없는 프로젝트에 두 번 부탁해도 하나만, 부탁한 쪽 runtime으로 띄움                | `agent-runtime-supervisor.test.ts`  | **PASS** |
+| 이름 판단: 단어 경계, 전체 이름, 둘을 부르면 원래 오케스트레이터                                  | `job-conversation.test.ts`          | **PASS** |
+| 프로젝트 오케스트레이터는 프로젝트 이름을 읽고 작업자는 못 읽음, worktree는 목록에서 빠짐         | `agent-platform-core.test.ts` 등    | **PASS** |
+| format, lint, typecheck, vitest 전체(1212 통과, 7 skip), build, 재시작을 넣은 fake 인수 전체 통과 | 명령 결과                           | **PASS** |

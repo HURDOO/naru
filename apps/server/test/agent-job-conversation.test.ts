@@ -406,6 +406,148 @@ describe("a worker's own report (AP-D057)", () => {
   });
 });
 
+describe("asking another project (AP-D077)", () => {
+  const ask = (f: ReturnType<typeof fixture>, goalId: string, actor = f.orchestrator) =>
+    f.core.delegate(f.ctx(agent(actor)), {
+      scope: { kind: "project", projectId: f.shop.id },
+      verbatim: "태그 목록 API를 만들어 주세요",
+      originUserInstructionId: goalId,
+    });
+
+  it("makes another project's help part of the same job and conversation", () => {
+    const f = fixture();
+    const goal = f.give("태그 페이지를 만들어 줘");
+    const request = ask(f, goal.id);
+    // The other project's orchestrator gets it with the person's words it serves.
+    const work = f.core.getDelegatedWork(agent(f.shopOrchestrator));
+    expect(work.instructions.map((item) => item.id)).toContain(request.id);
+    expect(work.origins.map((item) => item.verbatim)).toContain("태그 페이지를 만들어 줘");
+    // It speaks in that job's conversation; no second job appears.
+    f.core.postJobMessage(f.ctx(agent(f.shopOrchestrator)), {
+      goalId: goal.id,
+      text: "받았습니다. 태그 목록 API를 계획부터 올리겠습니다.",
+    });
+    const conversation = f.core.getJobConversation(HUMAN, goal.id);
+    expect(conversation.job.projectIds).toEqual([f.blog.id, f.shop.id]);
+    expect(conversation.requests.map((item) => item.verbatim)).toEqual([
+      "태그 목록 API를 만들어 주세요",
+    ]);
+    expect(conversation.recipientAgentSessionIds).toEqual([f.orchestrator]);
+    expect(conversation.joinedAgentSessionIds).toEqual([f.shopOrchestrator]);
+    expect(conversation.messages.map((message) => message.authorAgentSessionId)).toEqual([
+      f.shopOrchestrator,
+    ]);
+    expect(f.core.listJobs(HUMAN).map((job) => job.goal.id)).toEqual([goal.id]);
+  });
+
+  it("sends the person's words to the orchestrator they name, else to the job's own", () => {
+    const f = fixture();
+    const goal = f.give("태그 페이지를 만들어 줘");
+    ask(f, goal.id);
+    const word = f.core.getAgentSession(HUMAN, f.shopOrchestrator).nameWord!;
+    const named = f.core.replyInJob(f.ctx(HUMAN), {
+      goalId: goal.id,
+      verbatim: `${word}야 엔드포인트는 /api/tags로 해 줘`,
+    });
+    expect(named.scope).toEqual({ kind: "project", projectId: f.shop.id });
+    expect(named.originUserInstructionId).toBe(goal.id);
+    expect(f.core.instructionRecipients(SYSTEM, named.id).map((item) => item.id)).toEqual([
+      f.shopOrchestrator,
+    ]);
+    const plain = f.core.replyInJob(f.ctx(HUMAN), {
+      goalId: goal.id,
+      verbatim: "디자인은 지금처럼",
+    });
+    expect(plain.scope).toEqual({ kind: "project", projectId: f.blog.id });
+    // Both words belong to the job's one conversation.
+    expect(f.core.getJobConversation(HUMAN, goal.id).words.map((item) => item.id)).toEqual([
+      goal.id,
+      named.id,
+      plain.id,
+    ]);
+  });
+
+  it("asks only for the asker's own open jobs, never a worktree, and only as an orchestrator", () => {
+    const f = fixture();
+    const goal = f.give("태그 페이지를 만들어 줘");
+    const shopGoal = f.core.createHumanInstruction(f.ctx(HUMAN), {
+      scope: { kind: "project", projectId: f.shop.id },
+      verbatim: "결제를 고쳐 줘",
+    });
+    expectCode(
+      () =>
+        f.core.delegate(f.ctx(agent(f.orchestrator)), {
+          scope: { kind: "project", projectId: f.shop.id },
+          verbatim: "결제도 봐 주세요",
+          originUserInstructionId: shopGoal.id,
+        }),
+      "AGENT_SCOPE_DENIED",
+    );
+    // A worker gives no work to anyone.
+    expectCode(() => ask(f, goal.id, f.worker), "AGENT_ROLE_DENIED");
+    const worktree = f.repository.createProject(
+      "/tmp/naru-conversation-shop-wt",
+      "shop-wt",
+      undefined,
+      {
+        panes: false,
+      },
+    );
+    f.repository.agentPlatform.insertWorktree({
+      projectId: worktree.id,
+      parentProjectId: f.shop.id,
+      taskId: f.core.createTask(f.ctx(agent(f.shopOrchestrator)), {
+        projectId: f.shop.id,
+        title: "결제",
+        purpose: "",
+        completionCriteria: ["done"],
+        originInstructionId: shopGoal.id,
+      }).id,
+      branch: "naru/pay",
+      createdByAgentSessionId: f.shopOrchestrator,
+      createdAt: new Date().toISOString(),
+    });
+    expectCode(
+      () =>
+        f.core.delegate(f.ctx(agent(f.orchestrator)), {
+          scope: { kind: "project", projectId: worktree.id },
+          verbatim: "여기서 해 주세요",
+          originUserInstructionId: goal.id,
+        }),
+      "AGENT_INVALID_REFERENCE",
+    );
+    // The projects it can ask: connected projects, not worktrees.
+    const projects = AGENT_TOOLS.find((tool) => tool.name === "list_projects")!.run(
+      f.core,
+      agent(f.orchestrator),
+      {},
+      undefined,
+    ) as Promise<{ name: string }[]> | { name: string }[];
+    return Promise.resolve(projects).then((list) =>
+      expect(list.map((project) => project.name)).toEqual(["blog", "shop"]),
+    );
+  });
+
+  it("says which project needs an orchestrator Naru starts, with the asker's runtime", () => {
+    const f = fixture();
+    const docs = f.repository.createProject("/tmp/naru-conversation-docs", "docs");
+    const goal = f.give("문서 사이트도 갱신해 줘");
+    const request = f.core.delegate(f.ctx(agent(f.orchestrator)), {
+      scope: { kind: "project", projectId: docs.id },
+      verbatim: "태그 문서를 써 주세요",
+      originUserInstructionId: goal.id,
+    });
+    expect(f.core.orchestratorNeededFor(SYSTEM, request.id)).toEqual({
+      projectId: docs.id,
+      runtime: "claude",
+    });
+    f.register(docs.id, "project-orchestrator");
+    expect(f.core.orchestratorNeededFor(SYSTEM, request.id)).toBeNull();
+    // Within its own project there is always one: it is the asker.
+    expect(f.core.orchestratorNeededFor(SYSTEM, goal.id)).toBeNull();
+  });
+});
+
 describe("job conversation migration (v28)", () => {
   it("names existing agents, unique among the live ones, and adds the conversation tables", () => {
     const database = new Database(":memory:");

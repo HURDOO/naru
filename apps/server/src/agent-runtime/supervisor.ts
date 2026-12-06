@@ -164,8 +164,38 @@ export class ManagedAgentSupervisor implements RuntimeChannelHandlers, Orchestra
           for (const agent of this.#core.instructionRecipients(SYSTEM, event.subjectId)) {
             this.#relaunchIfDown(agent);
           }
+          // Another project asked for help and has no orchestrator: start one to take it (AP-D077).
+          const needed = this.#core.orchestratorNeededFor(SYSTEM, event.subjectId);
+          if (needed !== null) void this.#startProjectOrchestrator(needed);
         })
       : () => undefined;
+  }
+
+  /** Projects whose orchestrator Naru is starting, so two requests start one. */
+  readonly #startingOrchestrators = new Set<string>();
+
+  async #startProjectOrchestrator(needed: {
+    readonly projectId: string;
+    readonly runtime: "claude" | "codex";
+  }): Promise<void> {
+    if (this.#startingOrchestrators.has(needed.projectId)) return;
+    this.#startingOrchestrators.add(needed.projectId);
+    try {
+      const agent = this.#core.registerAgentSession(
+        { actor: SYSTEM, idempotencyKey: randomUUID() },
+        {
+          projectId: needed.projectId,
+          role: "project-orchestrator",
+          runtime: needed.runtime,
+          native: false,
+          observation: "transcript",
+          conversationWriter: "orchestrator",
+        },
+      );
+      await this.launch(agent.id).catch(() => undefined); // a failed launch marks it failed
+    } finally {
+      this.#startingOrchestrators.delete(needed.projectId);
+    }
   }
 
   useWakeups(wakeups: OrchestratorWakeups): void {

@@ -104,16 +104,18 @@ describe("Agent Platform core", () => {
     ).toContain(goal);
   });
 
-  it("lists the connected projects for the main orchestrator only, without paths (A02)", () => {
+  it("lists the connected projects for orchestrators, without paths (A02, AP-D077)", () => {
     const fixture = platform();
-    const { main, orchestrator } = fixture.team();
+    const { main, orchestrator, worker } = fixture.team();
     fixture.repository.createProject("/tmp/naru-second-project", "second");
     const listed = fixture.core.listProjects(agent(main));
     expect(listed.map((project) => project.name)).toEqual(["agent-project", "second"]);
     expect(listed[0]).toMatchObject({ hasOrchestrator: true, agents: 3 });
     expect(listed[1]).toMatchObject({ hasOrchestrator: false, agents: 0, tasks: 0 });
     expect(JSON.stringify(listed)).not.toContain("/tmp/");
-    expectCode(() => fixture.core.listProjects(agent(orchestrator)), "AGENT_SCOPE_DENIED");
+    // A project orchestrator finds the project to ask (AP-D077); a worker asks nobody.
+    expect(fixture.core.listProjects(agent(orchestrator))).toEqual(listed);
+    expectCode(() => fixture.core.listProjects(agent(worker)), "AGENT_SCOPE_DENIED");
   });
 
   it("keeps the latest human instruction in force and forgets text on request", () => {

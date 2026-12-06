@@ -10,6 +10,8 @@
 //   in the job's conversation (AP-D057)
 //   APPROVE: asks the person to allow a command; ASK: asks for a product decision
 //   DEMO: starts a shared process and asks for a manual test; SLOW: a long turn
+//   HELP (project orchestrator): asks another connected project as part of the job, whose
+//   orchestrator (started by Naru) answers in the same conversation (AP-D077)
 //   PASSWORD (project orchestrator): a deploy terminal asking for a password, handed over with
 //   terminal-control, then a dashboard button (security-or-external) (AP-D074)
 //   CHECK: a check request with a checklist and attachments; FIX in a later reply sends its next
@@ -179,12 +181,37 @@ async function understand(options, word) {
       ? [
           `이렇게 이해했습니다: **${withoutKeywords(word.verbatim)}**`,
           "",
-          "- 이 프로젝트 안에서 하고, 다른 프로젝트는 건드리지 않습니다.",
+          word.verbatim.includes("HELP")
+            ? "- 다른 프로젝트의 몫은 그 프로젝트에 이 일의 일부로 부탁합니다."
+            : "- 이 프로젝트 안에서 하고, 다른 프로젝트는 건드리지 않습니다.",
           "- 계획을 먼저 세워 이 대화에 올리겠습니다.",
         ].join("\n")
       : `말씀하신 것을 이 일에 반영하겠습니다: “${withoutKeywords(word.verbatim)}”`;
   think("사람의 말을 내 말로 다시 적고, 가정한 것을 밝힌다.");
   await act(options, "post_job_message", { job_id: jobId, text });
+}
+
+/** AP-D077: the job needs another connected project; ask it as part of this job. */
+async function askAnotherProject(options, goal) {
+  const projects = (await act(options, "list_projects", {})) ?? [];
+  const other = (Array.isArray(projects) ? projects : []).find(
+    (project) => project.projectId !== goal.scope.projectId,
+  );
+  if (other === undefined) {
+    answer("부탁할 다른 프로젝트가 연결되어 있지 않습니다.");
+    return;
+  }
+  think(`${other.name} 프로젝트의 몫이 있다. 그 프로젝트에 이 일의 일부로 부탁한다.`);
+  await act(options, "delegate", {
+    scope_kind: "project",
+    project_id: other.projectId,
+    verbatim: "태그 문서를 써 주세요. 블로그 태그 페이지와 같은 태그 이름을 씁니다.",
+    origin_user_instruction_id: goal.id,
+  });
+  await act(options, "post_job_message", {
+    job_id: goal.id,
+    text: `${other.name} 프로젝트에 태그 문서를 부탁했습니다. 그쪽 오케스트레이터가 이 대화에서 답합니다.`,
+  });
 }
 
 /**
@@ -548,6 +575,34 @@ export function query({ prompt, options }) {
       if (personal) await understand(options, latest);
       if (role === "project-orchestrator" && reportRequests.length > 0) {
         for (const goalId of reportRequests) await reportJob(options, goalId);
+      } else if (
+        role === "project-orchestrator" &&
+        latest?.author.kind === "agent" &&
+        latest.scope.kind === "project" &&
+        origin !== undefined &&
+        origin.id !== latest.id &&
+        origin.scope.projectId !== latest.scope.projectId
+      ) {
+        // AP-D077: another project's orchestrator asked; it answers in that job's conversation.
+        think(
+          "다른 프로젝트의 오케스트레이터가 부탁했다. 그 일의 대화에서 받았다고 말하고 계획부터.",
+        );
+        await act(options, "post_job_message", {
+          job_id: origin.id,
+          text: [
+            `받았습니다: **${withoutKeywords(latest.verbatim)}**`,
+            "",
+            "- 제 프로젝트에서 할 몫만 맡습니다.",
+            "- 계획을 먼저 이 대화에 올리겠습니다.",
+          ].join("\n"),
+        });
+      } else if (
+        role === "project-orchestrator" &&
+        goal.includes("HELP") &&
+        latest?.author.kind === "human" &&
+        latest.originUserInstructionId === null
+      ) {
+        await askAnotherProject(options, latest);
       } else if (role === "project-orchestrator" && goal.includes("PASSWORD")) {
         await handsNeeded(
           options,

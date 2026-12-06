@@ -577,3 +577,22 @@ AP-T17의 목록·상세 카드 화면을 Figma 시안 v1 구조로 바꿨다. �
   다시 답하면 `AGENT_INVALID_STATE`다.
 - 재시작 뒤 runner: AP-D042로 다시 띄운 Claude runner는, 다시 열 대화에 저장된 것이 없으면(`resumableRef`) SDK
   `sessionId`로 같은 id의 새 대화를 시작하고 곧바로 `conversation-ready`를 보낸다. 다른 id는 여전히 실패로 본다.
+
+### 6.6.8 다른 프로젝트에 한 부탁 (AP-T28, AP-D077)
+
+- 부탁: Core `delegate`에서 프로젝트 오케스트레이터가 자기 프로젝트가 아닌 프로젝트 범위를 주면 부탁이다
+  (`#askingAnotherProject`). 권한은 자기 프로젝트로 본다.
+  - 인용한 사람 지시의 일(`#jobGoalOf`)이 자기 프로젝트에 닿아야 한다(`#jobTouches`). 닿지 않으면
+    `AGENT_SCOPE_DENIED`, 완료한 일이면 `AGENT_INVALID_STATE`다.
+  - Naru가 만든 worktree는 거부한다(`AGENT_INVALID_REFERENCE`).
+  - 부탁은 받는 프로젝트 범위의 에이전트 지시라서 그 프로젝트의 lead 오케스트레이터가 받는다. 일의 위임 목록에
+    들어가 그 프로젝트가 그 일에 닿는다. 그래서 받은 오케스트레이터는 `postJobMessage`로 그 일의 대화에 말할 수 있다.
+- 오케스트레이터 띄우기: `ManagedAgentSupervisor`가 에이전트의 `instruction.created`마다 Core
+  `orchestratorNeededFor`(Naru만)를 묻는다. 받는 프로젝트에 정리되지 않은 오케스트레이터가 없으면 부탁한 에이전트의
+  runtime으로 하나 등록하고 띄운다. 같은 프로젝트를 동시에 두 번 띄우지 않는다.
+- 사람의 말: `replyInJob`은 그 일에 닿은 다른 프로젝트의 lead 오케스트레이터 중 이름 단어(전체 이름 포함)를 정확히
+  하나 부르면 그 프로젝트 범위로 남긴다(`#namedJobOrchestrator`). 그 밖에는 일의 프로젝트 범위다. web
+  `namedOrchestrator`가 같은 규칙으로 입력창 안내와 깨울 에이전트를 정한다.
+- 대화: `getJobConversation`의 `requests`(다른 프로젝트 범위의 에이전트 위임)와 `joinedAgentSessionIds`(그 프로젝트들의
+  lead 오케스트레이터). web은 `request` 항목("○○에 부탁")으로 보이고, 기다림 표시를 끝내지 않는다.
+- `list_projects`: 프로젝트 오케스트레이터도 읽는다(이름, id, 개수, 오케스트레이터 여부). Naru의 worktree는 뺀다.

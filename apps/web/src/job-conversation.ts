@@ -51,6 +51,14 @@ export type ConversationItem =
       readonly decisions: readonly Handoff[];
     }
   | {
+      /** The job's orchestrator asked another project, verbatim (AP-D077). */
+      readonly kind: "request";
+      readonly key: string;
+      readonly at: string;
+      readonly request: Instruction;
+      readonly projectId: string;
+    }
+  | {
       /** The project changed outside the job's agents' turns (AP-D071), as Naru saw it in git. */
       readonly kind: "outside";
       readonly key: string;
@@ -75,6 +83,7 @@ export function conversationItems(conversation: JobConversation): ConversationIt
   );
   const orchestrators = new Set([
     ...conversation.recipientAgentSessionIds,
+    ...(conversation.joinedAgentSessionIds ?? []),
     ...conversation.agents.filter(isOrchestrator).map((agent) => agent.id),
   ]);
   const items: ConversationItem[] = [
@@ -118,6 +127,19 @@ export function conversationItems(conversation: JobConversation): ConversationIt
         (id) => handoffs.find((handoff) => handoff.id === id) ?? [],
       ),
     })),
+    ...(conversation.requests ?? []).flatMap((request): ConversationItem[] =>
+      request.scope.kind === "project"
+        ? [
+            {
+              kind: "request",
+              key: `request:${request.id}`,
+              at: request.createdAt,
+              request,
+              projectId: request.scope.projectId,
+            },
+          ]
+        : [],
+    ),
     ...(conversation.outsideChanges ?? []).map(outsideChange),
   ];
   // Stable: at the same instant the person's word comes before the answer to it.
@@ -165,14 +187,35 @@ function isOrchestrator(agent: AgentSession): boolean {
 }
 
 /**
+ * The other project's orchestrator the person names in their words (its word or whole name), as
+ * Naru routes them (AP-D077); undefined when none or several are named.
+ */
+export function namedOrchestrator(
+  text: string,
+  joined: readonly AgentSession[],
+): AgentSession | undefined {
+  const lower = text.toLowerCase();
+  const named = joined.filter((agent) => {
+    const word = agent.nameWord;
+    return (
+      typeof word === "string" &&
+      word !== "" &&
+      new RegExp(`(^|[^a-z0-9])${word}([^a-z0-9]|$)`, "u").test(lower)
+    );
+  });
+  return named.length === 1 ? named[0] : undefined;
+}
+
+/**
  * What the person waits for now: nothing when an agent answered their latest word, else how far
  * that word got. The screen says it under the conversation.
  */
 export function awaiting(
   items: readonly ConversationItem[],
 ): { readonly word: Instruction; readonly receipt: WordReceipt } | null {
-  // A change Naru saw in the project answers nobody.
-  const last = items.filter((item) => item.kind !== "outside").at(-1);
+  // A change Naru saw in the project answers nobody; an orchestrator's request to another project
+  // is not an answer to the person either.
+  const last = items.filter((item) => item.kind !== "outside" && item.kind !== "request").at(-1);
   if (last === undefined || last.kind !== "person") return null;
   return { word: last.instruction, receipt: last.receipt };
 }

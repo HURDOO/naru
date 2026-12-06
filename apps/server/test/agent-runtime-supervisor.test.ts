@@ -384,6 +384,63 @@ describe("managed agent supervisor with a real runner process", () => {
     expect(core.getAgentSession(HUMAN, agent).status).toBe("failed");
   });
 
+  it("starts an orchestrator for a project another project asked that has none (AP-D077)", async () => {
+    const repository = new NaruRepository(":memory:");
+    cleanups.push(() => repository.close());
+    const blog = repository.createProject("/tmp/naru-ask-blog", "blog");
+    const docs = repository.createProject("/tmp/naru-ask-docs", "docs");
+    const core = new AgentPlatformCore(repository.agentPlatform);
+    let ordinal = 0;
+    const ctx = (actor: Actor) => ({
+      actor,
+      idempotencyKey: `d2000000-0000-4000-8000-${String(++ordinal).padStart(12, "0")}`,
+    });
+    const asker = core.registerAgentSession(ctx(HUMAN), {
+      projectId: blog.id,
+      role: "project-orchestrator",
+      runtime: "codex",
+      native: false,
+      observation: "transcript",
+      conversationWriter: "orchestrator",
+    }).id;
+    core.updateAgentRuntimeState({ kind: "system" }, { agentSessionId: asker, status: "idle" });
+    const launched: string[] = [];
+    const supervisor = new ManagedAgentSupervisor({
+      core,
+      autoRelaunch: true,
+      launcher: {
+        launch: (agentSessionId) => {
+          launched.push(agentSessionId);
+          return Promise.resolve();
+        },
+        stop: () => Promise.resolve(),
+      },
+      channelSocketPath: "/tmp/naru-unused.sock",
+      planFor: () => {
+        throw new Error("unused");
+      },
+    });
+    cleanups.push(() => supervisor.close());
+    const goal = core.createHumanInstruction(ctx(HUMAN), {
+      scope: { kind: "project", projectId: blog.id },
+      verbatim: "태그 문서도 갱신해 줘",
+    });
+    for (const verbatim of ["태그 문서를 써 주세요", "예시도 넣어 주세요"]) {
+      core.delegate(ctx({ kind: "agent", agentSessionId: asker }), {
+        scope: { kind: "project", projectId: docs.id },
+        verbatim,
+        originUserInstructionId: goal.id,
+      });
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    // One orchestrator for the two requests, with the asker's runtime, started.
+    const started = repository.agentPlatform
+      .listAgentSessions(docs.id)
+      .filter((agent) => agent.role === "project-orchestrator");
+    expect(started.map((agent) => agent.runtime)).toEqual(["codex"]);
+    expect(launched).toEqual([started[0]!.id]);
+  });
+
   it("lets an orchestrator interrupt a worker's turn unless a person holds it", async () => {
     const fixture = setup();
     const naru = await fixture.naru();

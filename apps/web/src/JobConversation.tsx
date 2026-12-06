@@ -19,6 +19,7 @@ import { HumanTurnList } from "./HumanTurns";
 import {
   awaiting,
   conversationItems,
+  namedOrchestrator,
   type ConversationItem,
   type WordReceipt,
 } from "./job-conversation";
@@ -137,6 +138,14 @@ export function JobConversation({
             />
           ) : item.kind === "outside" ? (
             <OutsideChange key={item.key} item={item} />
+          ) : item.kind === "request" ? (
+            <RequestItem
+              key={item.key}
+              item={item}
+              agent={agentOf(
+                item.request.author.kind === "agent" ? item.request.author.agentSessionId : null,
+              )}
+            />
           ) : item.kind === "handoff" ? (
             <HandoffItem
               key={item.key}
@@ -178,7 +187,12 @@ export function JobConversation({
           </button>
         </div>
       ) : (
-        <Reply goalId={job.goal.id} recipient={recipient} onSent={refresh} />
+        <Reply
+          goalId={job.goal.id}
+          recipient={recipient}
+          joined={(conversation.joinedAgentSessionIds ?? []).flatMap((id) => agentOf(id) ?? [])}
+          onSent={refresh}
+        />
       )}
     </div>
   );
@@ -244,6 +258,28 @@ function AgentMessage({
       <Speaker agent={agent} at={at} />
       <div className="ag-conversation-text">
         <SafeMarkdown markdown={text} />
+      </div>
+    </li>
+  );
+}
+
+/**
+ * The job's orchestrator asked another project (AP-D077): what it asked, verbatim, under its name.
+ * That project's orchestrator answers in this same conversation.
+ */
+function RequestItem({
+  item,
+  agent,
+}: {
+  readonly item: Extract<ConversationItem, { kind: "request" }>;
+  readonly agent: AgentSession | undefined;
+}): React.JSX.Element {
+  const app = useAgentApp();
+  return (
+    <li className="ag-turn ag-conversation-message" data-kind="request">
+      <Speaker agent={agent} at={item.at} label={`${app.projectName(item.projectId)}에 부탁`} />
+      <div className="ag-conversation-text">
+        <SafeMarkdown markdown={item.request.verbatim ?? ""} />
       </div>
     </li>
   );
@@ -497,10 +533,13 @@ function WaitingLine({
 function Reply({
   goalId,
   recipient,
+  joined,
   onSent,
 }: {
   readonly goalId: string;
   readonly recipient: AgentSession | undefined;
+  /** Other projects' orchestrators in this job: naming one sends the words there (AP-D077). */
+  readonly joined: readonly AgentSession[];
   readonly onSent: () => void;
 }): React.JSX.Element {
   const app = useAgentApp();
@@ -508,6 +547,8 @@ function Reply({
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLTextAreaElement | null>(null);
   const name = recipient === undefined ? "오케스트레이터" : app.identity(recipient).name;
+  const named = namedOrchestrator(text, joined);
+  const target = named ?? recipient;
   return (
     <form
       className="ag-composer ag-conversation-reply"
@@ -518,8 +559,8 @@ function Reply({
         setBusy(true);
         void app
           .act("이 일에 말을 남겼습니다.", async () => {
-            if (recipient !== undefined && !isLive(recipient) && !recipient.retiredAt) {
-              await app.api.launchAgent(recipient.id);
+            if (target !== undefined && !isLive(target) && !target.retiredAt) {
+              await app.api.launchAgent(target.id);
             }
             await app.api.replyInJob(goalId, verbatim);
           })
@@ -550,7 +591,18 @@ function Reply({
           onKeyDown={submitOnEnter}
         />
         <div className="ag-composer-row">
-          <span className="ag-ask-hint">원문 그대로 이 일의 지시로 남습니다.</span>
+          <span className="ag-ask-hint">
+            {named !== undefined
+              ? `${app.identity(named).name}에게 갑니다.`
+              : joined.length > 0
+                ? `${joined
+                    .map(
+                      (agent) =>
+                        `“${agent.nameWord ?? ""}”라고 부르면 ${app.identity(agent).name}에게`,
+                    )
+                    .join(", ")} 갑니다.`
+                : "원문 그대로 이 일의 지시로 남습니다."}
+          </span>
           <button
             className="ag-send"
             type="submit"
