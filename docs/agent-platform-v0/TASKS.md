@@ -528,9 +528,9 @@ Gateway 계약은 PI-D021(PI-11), 배포 계약은 WV0-D017이다. `docs/TASKS.m
 - [x] 4단계: 배포 도구(WV0-D017)와 격리 환경의 전체 경로 검증. Gateway에서 Vite 개발 서버까지 HTTP와 HMR
       WebSocket을 실제 browser로 확인했다(`pnpm test:e2e:preview`). 2026-12-06, 검증은 validation/web-ui.md의
       AP-T25.
-- [-] 5단계: 운영 Gateway 반영과 테스트 앱 사용. 사용자 승인 경계다. 순서는 primary Gateway upgrade, primary
-  reconfigure(테스트 앱의 `additionalGatewayApps[].previewPorts`), 테스트 앱 reconfigure
-  (`externalGateway.previewPorts`)와 upgrade(DB v27 migration)다. 실기기 browser 확인도 여기서 한다.
+- [x] 5단계: 운영 Gateway 반영과 테스트 앱 사용. 사용자 승인 경계다. 순서는 primary Gateway upgrade, primary
+      reconfigure(테스트 앱의 `additionalGatewayApps[].previewPorts`), 테스트 앱 reconfigure
+      (`externalGateway.previewPorts`)와 upgrade(DB v27 migration)다. 실기기 browser 확인도 여기서 한다.
   - 반영(2026-12-06~07, 단계마다 plan digest로 사용자 승인): primary Gateway를 build `gateway-preview-6ac6221`로
     올렸다(receipt 41, Gateway만 재시작. Host·Naru는 이전 build 그대로). 이 build는 main에서 딴 branch
     `feat/gateway-preview`의 것으로, Gateway와 배포 도구의 미리보기 변경만 담는다. primary의 다음 build 전에
@@ -540,8 +540,9 @@ Gateway 계약은 PI-D021(PI-11), 배포 계약은 WV0-D017이다. `docs/TASKS.m
   - 반영 직후 사용자의 첫 사용에서 화면이 뜨지 않았다. 화면의 304 응답에 `frame-src`가 빠져 있었고, 고쳤다
     (원인과 검사는 validation/web-ui.md의 AP-T25). 2026-12-07 사용자 승인으로 테스트 앱을 build `abb8e3e`로
     올렸다(receipt 22, Naru만 재시작, doctor 25/25).
-  - 남은 것: 로그인한 실제 browser와 실기기에서 테스트 앱의 브라우저 Pane 확인. 기록은 validation/web-ui.md의
-    AP-T25.
+  - 실기기 확인(2026-12-07): 사용자가 Galaxy에서 테스트 앱의 브라우저 Pane으로 이 컴퓨터의 개발 서버를 열어
+    확인했다("지금 갤럭시인데 잘 된다"). 기록은 validation/web-ui.md의 AP-T25. Safari·Firefox와 운영 `/naru`
+    반영은 이 단계의 범위가 아니다.
 - 후속: 외부 사이트를 Pane에서 열기(AP-D054 "외부 사이트는 후속 작업").
 - 후속: 미리보기 port를 바꾸는 reconfigure 뒤에도 service worker가 보관한 화면이 새 목록을 쓰게 하기. port 수를
   늘리기 전에 한다.

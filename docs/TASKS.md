@@ -861,9 +861,10 @@ ownership과 integration gate를 지킨다.
   - 허용된 local/dev URL과 외부 URL의 경계를 명시하고, Naru 인증 cookie·WebSocket·host shell 권한이 임의 페이지로 새지 않는다.
   - iframe/webview 선택, CSP·sandbox·download·popup·clipboard·permission 정책을 문서화하고 사용자 승인 경계를 유지한다.
   - Pane 전환·reload·재접속·좁은 화면·오류/차단/빈 상태를 검증하며 terminal runtime과 독립적으로 동작한다.
-- 현재 상태(2026-12-06): 첫 범위(이 컴퓨터의 개발 서버)를 `upgrade/orchestration`에서 진행 중이다. 격리 설계는
-  `docs/agent-platform-v0/DECISIONS.md` AP-D054와 `docs/private-ingress-v0/DECISIONS.md` PI-D021, 진행 상태는
-  `docs/agent-platform-v0/TASKS.md` AP-T25에서 관리한다. 외부 페이지는 후속 범위다.
+- 현재 상태(2026-12-07): 첫 범위(이 컴퓨터의 개발 서버)를 `upgrade/orchestration`에서 만들어 테스트 앱에
+  반영했고 사용자가 실기기에서 확인했다. 격리 설계는 `docs/agent-platform-v0/DECISIONS.md` AP-D054와
+  `docs/private-ingress-v0/DECISIONS.md` PI-D021, 진행 기록은 `docs/agent-platform-v0/TASKS.md` AP-T25에 있다.
+  운영 `/naru` 반영과 외부 페이지는 후속 범위다.
 - 출처: Naru 공개 저장소 전환 전 legacy `editor` 저장소 TASKS의 정의를 옮겼다(2026-10-10). 선행 조건의 T 번호는 당시 기준이다.
 
 ### 기타 backlog

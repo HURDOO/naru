@@ -622,9 +622,9 @@ sandbox(stand-in Claude SDK와 stand-in Claude TUI)에서 `.local/ap-t22/agent-p
 | 미리보기 port: 인증서 검증 통과, ticket 없이·가짜 ticket으로 401, 응답에 cookie 없음                        | 이 컴퓨터에서 `curl`                | **PASS** |
 | canonical 출입구: 로그인 없는 ticket 요청 403, `Sec-Fetch-Site: same-site` 하위 요청 403, 페이지 이동은 303 | 같은 방법                           | **PASS** |
 
-- 로그인한 browser에서의 확인은 하지 못했다. 자동화에 쓸 수 있던 Chrome이 Gateway에 로그인되어 있지 않았고,
-  passkey 로그인은 사람이 한다. 따라서 ticket 발급부터 개발 서버까지의 경로와 실제 LAN 기기의 source admission은
-  운영에서 아직 확인하지 않았다.
+- 로그인한 browser에서의 확인은 자동화로 하지 못했다. 자동화에 쓸 수 있던 Chrome이 Gateway에 로그인되어 있지
+  않았고, passkey 로그인은 사람이 한다. ticket 발급부터 개발 서버까지의 경로와 실제 기기의 source admission은
+  아래 사용자 확인으로 대신한다.
 - 테스트 앱 upgrade는 Host 파일이 이전 build와 같은데도 Host까지 재시작했다. Host가 실행하는 Naru 쪽
   launcher·hook의 module graph가 바뀌면 배포 도구가 Host를 대상에 넣기 때문이다.
 - 반영 직후 사용자가 테스트 앱에서 브라우저 Pane을 열었으나 화면이 뜨지 않았다(2026-12-07). Naru는 자리를
@@ -636,6 +636,10 @@ sandbox(stand-in Claude SDK와 stand-in Claude TUI)에서 `.local/ap-t22/agent-p
   `browser-pane.spec.ts`(Gateway를 거친 304)다.
 - 격리 환경의 browser 검사가 이것을 잡지 못한 이유: fixture 인증서를 무시하고 여는 browser는 응답을 보관하지
   않아 화면을 늘 새로 받는다. 그래서 304는 요청을 직접 만들어 검사한다.
+- 수정본(build `abb8e3e`)을 테스트 앱에 올린 뒤 사용자가 Galaxy에서 브라우저 Pane으로 이 컴퓨터의 Vite 개발
+  서버를 열어 동작을 확인했다(2026-12-07, "지금 갤럭시인데 잘 된다"). 같은 시간대의 로그: 미리보기 자리 요청
+  17건이 모두 200(40초마다의 임대 갱신 포함), 화면의 304가 한 번 있었고 그 뒤에도 갱신이 이어졌으며, Gateway의
+  미리보기 거부는 없었다. browser 종류와 화면 크기는 기록하지 않았다. Safari·Firefox는 확인하지 않았다.
 - 남은 한계: service worker는 설치 때 받은 `/index.html`의 정책으로 화면을 연다. web build가 그대로인 채
   reconfigure로 미리보기 port만 바꾸면, service worker가 화면을 여는 browser에서는 옛 목록이 남는다. port 수를
   바꾸기 전에 다룬다(AP-T25 후속).
