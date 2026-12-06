@@ -14,6 +14,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -76,9 +77,10 @@ interface TerminalPaneProps {
   cover?: ReactNode;
   /**
    * Shown above the terminal, which stays usable below it: what the Pane's agent proposed to hand
-   * over to Naru, for the person to send, edit or drop (AP-D075).
+   * over to Naru, for the person to send, edit or drop (AP-D075), and what other conversations
+   * said to it, for the person to put in its input (AP-D080).
    */
-  banner?: ReactNode;
+  banner?: PaneBanner;
   /**
    * Naru starts new runtimes in this Pane on its own (an agent's runner and TUI, AP-D011): attach
    * to the next one when the Pane runs again, without a reload.
@@ -133,6 +135,24 @@ interface TransientFocusIntent {
 
 // Reserve the two six-character bracketed-paste markers within terminal.input's 64 KiB contract.
 const MAX_TERMINAL_PASTE_CHARACTERS = 64 * 1_024 - 12;
+
+/** The Pane's input as a bar above it may use: paste text, never pressing Enter (AP-D080). */
+export interface PaneInput {
+  /** Pastes into the input; the reason it could not, or null when it did. */
+  put(text: string): string | null;
+}
+
+export type PaneBanner = ReactNode | ((input: PaneInput) => ReactNode);
+
+function PaneBannerSlot({
+  banner,
+  input,
+}: {
+  readonly banner: PaneBanner;
+  readonly input: PaneInput;
+}): React.JSX.Element {
+  return <>{typeof banner === "function" ? banner(input) : banner}</>;
+}
 
 let nextTerminalInstanceId = 1;
 
@@ -402,6 +422,34 @@ export function TerminalPane({
       });
     }
   };
+
+  // A bar above the Pane puts text in its input the way the person's paste would, under the same
+  // control checks, and never presses Enter (AP-D080).
+  const putIntoInput = useCallback(
+    (text: string): string | null => {
+      const connectionNow = connectionRef.current;
+      const statusNow = connectionNow?.status();
+      if (
+        !controlAllowedRef.current ||
+        statusNow?.state !== "active" ||
+        statusNow.surfaceRole !== "controller" ||
+        connectionNow?.paneControl(pane.id)?.role !== "controller"
+      ) {
+        return "현재 화면은 이 Pane을 제어할 수 없습니다.";
+      }
+      if (text.length > MAX_TERMINAL_PASTE_CHARACTERS) {
+        return "넣을 글은 65,524자 이하여야 합니다.";
+      }
+      const terminal = terminalRef.current;
+      if (!terminal) return "터미널 연결이 준비된 뒤 다시 넣어 주세요.";
+      clearMobileModifiers();
+      terminal.paste(text);
+      terminal.focus();
+      return null;
+    },
+    [clearMobileModifiers, pane.id],
+  );
+  const paneInput = useMemo<PaneInput>(() => ({ put: putIntoInput }), [putIntoInput]);
 
   const pasteClipboardIntoTerminal = (): void => {
     if (clipboardReadBusyRef.current) return;
@@ -1821,7 +1869,7 @@ export function TerminalPane({
         Alt와 특수키 도구 및 한글 보조 입력을 사용할 수 있습니다. 출력을 길게 누르거나 선택 도구로
         범위를 지정한 뒤 복사하거나 클립보드 내용을 붙여넣을 수 있습니다.
       </p>
-      {!covered && banner}
+      {!covered && <PaneBannerSlot banner={banner} input={paneInput} />}
       <div className="pane-body">
         <div
           className={`terminal-host ${controlsPane ? "is-controller" : "is-observer"}`}

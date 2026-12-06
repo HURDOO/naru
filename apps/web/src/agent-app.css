@@ -1690,6 +1690,63 @@ button.ag-chip:hover:not(:disabled) {
   color: var(--muted);
 }
 
+/* 대화 지도 (AP-D080): a conversation's one-line role, work place and what waits for it. */
+.ag-map-item {
+  display: flex;
+  flex-direction: column;
+}
+
+.ag-map-details {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+  /* Under the name: the row's padding, the avatar and the gap. */
+  padding: 0 10px 8px 50px;
+  font-size: 12px;
+}
+
+.ag-map-details p {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin: 0;
+}
+
+.ag-map-role {
+  color: var(--text);
+}
+
+.ag-map-place {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.ag-map-waiting {
+  color: var(--ag-amber);
+  font-weight: 600;
+}
+
+.ag-map-role-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ag-map-role-form input {
+  min-width: 0;
+  flex: 1 1 160px;
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--bg);
+  font: inherit;
+  font-size: 13px;
+}
+
 .ag-agent-text {
   display: flex;
   min-width: 0;

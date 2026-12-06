@@ -666,3 +666,38 @@ AP-T17의 목록·상세 카드 화면을 Figma 시안 v1 구조로 바꿨다. �
   한국어 문구로 바꾼다.
 - 지침: 요청과 다음 차수에 Naru가 판을 남긴다. 대안은 하나씩 만들어 `stack_draft`로 이름을 붙여 쌓고,
   `product-decision`의 선택지에 `draft_seq`를 붙인다. 고른 판에서 이어서 만든다.
+
+### 6.6.12 대화 지도 (AP-T32, AP-D064, AP-D080)
+
+- 기록: DB v34.
+  - `agent_sessions.role_line`.
+  - `agent_pane_conversations`(Pane마다 이름 단어 unique, 한 줄 역할, Pane이 지워지면 함께 지워짐).
+  - `agent_pane_messages`(받는 Pane, 보낸 이름과 보낸 쪽, 글, `pending`·`put`·`dropped`).
+- 이름: 스토어 `nameNewPaneConversations`가 관리형 세션이 없는 Claude·Codex Pane 가운데 돈 적 있는 것(running,
+  또는 codex·claude session id)에 이름을 붙인다. `#liveNameWords`는 살아 있는 에이전트와 사람이 연 대화의 단어를
+  함께 본다. 그래서 둘 사이에도 단어가 겹치지 않는다.
+- Core:
+  - `listPaneConversations`(사람)는 이름을 붙인 뒤, Pane의 run 상태·활동·제목과 받을 말 수를 준다.
+  - `listConversations(actor, projectId?)`는 에이전트가 읽는 지도다(이름, 종류, 역할, 한 줄 역할, 작업 자리 이름,
+    상태). `conversationMapForPane`은 Pane 도구용이고 자기 이름을 함께 준다.
+  - `setRoleLine`(사람), `setOwnPaneRoleLine`(Pane 도구).
+  - `talkToPane`(관리형, `message.send`, 받는 Pane의 프로젝트 안, idempotent).
+  - `talkFromPane`(Pane 도구): 단어가 살아 있는 에이전트면 `proposeHandover`, 사람이 연 대화면 Pane 말을 만든다.
+  - `listPendingPaneMessages`, `decidePaneMessage`(사람, 한 번만).
+- 도구: MCP `spawn_agent.role_line`, `list_conversations`, `talk_to_pane`. Pane 도구 `set_my_role`,
+  `list_conversations`, 그리고 사람이 연 대화의 이름도 받는 `talk_to_agent`. Pane 모드 MCP 안내는 `[이름] 글` 모양을
+  알린다.
+- 경로:
+  - `GET /api/agent/conversations`
+  - `PUT /api/agent/sessions/:id/role-line`
+  - `PUT /api/agent/conversations/:paneId/role-line`
+  - `GET /api/agent/pane-messages`
+  - `POST /api/agent/pane-messages/:id/put`, `POST /api/agent/pane-messages/:id/drop`
+  - 쓰기는 모두 제어권이 필요하다.
+- web:
+  - `ConversationMap.tsx`가 관제실의 "대화" 칸이다. 에이전트 줄(`AgentRow`)과 사람이 연 대화 줄(누르면 그 Pane을 연다)
+    아래에, 한 줄 역할(적기·고치기), 작업 자리와 브랜치, 미리보기 주소, 받을 말 수를 둔다.
+  - `conversation-map.ts`가 `/api/agent/conversations`·`/api/agent/previews`를 5초마다,
+    `/api/project-groups`(브랜치)를 30초마다 읽는다.
+  - `HandoverBar.tsx`의 `PaneMessageBar`가 받는 Pane 위에 뜬다. `TerminalPane`의 `banner`는 함수일 수 있고,
+    `PaneInput.put`을 받는다. `put`은 붙여넣기와 같은 제어권 검사 뒤 `terminal.paste`만 하고 Enter는 보내지 않는다.

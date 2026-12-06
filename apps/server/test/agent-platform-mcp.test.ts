@@ -203,7 +203,7 @@ describe("Agent Platform socket and MCP bin", () => {
     });
   });
 
-  it("serves the person's own Pane only its three tools over stdio (AP-D075)", async () => {
+  it("serves the person's own Pane only its tools over stdio (AP-D075, AP-D080)", async () => {
     const fixture = await platform();
     const mcp = startMcp(fixture.server.socketPath, fixture.paneToken(), "pane");
     const init = (await mcp.request("initialize", {
@@ -219,6 +219,8 @@ describe("Agent Platform socket and MCP bin", () => {
     expect(listed.result.tools.map((tool) => tool.name)).toEqual([
       "ask_project",
       "talk_to_agent",
+      "set_my_role",
+      "list_conversations",
       "read_results",
     ]);
     const asked = (await mcp.request("tools/call", {

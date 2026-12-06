@@ -184,6 +184,9 @@ export const AgentNameWordSchema = z
   .regex(/^[a-z][a-z0-9]*$/)
   .max(24);
 
+/** A conversation's role in one line (AP-D080), e.g. "배포 준비". */
+export const RoleLineSchema = z.string().trim().min(1).max(80);
+
 export const AgentSessionSchema = z.strictObject({
   id: Id,
   projectId: Id.nullable(),
@@ -212,6 +215,8 @@ export const AgentSessionSchema = z.strictObject({
    * alone names it. Absent before.
    */
   nameWord: AgentNameWordSchema.nullable().optional(),
+  /** What it is for, in one line (AP-D080): written by who started it, edited by the person. */
+  roleLine: RoleLineSchema.nullable().optional(),
   createdAt: Timestamp,
   updatedAt: Timestamp,
 });
@@ -777,6 +782,60 @@ export const SendHandoverRequestSchema = z.strictObject({
   /** The text as the person sends it, edited or not. */
   text: z.string().trim().min(1).max(NARU_AGENT_LIMITS.instructionCharacters),
   idempotencyKey: IdempotencyKeySchema,
+});
+
+/**
+ * A conversation the person opened in a Naru Pane (AP-D080): a Claude or Codex Pane no managed
+ * agent runs in. It gets a name like a managed agent's, unique among both.
+ */
+export const PaneConversationSchema = z.strictObject({
+  paneId: Id,
+  projectId: Id,
+  kind: z.enum(["claude", "codex"]),
+  nameWord: AgentNameWordSchema,
+  /** The Pane's title as the workspace shows it (the person's name for it, if any). */
+  title: z.string().min(1).max(120),
+  roleLine: RoleLineSchema.nullable(),
+  /** The Pane's run: `running` while its terminal is up. */
+  status: z.enum(["stopped", "running", "exited", "error"]),
+  /** What its agent does now, from Naru's activity hooks. */
+  activity: z.enum([
+    "idle",
+    "running",
+    "interaction-required",
+    "completed",
+    "canceled",
+    "server-stopped",
+    "failed",
+  ]),
+  /** Messages sent to it that wait for the person to put them in. */
+  waitingMessages: z.number().int().nonnegative(),
+  createdAt: Timestamp,
+  updatedAt: Timestamp,
+});
+export type PaneConversation = z.infer<typeof PaneConversationSchema>;
+
+/**
+ * Something said to a person-opened conversation by name (AP-D080). It waits over that Pane until
+ * the person puts it in the Pane's input (never sent with Enter by Naru) or drops it.
+ */
+export const PaneMessageSchema = z.strictObject({
+  id: Id,
+  paneId: Id,
+  /** Who said it: a managed agent's or a person-opened conversation's full name. */
+  fromName: z.string().min(1).max(160),
+  fromAgentSessionId: Id.nullable(),
+  fromPaneId: Id.nullable(),
+  text: z.string().trim().min(1).max(NARU_AGENT_LIMITS.instructionCharacters),
+  status: z.enum(["pending", "put", "dropped"]),
+  createdAt: Timestamp,
+  decidedAt: Timestamp.nullable(),
+});
+export type PaneMessage = z.infer<typeof PaneMessageSchema>;
+
+export const SetRoleLineRequestSchema = z.strictObject({
+  /** Null clears it. */
+  roleLine: RoleLineSchema.nullable(),
 });
 
 /**

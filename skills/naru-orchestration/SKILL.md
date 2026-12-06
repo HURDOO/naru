@@ -33,6 +33,10 @@ description: How agents work with Naru - the person's words first, the job's con
   the receiver does not load, and coordination only you know: who does what, what depends on what,
   conditions it cannot find out itself. Leave out what the receiver already loads (AGENTS.md,
   CLAUDE.md, this guidance) and standing safety or process lines.
+- `list_conversations` is the map of your project: its agents and the conversations the person
+  opened in Naru Panes, by name, with what each is for and where it works. Find who works on what
+  there instead of asking the person; say something to one of the person's conversations with
+  `talk_to_pane`.
 
 ## Design changes
 
@@ -93,8 +97,9 @@ description: How agents work with Naru - the person's words first, the job's con
 - Keep the intent contract (`propose_intent_contract`, the person approves it), the plan
   (`create_plan`) and tasks a person can follow (`create_task`, `update_task`): one visible step
   each, with a short title, completion criteria and dependencies.
-- Staff tasks with `spawn_agent` and give work with `delegate`: task scope reaches the task's
-  assignee only, so give a reviewer its work with agent scope. `start_run` records an attempt;
+- Staff tasks with `spawn_agent`, with a `role_line` saying in a few words what it is for, and
+  give work with `delegate`: task scope reaches the task's assignee only, so give a reviewer its
+  work with agent scope. `start_run` records an attempt;
   `list_agents` and `get_task_detail` follow them; `interrupt_agent` stops a turn that went
   wrong.
 - When a job needs work in another project, ask that project with `delegate`: project scope,

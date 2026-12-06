@@ -21,6 +21,8 @@ import {
   type WorkPreview,
   type WorkDraft,
   type PaneHandover,
+  type PaneConversation,
+  type PaneMessage,
   type HandoffReceipt,
   HandoffPayloadSchema,
   HandoffResolutionSchema,
@@ -506,8 +508,8 @@ export class AgentPlatformStore {
         `INSERT INTO agent_sessions (
            id, project_id, role, runtime, runtime_session_ref, parent_agent_session_id, native,
            observation, conversation_writer, human_hold_since, status, pane_id, launch_mode,
-           task_id, work_project_id, name_word, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           task_id, work_project_id, name_word, role_line, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         session.id,
@@ -526,9 +528,17 @@ export class AgentPlatformStore {
         session.taskId ?? null,
         session.workProjectId ?? null,
         session.nameWord ?? null,
+        session.roleLine ?? null,
         session.createdAt,
         session.updatedAt,
       );
+  }
+
+  /** What an agent is for, in one line (AP-D080); null clears it. */
+  setAgentRoleLine(agentSessionId: string, roleLine: string | null, updatedAt: string): void {
+    this.#database
+      .prepare("UPDATE agent_sessions SET role_line = ?, updated_at = ? WHERE id = ?")
+      .run(roleLine, updatedAt, agentSessionId);
   }
 
   /** A word no agent that is not cleaned up has (AP-D070), for a new agent with this id. */
@@ -536,12 +546,14 @@ export class AgentPlatformStore {
     return pickAgentNameWord(agentSessionId, this.#liveNameWords());
   }
 
+  /** Words of agents not cleaned up and of the person's own conversations (AP-D070, AP-D080). */
   #liveNameWords(): Set<string> {
     return new Set(
       this.#database
         .prepare(
           `SELECT name_word FROM agent_sessions
-           WHERE retired_at IS NULL AND name_word IS NOT NULL`,
+           WHERE retired_at IS NULL AND name_word IS NOT NULL
+           UNION SELECT name_word FROM agent_pane_conversations`,
         )
         .pluck()
         .all() as string[],
@@ -1536,6 +1548,134 @@ export class AgentPlatformStore {
       .run(decision.status, decision.text, decision.instructionId, decision.at, id);
   }
 
+  // The person's own conversations (AP-D080) ------------------------------------------------------
+
+  /**
+   * Claude and Codex Panes no managed agent runs in that have run (running, or a conversation to
+   * resume): the conversations the person opened. A project's Codex Pane never started is not one.
+   */
+  #personPaneIds(): string[] {
+    return this.#database
+      .prepare(
+        `SELECT id FROM panes WHERE kind IN ('claude', 'codex')
+         AND id NOT IN (SELECT pane_id FROM agent_sessions WHERE pane_id IS NOT NULL)
+         AND (status = 'running' OR codex_session_id IS NOT NULL OR claude_session_id IS NOT NULL)
+         ORDER BY created_at`,
+      )
+      .pluck()
+      .all() as string[];
+  }
+
+  /**
+   * Names every conversation the person opened that has none yet, each with a word no live agent
+   * or other conversation has. Returns the ones that got a name.
+   */
+  nameNewPaneConversations(at: string): string[] {
+    const named = this.#database
+      .prepare(`SELECT pane_id FROM agent_pane_conversations`)
+      .pluck()
+      .all() as string[];
+    const has = new Set(named);
+    const added: string[] = [];
+    for (const paneId of this.#personPaneIds()) {
+      if (has.has(paneId)) continue;
+      const word = pickAgentNameWord(paneId, this.#liveNameWords());
+      this.#database
+        .prepare(
+          `INSERT INTO agent_pane_conversations (pane_id, name_word, role_line, created_at, updated_at)
+           VALUES (?, ?, NULL, ?, ?)`,
+        )
+        .run(paneId, word, at, at);
+      added.push(paneId);
+    }
+    return added;
+  }
+
+  /** The person's own conversations with their Pane's run and the messages waiting for them. */
+  listPaneConversations(): PaneConversation[] {
+    const rows = this.#database
+      .prepare(
+        `SELECT c.pane_id, p.project_id, p.kind, c.name_word, c.role_line, p.status,
+                COALESCE(p.custom_title, p.title) AS title,
+                p.activity_state, c.created_at, c.updated_at,
+                (SELECT COUNT(*) FROM agent_pane_messages m
+                 WHERE m.pane_id = c.pane_id AND m.status = 'pending') AS waiting
+         FROM agent_pane_conversations c JOIN panes p ON p.id = c.pane_id
+         WHERE p.kind IN ('claude', 'codex')
+           AND p.id NOT IN (SELECT pane_id FROM agent_sessions WHERE pane_id IS NOT NULL)
+         ORDER BY c.created_at`,
+      )
+      .all() as PaneConversationRow[];
+    return rows.map(paneConversationFromRow);
+  }
+
+  getPaneConversation(paneId: string): PaneConversation | null {
+    return (
+      this.listPaneConversations().find((conversation) => conversation.paneId === paneId) ?? null
+    );
+  }
+
+  findPaneConversationByNameWord(word: string): PaneConversation | null {
+    return (
+      this.listPaneConversations().find((conversation) => conversation.nameWord === word) ?? null
+    );
+  }
+
+  setPaneRoleLine(paneId: string, roleLine: string | null, at: string): void {
+    this.#database
+      .prepare(
+        "UPDATE agent_pane_conversations SET role_line = ?, updated_at = ? WHERE pane_id = ?",
+      )
+      .run(roleLine, at, paneId);
+  }
+
+  insertPaneMessage(message: PaneMessage): void {
+    this.#database
+      .prepare(
+        `INSERT INTO agent_pane_messages (
+           id, pane_id, from_name, from_agent_session_id, from_pane_id, text, status, created_at,
+           decided_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        message.id,
+        message.paneId,
+        message.fromName,
+        message.fromAgentSessionId,
+        message.fromPaneId,
+        message.text,
+        message.status,
+        message.createdAt,
+        message.decidedAt,
+      );
+  }
+
+  getPaneMessage(id: string): PaneMessage | null {
+    const row = this.#database.prepare("SELECT * FROM agent_pane_messages WHERE id = ?").get(id) as
+      PaneMessageRow | undefined;
+    return row === undefined ? null : paneMessageFromRow(row);
+  }
+
+  /** Messages waiting over every Pane, oldest first. */
+  listPendingPaneMessages(): PaneMessage[] {
+    return (
+      this.#database
+        .prepare("SELECT * FROM agent_pane_messages WHERE status = 'pending' ORDER BY created_at")
+        .all() as PaneMessageRow[]
+    ).map(paneMessageFromRow);
+  }
+
+  decidePaneMessage(id: string, status: "put" | "dropped", at: string): boolean {
+    return (
+      this.#database
+        .prepare(
+          `UPDATE agent_pane_messages SET status = ?, decided_at = ?
+           WHERE id = ? AND status = 'pending'`,
+        )
+        .run(status, at, id).changes === 1
+    );
+  }
+
   // Work place drafts (AP-D078) ---------------------------------------------------------------
 
   insertDraft(draft: WorkDraft & { readonly tree: string }): void {
@@ -2197,6 +2337,7 @@ interface AgentSessionRow {
   task_id: string | null;
   work_project_id: string | null;
   name_word: string | null;
+  role_line?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -2220,8 +2361,65 @@ function agentSessionFromRow(row: AgentSessionRow): AgentSession {
     taskId: row.task_id,
     workProjectId: row.work_project_id,
     nameWord: row.name_word,
+    ...(row.role_line === null || row.role_line === undefined ? {} : { roleLine: row.role_line }),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+interface PaneConversationRow {
+  pane_id: string;
+  project_id: string;
+  kind: "claude" | "codex";
+  name_word: string;
+  title: string;
+  role_line: string | null;
+  status: PaneConversation["status"];
+  activity_state: PaneConversation["activity"];
+  waiting: number;
+  created_at: string;
+  updated_at: string;
+}
+
+function paneConversationFromRow(row: PaneConversationRow): PaneConversation {
+  return {
+    paneId: row.pane_id,
+    projectId: row.project_id,
+    kind: row.kind,
+    nameWord: row.name_word,
+    title: row.title,
+    roleLine: row.role_line,
+    status: row.status,
+    activity: row.activity_state,
+    waitingMessages: row.waiting,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+interface PaneMessageRow {
+  id: string;
+  pane_id: string;
+  from_name: string;
+  from_agent_session_id: string | null;
+  from_pane_id: string | null;
+  text: string;
+  status: PaneMessage["status"];
+  created_at: string;
+  decided_at: string | null;
+}
+
+function paneMessageFromRow(row: PaneMessageRow): PaneMessage {
+  return {
+    id: row.id,
+    paneId: row.pane_id,
+    fromName: row.from_name,
+    fromAgentSessionId: row.from_agent_session_id,
+    fromPaneId: row.from_pane_id,
+    text: row.text,
+    status: row.status,
+    createdAt: row.created_at,
+    decidedAt: row.decided_at,
   };
 }
 

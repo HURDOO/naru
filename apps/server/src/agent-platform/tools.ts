@@ -14,6 +14,7 @@ import {
   JobReportCheckSchema,
   JobTestStepSchema,
   NARU_AGENT_LIMITS,
+  RoleLineSchema,
   ReviewKindSchema,
   ReviewVerdictSchema,
   type Actor,
@@ -62,6 +63,7 @@ export interface AgentToolRuntime {
         readonly role: AgentSession["role"];
         readonly runtime: "claude" | "codex";
         readonly taskId?: string;
+        readonly roleLine?: string;
       },
     ): Promise<AgentSession>;
     interrupt(actor: Actor, agentSessionId: string): AgentRuntimeState;
@@ -1131,6 +1133,10 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       task_id: Id.optional().describe(
         "The task it will work on or review; it starts in that task's worktree if there is one.",
       ),
+      role_line: RoleLineSchema.optional().describe(
+        "What it is for, in one short line in the person's language (e.g. '로그인 화면 리뷰'). The " +
+          "person and other agents see it beside its name.",
+      ),
     }),
     (core, context, input, runtime) =>
       requireRuntime(runtime, "agents").spawn(context, {
@@ -1138,7 +1144,28 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
         role: input.role,
         runtime: input.runtime,
         ...(input.task_id === undefined ? {} : { taskId: input.task_id }),
+        ...(input.role_line === undefined ? {} : { roleLine: input.role_line }),
       }),
+  ),
+  readTool(
+    "list_conversations",
+    "The conversation map of your project: its agents and the conversations the person opened " +
+      "in Naru Panes, each with its name, one-line role, work place and state. Use a person's " +
+      "conversation's name with talk_to_pane.",
+    z.strictObject({ project_id: Id.optional() }),
+    (core, actor, input) =>
+      core.listConversations(actor, ownProject(core, actor, input.project_id)),
+  ),
+  writeTool(
+    "talk_to_pane",
+    "Say something to a conversation the person opened in a Naru Pane, by its name (the word or " +
+      "project-word, from list_conversations). It waits over that Pane until the person puts it " +
+      "in; its agent answers you by your name.",
+    z.strictObject({
+      pane: Text(80).describe("The conversation's name word or full name."),
+      text: Text(NARU_AGENT_LIMITS.instructionCharacters),
+    }),
+    (core, context, input) => core.talkToPane(context, { pane: input.pane, text: input.text }),
   ),
   readTool(
     "list_agents",

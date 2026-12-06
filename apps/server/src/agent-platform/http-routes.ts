@@ -20,6 +20,7 @@ import {
   SetAgentHoldRequestSchema,
   SetProcessHoldRequestSchema,
   SendHandoverRequestSchema,
+  SetRoleLineRequestSchema,
   type Actor,
   type AgentApprovalDecision,
   type AgentRuntimeState,
@@ -445,6 +446,54 @@ export function registerAgentPlatformRoutes(
     const { id } = IdParamsSchema.parse(request.params);
     IdempotentRequestSchema.parse(request.body);
     return core.dropHandover(HUMAN, id);
+  });
+
+  /** The conversations the person opened in Panes, named, for the conversation map (AP-D080). */
+  app.get("/api/agent/conversations", (request) => {
+    guards.requireSession(request);
+    return { panes: core.listPaneConversations(HUMAN) };
+  });
+
+  /** The person writes or clears an agent's one-line role. */
+  app.put("/api/agent/sessions/:id/role-line", (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    const { roleLine } = SetRoleLineRequestSchema.parse(request.body);
+    core.setRoleLine(HUMAN, { agentSessionId: id }, roleLine);
+    return core.getAgentSession(HUMAN, id);
+  });
+
+  /** The person writes or clears the one-line role of a conversation they opened. */
+  app.put("/api/agent/conversations/:id/role-line", (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    const { roleLine } = SetRoleLineRequestSchema.parse(request.body);
+    core.setRoleLine(HUMAN, { paneId: id }, roleLine);
+    return { panes: core.listPaneConversations(HUMAN) };
+  });
+
+  /** What was said to the person's own conversations, waiting over their Panes. */
+  app.get("/api/agent/pane-messages", (request) => {
+    guards.requireSession(request);
+    return { messages: core.listPendingPaneMessages(HUMAN) };
+  });
+
+  /**
+   * The person put a message in its Pane's input (the browser pasted it, without Enter), or
+   * dropped it.
+   */
+  app.post("/api/agent/pane-messages/:id/put", (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    IdempotentRequestSchema.parse(request.body);
+    return core.decidePaneMessage(HUMAN, id, "put");
+  });
+
+  app.post("/api/agent/pane-messages/:id/drop", (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    IdempotentRequestSchema.parse(request.body);
+    return core.decidePaneMessage(HUMAN, id, "dropped");
   });
 
   /** What a request asks the person to look at: its draft, the current one, its alternatives. */

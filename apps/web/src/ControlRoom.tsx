@@ -18,6 +18,7 @@ import {
   timelineRows,
 } from "./agent-model";
 import { EmptyNote, InboxCard } from "./AgentInbox";
+import { ConversationMap } from "./ConversationMap";
 import { HumanTurnList } from "./HumanTurns";
 import { JobCards } from "./JobCards";
 import { activityLine } from "./jobs-model";
@@ -549,9 +550,9 @@ function Roster(): React.JSX.Element {
   return (
     <section className="ag-roster" aria-labelledby="ag-roster-title">
       <header className="ag-section-head">
-        <h2 id="ag-roster-title">에이전트</h2>
+        <h2 id="ag-roster-title">대화</h2>
         <span className="ag-muted">
-          {app.agents.length}명 · {working}명 일하는 중
+          에이전트 {app.agents.length}명 · {working}명 일하는 중
         </span>
         {staleCount > 0 && (
           <button
@@ -571,17 +572,12 @@ function Roster(): React.JSX.Element {
           onClose={() => setCleanupOpen(false)}
         />
       )}
-      {ordered.length === 0 ? (
-        <EmptyNote icon="bell">아직 에이전트가 없습니다.</EmptyNote>
-      ) : (
-        <ul className="ag-agent-list">
-          {ordered.map((agent) => (
-            <li key={agent.id}>
-              <AgentRow agent={agent} tasks={tasks} />
-            </li>
-          ))}
-        </ul>
-      )}
+      {/* Every agent and every conversation the person opened in a Pane (AP-D080). */}
+      <ConversationMap
+        agents={ordered}
+        tasks={tasks}
+        empty={<EmptyNote icon="bell">아직 대화가 없습니다.</EmptyNote>}
+      />
     </section>
   );
 }

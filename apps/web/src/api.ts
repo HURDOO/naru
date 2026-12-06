@@ -61,6 +61,8 @@ import type {
   WorkPreview,
   WorkDraft,
   PaneHandover,
+  PaneConversation,
+  PaneMessage,
   JobReport,
   Plan,
   ProjectStall,
@@ -807,6 +809,49 @@ export class NaruApi {
   /** The person drops a handover; nothing of it is recorded. */
   dropHandover(handoverId: string): Promise<unknown> {
     return this.#agentWrite(`/api/agent/handovers/${handoverId}/drop`, {
+      idempotencyKey: key(),
+    });
+  }
+
+  /** The conversations the person opened in Panes, named, for the conversation map (AP-D080). */
+  paneConversations(): Promise<{ panes: PaneConversation[] }> {
+    return this.#request(`/api/agent/conversations`);
+  }
+
+  /** The person writes or clears a managed agent's one-line role. */
+  setAgentRoleLine(agentSessionId: string, roleLine: string | null): Promise<AgentSession> {
+    return this.#request(
+      `/api/agent/sessions/${agentSessionId}/role-line`,
+      { method: "PUT", body: JSON.stringify({ roleLine }) },
+      true,
+      true,
+    );
+  }
+
+  /** The person writes or clears the one-line role of a conversation they opened. */
+  setPaneRoleLine(paneId: string, roleLine: string | null): Promise<{ panes: PaneConversation[] }> {
+    return this.#request(
+      `/api/agent/conversations/${paneId}/role-line`,
+      { method: "PUT", body: JSON.stringify({ roleLine }) },
+      true,
+      true,
+    );
+  }
+
+  /** What was said to the person's own conversations, waiting over their Panes. */
+  paneMessages(): Promise<{ messages: PaneMessage[] }> {
+    return this.#request(`/api/agent/pane-messages`);
+  }
+
+  /** After the browser pasted a message into its Pane's input (no Enter). */
+  putPaneMessage(messageId: string): Promise<PaneMessage> {
+    return this.#agentWrite(`/api/agent/pane-messages/${messageId}/put`, {
+      idempotencyKey: key(),
+    });
+  }
+
+  dropPaneMessage(messageId: string): Promise<PaneMessage> {
+    return this.#agentWrite(`/api/agent/pane-messages/${messageId}/drop`, {
       idempotencyKey: key(),
     });
   }

@@ -1,6 +1,89 @@
 import { useState } from "react";
+import type { PaneMessage } from "@naru/contracts/naru-agent/v1";
 import type { NaruApi, PaneHandoverView } from "./api";
 import { messageOf } from "./agent-data";
+import { paneMessageInput } from "./conversation-map";
+import type { PaneInput } from "./TerminalPane";
+
+/**
+ * 보낸 말 (AP-D080): what another conversation said to this one by name. [입력칸에 넣기] pastes
+ * `[name] text` into this Pane's input without Enter, so the person sends it, adds to it or
+ * clears it there; Naru never types into their Pane on its own.
+ */
+export function PaneMessageBar({
+  messages,
+  input,
+  api,
+  mutationAllowed,
+  onChanged,
+}: {
+  readonly messages: readonly PaneMessage[];
+  readonly input: PaneInput;
+  readonly api: NaruApi;
+  readonly mutationAllowed: boolean;
+  readonly onChanged: () => void;
+}): React.JSX.Element | null {
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const message = messages[0];
+  if (message === undefined) return null;
+  const run = (action: () => Promise<unknown>) => {
+    setBusy(true);
+    setFailure(null);
+    void action().then(
+      () => {
+        setBusy(false);
+        onChanged();
+      },
+      (error: unknown) => {
+        setBusy(false);
+        setFailure(messageOf(error));
+      },
+    );
+  };
+  const titleId = `pane-message-${message.id}`;
+  return (
+    <section className="handover-bar" data-kind="message" aria-labelledby={titleId}>
+      <div className="handover-head">
+        <strong id={titleId}>보낸 말</strong>
+        <span>{message.fromName}에게서</span>
+        {messages.length > 1 && <span className="handover-more">외 {messages.length - 1}개</span>}
+      </div>
+      <p className="handover-text">{message.text}</p>
+      <div className="handover-actions">
+        <button
+          className="primary-button compact"
+          type="button"
+          disabled={!mutationAllowed || busy}
+          onClick={() => {
+            const refused = input.put(paneMessageInput(message));
+            if (refused !== null) {
+              setFailure(refused);
+              return;
+            }
+            run(() => api.putPaneMessage(message.id));
+          }}
+        >
+          입력칸에 넣기
+        </button>
+        <button
+          className="secondary-button compact"
+          type="button"
+          disabled={!mutationAllowed || busy}
+          onClick={() => run(() => api.dropPaneMessage(message.id))}
+        >
+          버리기
+        </button>
+      </div>
+      <p className="handover-note">넣은 뒤 Enter를 눌러야 이 대화에 전해집니다.</p>
+      {failure !== null && (
+        <p className="handover-failure" role="alert">
+          {failure}
+        </p>
+      )}
+    </section>
+  );
+}
 
 /**
  * 넘길 글 (AP-D075): what the agent in this Pane proposed to hand over to Naru, over the Pane.

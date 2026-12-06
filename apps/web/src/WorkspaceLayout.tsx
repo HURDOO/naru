@@ -21,6 +21,7 @@ import { PANE_DRAG_TYPE } from "./pane-drag";
 import type { ConnectionSnapshot, TerminalConnection } from "./terminal-connection";
 import type { WorkspaceViewMode } from "./workspace-view";
 import { ActivityStatus } from "./ActivityStatus";
+import type { PaneBanner } from "./TerminalPane";
 
 const TerminalPane = lazy(async () => {
   const module = await import("./TerminalPane");
@@ -61,8 +62,11 @@ interface WorkspaceLayoutProps {
   paneExtras?: (pane: Pane) => ReactNode;
   /** What to show over a terminal Pane instead of it: an agent's conversation (AP-D028). */
   paneCover?: (pane: Pane) => ReactNode;
-  /** Above a terminal Pane, which stays usable: what its agent proposed to hand over (AP-D075). */
-  paneBanner?: (pane: Pane) => ReactNode;
+  /**
+   * Above a terminal Pane, which stays usable: what its agent proposed to hand over (AP-D075) and
+   * what other conversations said to it (AP-D080).
+   */
+  paneBanner?: (pane: Pane) => PaneBanner;
   /** A managed agent's Pane, where Naru starts new runtimes on its own (AP-D039). */
   agentPane?: (pane: Pane) => boolean;
   renderSlot?: (slot: WorkspaceViewSlotNode) => ReactNode;

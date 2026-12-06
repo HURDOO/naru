@@ -40,6 +40,8 @@ import {
   type StallCause,
   type WorkPreview,
   type WorkDraft,
+  type PaneConversation,
+  type PaneMessage,
 } from "@naru/contracts/naru-agent/v1";
 import { agentNameWordOf } from "./agent-names.js";
 import type { AgentPlatformStore, JobState } from "./store.js";
@@ -60,6 +62,22 @@ export interface CommandContext {
   /** Derived by the transport (Gateway session or agent capability), never from tool arguments. */
   readonly actor: Actor;
   readonly idempotencyKey: string;
+}
+
+/** One conversation on the map as agents read it (AP-D080). */
+export interface ConversationEntry {
+  /** `project-word`; the word alone names it. */
+  readonly name: string;
+  readonly kind: "agent" | "person-pane";
+  /** A managed agent's role, or the runtime of a conversation the person opened. */
+  readonly role: string;
+  readonly roleLine: string | null;
+  /** The project or Naru worktree it works in, by name. */
+  readonly workPlace: string | null;
+  /** A managed agent's status (or held by the person); a Pane's activity or run. */
+  readonly state: string;
+  readonly agentSessionId: string | null;
+  readonly paneId: string | null;
 }
 
 export interface AgentPlatformCoreOptions {
@@ -1046,6 +1064,8 @@ export class AgentPlatformCore {
       /** The task it is started for and the worktree it works in (AP-D049). */
       readonly taskId?: string;
       readonly workProjectId?: string;
+      /** What it is for, in one line (AP-D080). */
+      readonly roleLine?: string;
     },
   ): AgentSession {
     const agent = this.#authorize(context.actor, "agent_session.register", input.projectId);
@@ -1091,6 +1111,7 @@ export class AgentPlatformCore {
           workProjectId: input.workProjectId ?? null,
           // Its name is `project-word`; the word alone names it while it is not cleaned up (AP-D070).
           nameWord: this.#store.freeNameWord(id),
+          ...(input.roleLine === undefined ? {} : { roleLine: input.roleLine }),
           createdAt: now,
           updatedAt: now,
         };
@@ -1164,6 +1185,8 @@ export class AgentPlatformCore {
       readonly runtime?: "claude" | "codex";
       /** The task it will work on or review (AP-D049): its job, and its worktree if it has one. */
       readonly taskId?: string;
+      /** What it is for, in one line, for the conversation map (AP-D080). */
+      readonly roleLine?: string;
     },
   ): AgentSession {
     const agent = this.#authorize(context.actor, "agent.spawn", input.projectId);
@@ -1192,6 +1215,7 @@ export class AgentPlatformCore {
       ...(agent === null ? {} : { parentAgentSessionId: agent.id }),
       ...(place.taskId === null ? {} : { taskId: place.taskId }),
       ...(place.workProjectId === null ? {} : { workProjectId: place.workProjectId }),
+      ...(input.roleLine === undefined ? {} : { roleLine: input.roleLine }),
     });
   }
 
@@ -3179,6 +3203,233 @@ export class AgentPlatformCore {
       },
       (id) => id,
     );
+  }
+
+  // The conversation map (AP-D064, AP-D080) ------------------------------------------------------
+
+  /**
+   * The conversations the person opened in Naru Panes (Claude, Codex), each named the first time
+   * Naru sees it with a word no live agent or other conversation has.
+   */
+  listPaneConversations(actor: Actor): PaneConversation[] {
+    this.#requireHuman(actor);
+    this.#nameNewPaneConversations();
+    return this.#store.listPaneConversations();
+  }
+
+  /** The whole map for the agent in a conversation the person opened (Pane tool). */
+  conversationMapForPane(paneId: string): {
+    readonly you: string | null;
+    readonly conversations: ConversationEntry[];
+  } {
+    const conversations = this.listConversations(HUMAN_ACTOR);
+    const you = conversations.find((entry) => entry.paneId === paneId)?.name ?? null;
+    return { you, conversations };
+  }
+
+  /**
+   * The agent in a conversation the person opened talks to another by name (Pane tool
+   * `talk_to_agent`): to a managed agent it is a handover the person sends from the bar over this
+   * Pane (AP-D075); to another conversation the person opened it waits over that Pane (AP-D080).
+   */
+  talkFromPane(
+    paneId: string,
+    input: { readonly name: string; readonly text: string },
+  ): { readonly handover: PaneHandover } | { readonly message: PaneMessage } {
+    const word = agentNameWordOf(input.name);
+    if (this.#store.findLiveAgentSessionByNameWord(word) !== null) {
+      return {
+        handover: this.proposeHandover(paneId, {
+          kind: "say",
+          agent: input.name,
+          text: input.text,
+        }),
+      };
+    }
+    const target = this.#paneConversationNamed(input.name);
+    if (target === null) {
+      throw new AgentPlatformError(
+        "AGENT_NOT_FOUND",
+        `No agent or conversation is named ${input.name}; see list_conversations.`,
+      );
+    }
+    if (target.paneId === paneId) {
+      throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "That is this conversation.");
+    }
+    const self = this.#requirePaneConversation(paneId);
+    const text = input.text.trim();
+    if (text === "") throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Nothing to say.");
+    const message: PaneMessage = {
+      id: this.#newId(),
+      paneId: target.paneId,
+      fromName: this.#conversationName(self.projectId, self.nameWord),
+      fromAgentSessionId: null,
+      fromPaneId: paneId,
+      text,
+      status: "pending",
+      createdAt: this.#timestamp(),
+      decidedAt: null,
+    };
+    this.#store.insertPaneMessage(message);
+    return { message };
+  }
+
+  #nameNewPaneConversations(): void {
+    this.#store.transaction(() => this.#store.nameNewPaneConversations(this.#timestamp()));
+  }
+
+  /**
+   * The map as an agent reads it: live agents and the person's own conversations, by name, with
+   * their one-line role, work place and state. A project narrows it to that project's.
+   */
+  listConversations(actor: Actor, projectId?: string): ConversationEntry[] {
+    if (projectId !== undefined) this.#authorize(actor, "state.read", projectId);
+    else if (actor.kind === "agent") this.#requireHuman(actor);
+    this.#nameNewPaneConversations();
+    const names = new Map(this.#store.listProjects().map((project) => [project.id, project.name]));
+    const inScope = (id: string | null) =>
+      projectId === undefined ||
+      id === projectId ||
+      (id !== null && this.#store.getWorktree(id)?.parentProjectId === projectId);
+    const agents = (projectId === undefined ? this.#allLiveAgents() : this.#liveAgents(projectId))
+      .filter((agent) => agent.nameWord !== null && agent.nameWord !== undefined)
+      .map((agent): ConversationEntry => ({
+        name: `${names.get(agent.projectId ?? "") ?? "naru"}-${agent.nameWord}`,
+        kind: "agent",
+        role: agent.role,
+        roleLine: agent.roleLine ?? null,
+        workPlace: names.get(agent.workProjectId ?? agent.projectId ?? "") ?? null,
+        state: agent.humanHoldSince === null ? agent.status : "held-by-person",
+        agentSessionId: agent.id,
+        paneId: agent.paneId,
+      }));
+    const panes = this.#store
+      .listPaneConversations()
+      .filter((pane) => inScope(pane.projectId))
+      .map((pane): ConversationEntry => ({
+        name: `${names.get(pane.projectId) ?? "naru"}-${pane.nameWord}`,
+        kind: "person-pane",
+        role: pane.kind === "codex" ? "codex" : "claude",
+        roleLine: pane.roleLine,
+        workPlace: names.get(pane.projectId) ?? null,
+        state: pane.status === "running" ? pane.activity : pane.status,
+        agentSessionId: null,
+        paneId: pane.paneId,
+      }));
+    return [...agents, ...panes];
+  }
+
+  #liveAgents(projectId: string): AgentSession[] {
+    return this.#store.listAgentSessions(projectId).filter((agent) => !agent.retiredAt);
+  }
+
+  #allLiveAgents(): AgentSession[] {
+    return this.#store
+      .listProjects()
+      .flatMap((project) => this.#liveAgents(project.id))
+      .filter((agent) => this.#store.getWorktree(agent.projectId ?? "") === null);
+  }
+
+  /** The person writes or clears a conversation's one-line role from the map (AP-D080). */
+  setRoleLine(
+    actor: Actor,
+    target: { readonly agentSessionId: string } | { readonly paneId: string },
+    roleLine: string | null,
+  ): void {
+    this.#requireHuman(actor);
+    const line = roleLine === null ? null : roleLine.trim() || null;
+    if ("agentSessionId" in target) {
+      this.#requireAgentSession(target.agentSessionId);
+      this.#store.setAgentRoleLine(target.agentSessionId, line, this.#timestamp());
+      return;
+    }
+    this.#requirePaneConversation(target.paneId);
+    this.#store.setPaneRoleLine(target.paneId, line, this.#timestamp());
+  }
+
+  /** The agent in a conversation the person opened writes what it is for (Pane tool). */
+  setOwnPaneRoleLine(paneId: string, roleLine: string): PaneConversation {
+    this.#nameNewPaneConversations();
+    this.#requirePaneConversation(paneId);
+    this.#store.setPaneRoleLine(paneId, roleLine.trim(), this.#timestamp());
+    return this.#requirePaneConversation(paneId);
+  }
+
+  /** A person-opened conversation by its word or full name. */
+  #paneConversationNamed(reference: string): PaneConversation | null {
+    this.#nameNewPaneConversations();
+    return this.#store.findPaneConversationByNameWord(agentNameWordOf(reference));
+  }
+
+  #requirePaneConversation(paneId: string): PaneConversation {
+    const conversation = this.#store.getPaneConversation(paneId);
+    if (conversation === null) throw notFound(`conversation in Pane ${paneId}`);
+    return conversation;
+  }
+
+  #conversationName(projectId: string | null, word: string): string {
+    const project = this.#store.listProjects().find((item) => item.id === projectId);
+    return `${project?.name ?? "naru"}-${word}`;
+  }
+
+  /**
+   * A managed agent says something to a conversation the person opened, by its name (AP-D080).
+   * It waits over that Pane until the person puts it in; Naru never types into their Pane.
+   */
+  talkToPane(
+    context: CommandContext,
+    input: { readonly pane: string; readonly text: string },
+  ): PaneMessage {
+    if (context.actor.kind !== "agent") {
+      throw new AgentPlatformError("AGENT_ROLE_DENIED", "Agents talk to the person's Panes.");
+    }
+    const target = this.#paneConversationNamed(input.pane);
+    if (target === null) {
+      throw new AgentPlatformError(
+        "AGENT_NOT_FOUND",
+        `No conversation the person opened is named ${input.pane}; see list_conversations.`,
+      );
+    }
+    const agent = this.#authorize(context.actor, "message.send", target.projectId)!;
+    return this.#command(
+      context,
+      "pane.talk",
+      input,
+      "pane_message",
+      () => {
+        const message: PaneMessage = {
+          id: this.#newId(),
+          paneId: target.paneId,
+          fromName: this.#conversationName(agent.projectId, agent.nameWord ?? "agent"),
+          fromAgentSessionId: agent.id,
+          fromPaneId: null,
+          text: input.text.trim(),
+          status: "pending",
+          createdAt: this.#timestamp(),
+          decidedAt: null,
+        };
+        this.#store.insertPaneMessage(message);
+        return message.id;
+      },
+      (id) => this.#store.getPaneMessage(id)!,
+    );
+  }
+
+  /** Messages waiting over the person's Panes for them to put in or drop. */
+  listPendingPaneMessages(actor: Actor): PaneMessage[] {
+    this.#requireHuman(actor);
+    return this.#store.listPendingPaneMessages();
+  }
+
+  /** The person put a message in its Pane's input, or dropped it. */
+  decidePaneMessage(actor: Actor, messageId: string, status: "put" | "dropped"): PaneMessage {
+    this.#requireHuman(actor);
+    const message = this.#store.getPaneMessage(messageId);
+    if (message === null) throw notFound(`message ${messageId}`);
+    if (!this.#store.decidePaneMessage(messageId, status, this.#timestamp())) {
+      throw new AgentPlatformError("AGENT_INVALID_STATE", "That message was already handled.");
+    }
+    return this.#store.getPaneMessage(messageId)!;
   }
 
   // Versions and alternatives (AP-D079) ----------------------------------------------------------

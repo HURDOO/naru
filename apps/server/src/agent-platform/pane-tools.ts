@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { NARU_AGENT_LIMITS, type Actor, type PaneHandover } from "@naru/contracts/naru-agent/v1";
+import {
+  NARU_AGENT_LIMITS,
+  RoleLineSchema,
+  type Actor,
+  type PaneHandover,
+} from "@naru/contracts/naru-agent/v1";
 import type { AgentPlatformCore } from "./core.js";
 
 const HUMAN: Actor = { kind: "human" };
@@ -19,6 +24,8 @@ const Text = (max: number) => z.string().trim().min(1).max(max);
 const WAITS =
   "Naru shows it above the person's Pane: they send it as written, edit it first, or drop it. " +
   "Nothing is recorded until they send it; read_results shows what became of it.";
+const PUT_IN =
+  "It waits above that Pane; the person puts it in that conversation's input or drops it.";
 
 function paneTool<S extends z.ZodObject>(
   name: string,
@@ -53,16 +60,43 @@ export const PANE_TOOLS: readonly PaneTool[] = [
   ),
   paneTool(
     "talk_to_agent",
-    "Say something to an agent in Naru by its name (the word, e.g. lotus, or project-word), as the " +
-      `person's own words, verbatim. ${WAITS}`,
+    "Say something to a conversation in Naru by its name (the word, e.g. lotus, or project-word): " +
+      "a Naru-managed agent, as the person's own words, verbatim; or another conversation the " +
+      `person opened in a Naru Pane. To an agent: ${WAITS} To another Pane: it waits over that ` +
+      "Pane until the person puts it in; its agent may answer you by your name.",
     z.strictObject({
-      agent: Text(80).describe("The agent's name word or full name."),
+      agent: Text(80).describe("The conversation's name word or full name (list_conversations)."),
       text: Text(NARU_AGENT_LIMITS.instructionCharacters).describe(
         "What to say, in the person's words.",
       ),
     }),
-    (core, paneId, input) =>
-      proposed(core.proposeHandover(paneId, { kind: "say", agent: input.agent, text: input.text })),
+    (core, paneId, input) => {
+      const said = core.talkFromPane(paneId, { name: input.agent, text: input.text });
+      return "handover" in said
+        ? proposed(said.handover)
+        : { message_id: said.message.id, status: said.message.status, note: PUT_IN };
+    },
+  ),
+  paneTool(
+    "set_my_role",
+    "Write what this conversation is for, in one short line in the person's language (e.g. " +
+      "'배포 준비', 'blog 글 다듬기'). Do it after the person's first request, and again when " +
+      "the work changes. The person and other conversations see it beside your name.",
+    z.strictObject({
+      role_line: RoleLineSchema.describe("One short line."),
+    }),
+    (core, paneId, input) => {
+      const conversation = core.setOwnPaneRoleLine(paneId, input.role_line);
+      return { name_word: conversation.nameWord, role_line: conversation.roleLine };
+    },
+  ),
+  paneTool(
+    "list_conversations",
+    "The conversation map: every Naru-managed agent and every conversation the person opened in " +
+      "a Naru Pane, by name, with its one-line role, work place and state, and which one is you. " +
+      "Use it to find who works on what instead of asking the person.",
+    z.strictObject({}),
+    (core, paneId) => core.conversationMapForPane(paneId),
   ),
   paneTool(
     "read_results",

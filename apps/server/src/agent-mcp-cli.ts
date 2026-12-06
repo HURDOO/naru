@@ -92,9 +92,13 @@ async function handle(request: JsonRpcRequest): Promise<void> {
           serverInfo: { name: "naru", version: "1.0.0" },
           instructions: paneToolset
             ? "Naru is where this person's projects and their agents work. You can hand a goal to " +
-              "one of their projects (ask_project), say something to an agent by its name " +
-              "(talk_to_agent), and read what their jobs came to (read_results). What you hand " +
-              "over waits above this Pane until the person sends, edits or drops it."
+              "one of their projects (ask_project), say something to an agent or another of " +
+              "their conversations by its name (talk_to_agent), read what their jobs came to " +
+              "(read_results) and see who works on what (list_conversations). What you hand " +
+              "over to an agent waits above this Pane until the person sends, edits or drops it. " +
+              "After the person's first request, write what this conversation is for in one " +
+              "line (set_my_role). A line starting with `[name]` in your input is what that " +
+              "conversation said to you; answer it with talk_to_agent to that name."
             : "Naru records the user's verbatim instructions and your delegations. Read the " +
               "applicable user instructions before planning, cite origin instruction IDs, ask the " +
               "human through request_human_handoff instead of guessing, and never type secrets.",

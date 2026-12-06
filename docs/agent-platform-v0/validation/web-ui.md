@@ -831,3 +831,28 @@ sandbox(stand-in Claude SDK와 stand-in Claude TUI)에서 `.local/ap-t22/agent-p
 | format, lint, typecheck, vitest 전체(1223 통과, 7 skip), build, 재시작을 넣은 fake 인수 전체 통과   | 명령 결과                    | **PASS** |
 
 - 못 본 것: 실제 Claude Code와 Codex가 붙은 Naru 도구를 부르는 것. naru-v2 업그레이드 뒤 사용자의 Pane에서 본다.
+
+# AP-T32 검증: 대화 지도 (AP-D080)
+
+- 날짜: 2026-12-07. 격리 UI sandbox와 Playwright Chromium이다. sample 프로젝트를 `feat/map` 브랜치의 임시 git
+  저장소로 만들었다. 작업공간에서 내 Claude Pane을 열고, `ALTS`로 오케스트레이터를 띄워 미리보기를 켰다. sandbox의
+  에이전트는 `talk_to_pane`을 부르지 않는 대역이라, 보낸 말은 sandbox의 버리는 DB에 직접 넣었다. 지도, 역할 적기,
+  입력칸에 넣기와 버리기는 Naru의 실제 경로를 탔다.
+
+| 항목                                                                                                           | 근거                                | 상태     |
+| -------------------------------------------------------------------------------------------------------------- | ----------------------------------- | -------- |
+| 관제실의 "대화" 칸에 오케스트레이터와 내 Claude·Codex Pane이 이름(`sample-fox`)과 Pane 제목, 상태와 함께 보임  | 1440 화면                           | **PASS** |
+| 줄마다 작업 자리와 브랜치(`sample · feat/map`), 켜진 미리보기 주소(`미리보기 :43100`)                          | 같은 흐름                           | **PASS** |
+| 키보드로 [적기] → "배포 준비" → Enter, 줄에 남고 [고치기]가 됨                                                 | 같은 흐름                           | **PASS** |
+| 보낸 말이 생기면 줄에 "받을 말 1", 줄을 누르면 그 Pane이 열리고 위에 "보낸 말 · sample-summit에게서"           | 같은 흐름                           | **PASS** |
+| [입력칸에 넣기]로 그 Pane 터미널에 `[sample-summit] 배포 주소 알려줘`가 들어가고(Enter 없음) 말은 `put`        | 같은 흐름                           | **PASS** |
+| 768px 지도와 Pane, 360px Pane의 가로 넘침 0. 360px 관제실에는 전처럼 목록이 없음                               | 화면 크기 셋                        | **PASS** |
+| 한 번도 돌지 않은 Pane과 터미널은 대화가 아님, 에이전트와 단어가 겹치지 않음, Pane이 지워지면 빠짐             | `agent-conversation-map.test.ts`    | **PASS** |
+| `set_my_role`, Pane과 관리형의 `list_conversations`(관리형은 자기 프로젝트만), 사람만 역할을 고침              | `agent-conversation-map.test.ts`    | **PASS** |
+| Pane끼리는 받는 Pane에 대기, 관리형에게는 넘길 글, 관리형의 `talk_to_pane`(다른 프로젝트 거절, 같은 key 한 번) | `agent-conversation-map.test.ts`    | **PASS** |
+| 브랜치(detached는 짧은 commit), 상태 이름, 켜진 미리보기만, `[이름] 글` 모양                                   | `conversation-map.test.ts`          | **PASS** |
+| Pane MCP가 다섯 도구를 내놓음, 지침과 SKILL.md가 같고 지침의 이름이 도구에 있음                                | `agent-platform-mcp`, `validate.py` | **PASS** |
+| format, lint, typecheck, vitest 전체(1232 통과, 7 skip), distribution 테스트 103 통과, build, fake 인수 11건   | 명령 결과                           | **PASS** |
+
+- 못 본 것: 실제 Claude·Codex가 `set_my_role`을 첫 지시 뒤에 스스로 부르는지, `[이름] 글`을 받고 그 이름으로 답하는지,
+  관리형이 `talk_to_pane`을 쓰는지(AP-T33 2단계 인수).

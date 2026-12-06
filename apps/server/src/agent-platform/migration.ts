@@ -2,6 +2,41 @@ import type { DatabaseMigration } from "../database.js";
 import { pickAgentNameWord } from "./agent-names.js";
 
 /**
+ * v34 (AP-D080): the conversation map. A conversation the person opened in a Pane gets a name
+ * word (unique with the agents' words), and what other conversations said to it waits over that
+ * Pane; a managed agent's role line. New tables and a nullable column; no existing value changes.
+ */
+export const AGENT_CONVERSATION_MAP_MIGRATION: DatabaseMigration = {
+  version: 34,
+  migrate(database) {
+    database.exec(`
+      ALTER TABLE agent_sessions ADD COLUMN role_line TEXT;
+
+      CREATE TABLE agent_pane_conversations (
+        pane_id TEXT PRIMARY KEY REFERENCES panes(id) ON DELETE CASCADE,
+        name_word TEXT NOT NULL UNIQUE,
+        role_line TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE agent_pane_messages (
+        id TEXT PRIMARY KEY,
+        pane_id TEXT NOT NULL REFERENCES panes(id) ON DELETE CASCADE,
+        from_name TEXT NOT NULL,
+        from_agent_session_id TEXT REFERENCES agent_sessions(id) ON DELETE SET NULL,
+        from_pane_id TEXT REFERENCES panes(id) ON DELETE SET NULL,
+        text TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending', 'put', 'dropped')),
+        created_at TEXT NOT NULL,
+        decided_at TEXT
+      );
+      CREATE INDEX agent_pane_messages_pending ON agent_pane_messages(pane_id, status);
+    `);
+  },
+};
+
+/**
  * v33 (AP-D079): the draft a request asks the person to check, and an agent's name for a draft.
  * Two nullable columns; no existing value changes.
  */
