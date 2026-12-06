@@ -4954,6 +4954,34 @@ button.ag-tool-call:hover {
   margin-top: 12px;
 }
 
+/* A change outside the job's agents (AP-D071): a quiet line between the messages. */
+.ag-conversation-outside {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  color: var(--subtle);
+  font-size: 12px;
+  text-align: center;
+}
+
+.ag-conversation-outside p {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.ag-conversation-outside summary {
+  cursor: pointer;
+}
+
+.ag-conversation-outside ul {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
 .ag-conversation-closed {
   display: flex;
   flex-wrap: wrap;

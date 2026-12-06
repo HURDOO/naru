@@ -148,6 +148,8 @@ export interface JobConversation {
   readonly handoffs?: readonly Handoff[];
   /** The orchestrator's result reports, one per round (AP-D052). */
   readonly reports?: readonly JobReport[];
+  /** Changes to its projects outside its agents' turns (AP-D071); absent before AP-T28. */
+  readonly outsideChanges?: readonly AgentEvent[];
   /** Whom each of the person's words reached and who read it, as Naru saw it. */
   readonly receipts: readonly InstructionReceipt[];
   /** Who the person's words go to now: the project's orchestrator. */

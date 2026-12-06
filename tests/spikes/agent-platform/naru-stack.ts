@@ -45,6 +45,8 @@ export interface NaruStack {
 export interface RealRuntimes {
   readonly sdkPath: string;
   readonly claudePath: string;
+  /** The user's Codex CLI; without it Codex agents run the fake Codex. */
+  readonly codexPath?: string;
   readonly home: string;
   readonly user: string;
 }
@@ -95,14 +97,20 @@ process.on("SIGTERM", () => process.exit(0));
     );
     chmodSync(claude, 0o700);
   }
-  const codex = join(fixture.root, "codex");
-  writeFileSync(codex, fakeCodexScript(node, wsModule), { mode: 0o700 });
-  chmodSync(codex, 0o700);
+  const codex = real?.codexPath ?? join(fixture.root, "codex");
+  if (real?.codexPath === undefined) {
+    writeFileSync(codex, fakeCodexScript(node, wsModule), { mode: 0o700 });
+    chmodSync(codex, 0o700);
+  }
   const codexLog = join(fixture.root, "fake-codex.log");
   writeFileSync(codexLog, "", { mode: 0o600 });
 
   const integrationSocket = join(fixture.root, "ci.sock");
-  const executablePath = `${real === undefined ? "" : `${dirname(claude)}:`}${dirname(node)}:/usr/bin:/bin`;
+  const realDirectories =
+    real === undefined
+      ? ""
+      : `${[...new Set([dirname(claude), ...(real.codexPath === undefined ? [] : [dirname(codex)])])].join(":")}:`;
+  const executablePath = `${realDirectories}${dirname(node)}:/usr/bin:/bin`;
   // Real Claude reads the user's login from the keychain, which needs the user's identity.
   const identity: Record<string, string> =
     real === undefined

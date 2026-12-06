@@ -3,7 +3,12 @@
  * Claude Agent SDK and CLI login (model as configured for each role). Projects are small fixture git
  * repositories under the owner-only experiments area.
  *
- * - A02: the user gives the main orchestrator goals for two projects; the real orchestrators plan.
+ * - JOB (AP-T27): the person gives the alpha project a small goal; its real orchestrator says what
+ *   it understood in the job's conversation, delegates, and workers report their own pieces. It
+ *   measures, without printing any text, the receipts, who spoke when, and how long the
+ *   delegations are next to the person's words. `NARU_REAL_RUNTIME=codex` (with `NARU_REAL_CODEX`)
+ *   runs every agent on Codex. The person's side approves intent contracts, answers questions
+ *   with the recommendation and allows only reading, editing and git commands.
  * - A04: a real worker uses a native subagent; Naru observes it (observe-only, AP-D014).
  * - A08: a real worker starts a localhost-only dev server through Naru; the user can see it.
  * - AP17: a real worker's command waits for the person; its Pane shows the existing input-needed
@@ -14,11 +19,13 @@
  *
  * Run (Node 24) after `pnpm build`:
  *   NARU_REAL_SDK=<sdk.mjs> NARU_REAL_CLAUDE=<claude> NARU_REAL_DIR=<owner-only dir> \
- *     node --import tsx tests/spikes/agent-platform/acceptance-real.ts [a02,a04,a08,ap17]
+ *     [NARU_REAL_CODEX=<codex> NARU_REAL_RUNTIME=codex] \
+ *     node --import tsx tests/spikes/agent-platform/acceptance-real.ts [job,a04,a08,ap17]
+ * (A02, the main orchestrator's flow, went with AP-D058.)
  */
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startNaruStack } from "./naru-stack.js";
 
@@ -28,7 +35,8 @@ const required = (name: string): string => {
   if (value === undefined || value === "") throw new Error(`${name} is required`);
   return value;
 };
-const scenarios = new Set((process.argv[2] ?? "a02,a04,a08").split(","));
+const scenarios = new Set((process.argv[2] ?? "job,a04,a08").split(","));
+const runtime = process.env.NARU_REAL_RUNTIME === "codex" ? "codex" : "claude";
 const runDirectory = join(required("NARU_REAL_DIR"), `run-${Date.now()}`);
 const projectRoot = join(runDirectory, "projects");
 mkdirSync(projectRoot, { recursive: true, mode: 0o700 });
@@ -62,6 +70,7 @@ const stack = await startNaruStack({
   real: {
     sdkPath: required("NARU_REAL_SDK"),
     claudePath: required("NARU_REAL_CLAUDE"),
+    ...(runtime === "codex" ? { codexPath: required("NARU_REAL_CODEX") } : {}),
     home: required("HOME"),
     user: required("USER"),
   },
@@ -150,6 +159,39 @@ interface View {
   agents: Agent[];
   processes: { purpose: string; status: string; ports: number[] }[];
   pendingApprovals: { agentSessionId: string; requestId: string; summary?: string }[];
+  pendingIntentContract?: { id: string } | null;
+  openHandoffs?: {
+    id: string;
+    kind: string;
+    payload: { recommendation: string; options: { label: string }[] };
+  }[];
+}
+/**
+ * The person's side of a job, as a person who agrees with what the agents propose: approves the
+ * intent contract, answers each question with the recommended option (or "진행" for a check) and
+ * allows only reading, editing and git commands.
+ */
+async function personAgrees(projectId: string): Promise<void> {
+  const view = await get<View>(`/api/agent/projects/${projectId}`);
+  if (view.pendingIntentContract) {
+    await post(`/api/agent/intent-contracts/${view.pendingIntentContract.id}/approve`, {
+      idempotencyKey: randomUUID(),
+    }).catch(() => undefined);
+  }
+  for (const handoff of view.openHandoffs ?? []) {
+    const options = handoff.payload.options.map((option) => option.label);
+    const chosen =
+      options.find((label) => handoff.payload.recommendation.includes(label)) ?? options[0];
+    await post(`/api/agent/handoffs/${handoff.id}/resolve`, {
+      decision: chosen ?? "진행",
+      ...(chosen === undefined ? {} : { chosenOption: chosen }),
+      idempotencyKey: randomUUID(),
+    }).catch(() => undefined);
+  }
+  await answerApprovals(
+    projectId,
+    /^(Read|Edit|Write|MultiEdit|Glob|Grep|LS|TodoWrite)\b|^Bash: git |^(apply_patch|read|edit)/iu,
+  );
 }
 const denied: string[] = [];
 /** The person's side: deny everything but what the scenario needs (Naru tools never ask). */
@@ -201,45 +243,101 @@ try {
     ).id;
   }
 
-  if (scenarios.has("a02")) {
-    await post("/api/agent/agents", {
-      role: "main-orchestrator",
-      hostProjectId: projects.alpha,
-      runtime: "claude",
+  if (scenarios.has("job")) {
+    const alpha = projects.alpha!;
+    const orchestrator = await post<Agent>("/api/agent/agents", {
+      projectId: alpha,
+      role: "project-orchestrator",
+      runtime,
       idempotencyKey: randomUUID(),
     });
-    const goal = await post<{ id: string }>("/api/agent/instructions", {
-      scope: { kind: "global" },
-      verbatim: [
-        "두 프로젝트에 목표를 줄게. 각 프로젝트의 오케스트레이터가 계획과 작업만 만들게 해 줘.",
-        "작업자는 아직 띄우지 말고, 코드는 고치지 마.",
-        "alpha: README.md에 프로젝트 소개 문단을 보강하는 작업 1개",
-        "beta: docs/plan.md에 다음 단계 3개를 정리하는 작업 1개",
-      ].join("\n"),
+    const verbatim =
+      runtime === "codex"
+        ? "README.md에 '## 사용법' 절을 짧게 쓰고, docs/faq.md에 자주 묻는 질문 3개를 써 줘. 두 일은 동시에 진행해 줘. 에이전트는 모두 codex로 띄워 줘."
+        : "README.md에 '## 사용법' 절을 짧게 쓰고, docs/faq.md에 자주 묻는 질문 3개를 써 줘. 두 일은 동시에 진행해 줘.";
+    const goal = await post<{ id: string; createdAt: string }>("/api/agent/instructions", {
+      scope: { kind: "project", projectId: alpha },
+      verbatim,
       idempotencyKey: randomUUID(),
     });
-    const planned = await until(
-      () =>
-        Promise.all(
-          ["alpha", "beta"].map((name) => get<View>(`/api/agent/projects/${projects[name]!}`)),
-        ),
-      (views) => views.every((view) => view.activePlan !== null && view.tasks.length >= 1),
-      "both projects planned",
-      20 * 60_000,
-      async () => {
-        for (const name of ["alpha", "beta"]) await answerApprovals(projects[name]!, null);
-      },
+    interface Conversation {
+      receipts: {
+        instructionId: string;
+        agentSessionId: string;
+        deliveredAt: string | null;
+        readAt: string | null;
+      }[];
+      messages: { authorAgentSessionId: string; createdAt: string }[];
+      handoffs?: { kind: string; status: string }[];
+      reports?: unknown[];
+    }
+    const read = () => get<Conversation>(`/api/agent/jobs/${goal.id}/conversation`);
+    const seconds = (at: string | null | undefined) =>
+      at == null ? "-" : `${Math.round((Date.parse(at) - Date.parse(goal.createdAt)) / 1000)}s`;
+    const first = await until(
+      read,
+      (state) => state.messages.some((item) => item.authorAgentSessionId === orchestrator.id),
+      "the orchestrator spoke in the job",
+      15 * 60_000,
+      () => personAgrees(alpha),
     );
-    const origins = planned.flatMap((view) => view.tasks.map((task) => task.originInstructionId));
-    const orchestrators = planned.map((view) =>
-      view.agents.filter((agent) => agent.role === "project-orchestrator"),
+    // Then the work: a worker's own report or the job's result, as far as it gets in the time.
+    const later = await until(
+      read,
+      (state) =>
+        (state.reports ?? []).length > 0 ||
+        state.messages.some((item) => item.authorAgentSessionId !== orchestrator.id),
+      "a worker's piece or the result report",
+      25 * 60_000,
+      () => personAgrees(alpha),
+    ).catch(() => null);
+    const last = later ?? (await read());
+    const record = await get<{
+      delegations: { verbatim: string | null; createdAt: string }[];
+    }>(`/api/agent/jobs/${goal.id}/record`);
+    const receipt = first.receipts.find(
+      (item) => item.instructionId === goal.id && item.agentSessionId === orchestrator.id,
+    );
+    const opening = first.messages[0];
+    const firstDelegation = record.delegations[0];
+    report(
+      "JOB-RECEIPT",
+      receipt?.deliveredAt != null && receipt.readAt != null,
+      `the goal reached the real ${runtime} orchestrator's turn after ${seconds(receipt?.deliveredAt)} and its tool returned it after ${seconds(receipt?.readAt)}`,
     );
     report(
-      "A02",
-      orchestrators.every((list) => list.length === 1 && list[0]!.paneId !== null) &&
-        origins.every((origin) => origin === goal.id),
-      `real main spawned one project orchestrator per project; plans and tasks (${planned.map((view) => view.tasks.length).join(", ")}) cite the user's global instruction; workers spawned: ${planned.map((view) => view.agents.filter((agent) => agent.role === "worker").length).join(", ")}`,
+      "JOB-UNDERSTOOD",
+      opening?.authorAgentSessionId === orchestrator.id &&
+        (firstDelegation === undefined || opening.createdAt <= firstDelegation.createdAt),
+      `its first word in the job came ${seconds(opening?.createdAt)} after the goal, before its first delegation (${seconds(firstDelegation?.createdAt)})`,
     );
+    const pieces = last.messages.filter((item) => item.authorAgentSessionId !== orchestrator.id);
+    report(
+      "JOB-PIECE",
+      // Work the orchestrator did in its own turn has no worker to report (AP-D061).
+      pieces.length > 0 || record.delegations.length === 0,
+      `workers spoke ${pieces.length} time(s) in the job; orchestrator ${last.messages.length - pieces.length}; checks ${(last.handoffs ?? []).length}; result reports ${(last.reports ?? []).length}`,
+    );
+    // Who took part and which Naru tool calls failed: names and codes only, no text.
+    const team = (await get<View>(`/api/agent/projects/${alpha}`)).agents.map(
+      (agent) => `${agent.role}/${(agent as Agent & { runtime?: string }).runtime ?? "?"}`,
+    );
+    const failures = new Map<string, number>();
+    for (const entry of readFileSync(stack.logFile, "utf8").split("\n")) {
+      if (!entry.includes('"agent.tool.failed"')) continue;
+      const parsed = JSON.parse(entry) as { tool?: string; errorCode?: string };
+      const name = `${parsed.tool ?? "?"}:${parsed.errorCode ?? "?"}`;
+      failures.set(name, (failures.get(name) ?? 0) + 1);
+    }
+    const diagnosis = `TEAM ${JSON.stringify(team)}; failed tool calls ${JSON.stringify(Object.fromEntries(failures))}`;
+    results.push(diagnosis);
+    process.stdout.write(`${diagnosis}\n`);
+    const person = [...verbatim].length;
+    const lengths = record.delegations.map((item) => [...(item.verbatim ?? "")].length);
+    const ratios = lengths.map((length) => Math.round((length / person) * 10) / 10);
+    const line = `MEASURE delegation length: the person's goal ${person} characters; delegations ${JSON.stringify(lengths)}; times the goal ${JSON.stringify(ratios)}`;
+    results.push(line);
+    process.stdout.write(`${line}\n`);
   }
 
   if (scenarios.has("a04") || scenarios.has("a08") || scenarios.has("ap17")) {

@@ -39,6 +39,7 @@ import { ProjectDocumentReader } from "./project-documents.js";
 import { ProjectFileService } from "./project-files.js";
 import { HoldMonitor } from "./agent-runtime/hold-monitor.js";
 import { JobReportMonitor } from "./agent-platform/job-reports.js";
+import { OutsideChangeWatch } from "./agent-runtime/outside-changes.js";
 import { StallMonitor } from "./agent-platform/stalls.js";
 import { JobWorkspaceSync } from "./agent-runtime/job-workspaces.js";
 import { answersHttp, privateIPv4, reachOf, tailnetIPv4 } from "./agent-runtime/lan-address.js";
@@ -313,6 +314,49 @@ const jobReports =
         },
       });
 jobReports?.start();
+// A project that changes outside its agents' turns tells its orchestrator (AP-D071).
+const outsideChanges =
+  agentPlatform === undefined || managedAgents === undefined
+    ? undefined
+    : new OutsideChangeWatch({
+        core: agentPlatform,
+        git: new SystemGitCommandRunner(undefined, AGENT_GIT_TIMEOUT_MS),
+        checkouts: () => {
+          const projectIds = agentPlatform.listOpenJobProjectIds({ kind: "system" });
+          const naruWorktrees = new Set(repository.agentPlatform.listWorktreeProjectIds());
+          const targets = repository.listStoredProjectTargets();
+          return projectIds.flatMap((projectId) => {
+            const project = targets.find((target) => target.id === projectId);
+            if (project === undefined) return [];
+            // The project's checkout and the worktrees a person made of it; Naru's own are a job's.
+            return targets
+              .filter(
+                (target) => target.groupId === project.groupId && !naruWorktrees.has(target.id),
+              )
+              .flatMap((target) => {
+                const root = pathPolicy.approvedRootFor(target.path);
+                return root === undefined
+                  ? []
+                  : [{ projectId, checkoutProjectId: target.id, path: target.path, root }];
+              });
+          });
+        },
+        agentWorking: (checkoutProjectId) => {
+          const recent = Date.now() - 60_000;
+          return agentPlatform
+            .listAgentSessions({ kind: "system" }, checkoutProjectId)
+            .filter((agent) => !agent.workProjectId)
+            .some((agent) => {
+              try {
+                if (managedAgents.runtimeState(agent.id).turnActive) return true;
+              } catch {
+                // An agent without a runtime state now is judged by its last report.
+              }
+              return Date.parse(agent.updatedAt) > recent;
+            });
+        },
+      });
+outsideChanges?.start();
 // Each open job keeps a workspace of its agents and processes (AP-D049).
 const jobWorkspaces =
   agentPlatform === undefined
@@ -335,6 +379,7 @@ const closeAgents = async (): Promise<void> => {
   holdMonitor?.close();
   stallMonitor?.close();
   jobReports?.close();
+  outsideChanges?.close();
   sharedProcesses?.close();
   wakeups?.close();
   managedAgents?.close();

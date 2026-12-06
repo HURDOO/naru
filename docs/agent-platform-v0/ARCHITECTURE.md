@@ -526,3 +526,10 @@ AP-T17의 목록·상세 카드 화면을 Figma 시안 v1 구조로 바꿨다. �
     알린다(`managedAgentIdentity`).
   - web `agentIdentity`: 이름은 `프로젝트-단어`, 역할은 `role`로 따로 보인다. 단어가 없는 이전 에이전트는 역할과
     번호다.
+- 사람이 바꾼 것(AP-T28, AP-D071): `agent-runtime/outside-changes.ts`의 `OutsideChangeWatch`.
+  - 보는 곳: Core `listOpenJobProjectIds`의 프로젝트마다 같은 project group의 checkout(`agent_worktrees`에 있는 것은
+    뺀다). git은 `SystemGitCommandRunner`로 승인된 root 안에서 HEAD, 브랜치, `status --porcelain`만 읽는다.
+  - 알리기: 처음 본 것은 기준이다. 달라진 것이 다음 번에도 같으면 Core `recordOutsideChange`(Naru만)가
+    `project.changed_outside`를 남긴다. 그 checkout의 에이전트(작업 위치가 그 checkout인 것)가 차례 중이거나 1분
+    안에 상태를 보고했으면 기준만 바꾼다.
+  - 대화: `getJobConversation`의 `outsideChanges`(그 일의 프로젝트, 목표 이후). web은 `outside` 항목으로 보인다.

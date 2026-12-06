@@ -108,6 +108,8 @@ const ROLES: Readonly<Record<Exclude<AgentRole, "main-orchestrator">, string>> =
   task branch and get it reviewed again.
 - On \`project.stalled\`, find who should act and whether they got the work, and continue, or ask the
   person.
+- \`project.changed_outside\` means the project changed outside your agents' turns, usually by the
+  person's own hand: read what changed before you go on or report.
 - When the job's last task is merged, report with \`report_job_result\`, the way you end your own
   work, so the person can check it themselves:
   - \`check\`: where to open the result. By default serve the merged result on the internal network

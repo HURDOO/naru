@@ -473,6 +473,11 @@ export const AgentEventTypeSchema = z.enum([
   "job.follow_up",
   /** An agent said something to the person in a job's conversation (AP-D069). */
   "job.message",
+  /**
+   * A project changed outside its agents' turns (AP-D071): commits, a branch move or files in git
+   * status that none of its agents made. Its orchestrator reads it before it goes on.
+   */
+  "project.changed_outside",
 ]);
 export type AgentEventType = z.infer<typeof AgentEventTypeSchema>;
 

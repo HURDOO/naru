@@ -1215,6 +1215,25 @@ export class AgentPlatformStore {
     ).map(eventFromRow);
   }
 
+  /** Events of one type in some projects since a time, oldest first. */
+  listProjectEventsSince(
+    projectIds: readonly string[],
+    type: AgentEventType,
+    since: string,
+  ): AgentEvent[] {
+    if (projectIds.length === 0) return [];
+    return (
+      this.#database
+        .prepare(
+          `SELECT * FROM agent_events
+           WHERE type = ? AND created_at >= ?
+             AND project_id IN (${projectIds.map(() => "?").join(", ")})
+           ORDER BY seq`,
+        )
+        .all(type, since, ...projectIds) as EventRow[]
+    ).map(eventFromRow);
+  }
+
   /** The person's goals (global or project scope), newest first, still in force (AP-D034). */
   listHumanGoals(limit: number): Instruction[] {
     return (

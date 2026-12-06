@@ -125,6 +125,8 @@ export function JobConversation({
               text={item.message.text}
               at={item.message.createdAt}
             />
+          ) : item.kind === "outside" ? (
+            <OutsideChange key={item.key} item={item} />
           ) : item.kind === "handoff" ? (
             <HandoffItem
               key={item.key}
@@ -230,6 +232,43 @@ function AgentMessage({
       <div className="ag-conversation-text">
         <SafeMarkdown markdown={text} />
       </div>
+    </li>
+  );
+}
+
+/**
+ * Naru saw the project change outside the job's agents' turns (AP-D071), usually the person's own
+ * work: one quiet line, with the paths behind a fold.
+ */
+function OutsideChange({
+  item,
+}: {
+  readonly item: Extract<ConversationItem, { kind: "outside" }>;
+}): React.JSX.Element {
+  const parts = [
+    item.commits > 0 ? `커밋 ${item.commits}개` : null,
+    item.files > 0 ? `파일 ${item.files}개` : null,
+    item.branch === null ? null : `브랜치 ${item.branch}`,
+  ].filter((part): part is string => part !== null);
+  return (
+    <li className="ag-conversation-outside">
+      <p>
+        <Icon name="branch" size={13} /> {clock(item.at)} 이 일 밖에서 프로젝트가 바뀌었습니다
+        {parts.length > 0 ? ` · ${parts.join(" · ")}` : ""}
+      </p>
+      {item.paths.length > 0 && (
+        <details>
+          <summary>바뀐 파일</summary>
+          <ul>
+            {item.paths.map((path) => (
+              <li key={path}>
+                <code>{path}</code>
+              </li>
+            ))}
+            {item.files > item.paths.length && <li>외 {item.files - item.paths.length}개</li>}
+          </ul>
+        </details>
+      )}
     </li>
   );
 }

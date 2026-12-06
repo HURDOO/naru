@@ -2600,6 +2600,12 @@ export class AgentPlatformCore {
       messages,
       handoffs,
       reports,
+      // What changed in its projects outside the agents' turns while it was open (AP-D071).
+      outsideChanges: this.#store.listProjectEventsSince(
+        projectIds,
+        "project.changed_outside",
+        goal.createdAt,
+      ),
       receipts,
       recipientAgentSessionIds: recipients,
       agents: [...agentIds]
@@ -2764,6 +2770,78 @@ export class AgentPlatformCore {
       throw new AgentPlatformError("AGENT_ROLE_DENIED", "Only Naru checks for stalls.");
     }
     return this.#store.listProjectsWithOpenTasks();
+  }
+
+  /** Projects that open jobs reach (their goal, tasks or delegations), for Naru's own watches. */
+  listOpenJobProjectIds(actor: Actor): string[] {
+    if (actor.kind === "agent") {
+      throw new AgentPlatformError("AGENT_ROLE_DENIED", "Only Naru watches projects.");
+    }
+    const goals = this.#store.listHumanGoals(40);
+    const completed = new Set(
+      this.#store
+        .listJobStates(goals.map((goal) => goal.id))
+        .filter((state) => state.completedAt)
+        .map((state) => state.goalId),
+    );
+    const open = goals.filter((goal) => !completed.has(goal.id));
+    const work = this.#store.listGoalWork(open.map((goal) => goal.id));
+    return [
+      ...new Set(
+        [
+          ...open.map((goal) => scopeProjectId(goal.scope)),
+          ...work.tasks.map((item) => item.task.projectId),
+          ...work.delegations.map((item) => scopeProjectId(item.instruction.scope)),
+        ].filter((id): id is string => id !== null),
+      ),
+    ].sort();
+  }
+
+  /**
+   * Naru saw a project change outside its agents' turns (AP-D071): new commits, a branch move or
+   * files in git status. The event wakes the project's orchestrator and shows in the conversations
+   * of the project's open jobs. Only the paths and counts are kept, never file contents.
+   */
+  recordOutsideChange(
+    context: CommandContext,
+    input: {
+      readonly projectId: string;
+      /** The project or worktree checkout it was seen in, when that is not the project itself. */
+      readonly checkoutProjectId?: string;
+      readonly branch: string | null;
+      readonly commits: number;
+      readonly paths: readonly string[];
+    },
+  ): void {
+    this.#requireSystem(context.actor);
+    this.#command(
+      context,
+      "project.changed_outside",
+      input,
+      "project",
+      (events) => {
+        this.#requireProject(input.projectId);
+        // An event value holds up to 200 characters: the paths that fit, one per line, and a count.
+        const kept: string[] = [];
+        for (const path of input.paths) {
+          if ([...kept, path].join("\n").length > OUTSIDE_CHANGE_PATH_CHARACTERS) break;
+          kept.push(path);
+        }
+        events.push({
+          type: "project.changed_outside",
+          projectId: input.projectId,
+          subjectId: input.checkoutProjectId ?? input.projectId,
+          data: {
+            branch: input.branch,
+            commits: input.commits,
+            files: input.paths.length,
+            paths: kept.join("\n"),
+          },
+        });
+        return input.projectId;
+      },
+      (id) => id,
+    );
   }
 
   /**
@@ -3962,6 +4040,8 @@ const CAPABILITY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const CONVERSATION_INSTRUCTIONS = 200;
 /** The person's words outside an open job's work that an agent still reads (AP-D044). */
 const RECENT_WORDS = 20;
+/** Characters of paths one outside change keeps (AP-D071); the rest is only counted. */
+const OUTSIDE_CHANGE_PATH_CHARACTERS = 200;
 
 interface InstructionTarget {
   readonly projectId: string | null;
@@ -4238,6 +4318,8 @@ export interface JobConversation {
   readonly handoffs: readonly Handoff[];
   /** The orchestrator's result reports, one per round, oldest first (AP-D052). */
   readonly reports: readonly JobReport[];
+  /** Changes to its projects outside its agents' turns (AP-D071), oldest first. */
+  readonly outsideChanges: readonly AgentEvent[];
   /** Whom each of the person's words reached and who read it. */
   readonly receipts: readonly InstructionReceipt[];
   /** Who the person's words go to now: the project's orchestrator. */

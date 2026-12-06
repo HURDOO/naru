@@ -1,4 +1,5 @@
 import type {
+  AgentEvent,
   AgentSession,
   Handoff,
   Instruction,
@@ -48,6 +49,16 @@ export type ConversationItem =
       readonly at: string;
       readonly report: JobReport;
       readonly decisions: readonly Handoff[];
+    }
+  | {
+      /** The project changed outside the job's agents' turns (AP-D071), as Naru saw it in git. */
+      readonly kind: "outside";
+      readonly key: string;
+      readonly at: string;
+      readonly branch: string | null;
+      readonly commits: number;
+      readonly files: number;
+      readonly paths: readonly string[];
     };
 
 /**
@@ -107,9 +118,26 @@ export function conversationItems(conversation: JobConversation): ConversationIt
         (id) => handoffs.find((handoff) => handoff.id === id) ?? [],
       ),
     })),
+    ...(conversation.outsideChanges ?? []).map(outsideChange),
   ];
   // Stable: at the same instant the person's word comes before the answer to it.
   return items.sort((left, right) => left.at.localeCompare(right.at));
+}
+
+function outsideChange(event: AgentEvent): ConversationItem {
+  const count = (value: unknown) => (typeof value === "number" ? value : 0);
+  return {
+    kind: "outside",
+    key: `outside:${event.id}`,
+    at: event.createdAt,
+    branch: typeof event.data.branch === "string" ? event.data.branch : null,
+    commits: count(event.data.commits),
+    files: count(event.data.files),
+    paths:
+      typeof event.data.paths === "string" && event.data.paths !== ""
+        ? event.data.paths.split("\n")
+        : [],
+  };
 }
 
 function wordReceipt(
@@ -143,7 +171,8 @@ function isOrchestrator(agent: AgentSession): boolean {
 export function awaiting(
   items: readonly ConversationItem[],
 ): { readonly word: Instruction; readonly receipt: WordReceipt } | null {
-  const last = items.at(-1);
+  // A change Naru saw in the project answers nobody.
+  const last = items.filter((item) => item.kind !== "outside").at(-1);
   if (last === undefined || last.kind !== "person") return null;
   return { word: last.instruction, receipt: last.receipt };
 }

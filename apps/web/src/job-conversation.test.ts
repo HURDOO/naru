@@ -177,6 +177,37 @@ describe("job conversation (AP-D069)", () => {
   });
 });
 
+describe("changes outside the job (AP-D071)", () => {
+  it("shows them in order without ending the person's wait", () => {
+    const goal = word(1, 1);
+    const items = conversationItems(
+      conversation({
+        outsideChanges: [
+          {
+            seq: 9,
+            id: id(500),
+            type: "project.changed_outside",
+            projectId: PROJECT,
+            actor: { kind: "system" },
+            subjectId: PROJECT,
+            correlationId: null,
+            data: { branch: "main", commits: 1, files: 3, paths: "README.md\nsrc/a.ts" },
+            createdAt: at(5),
+          },
+        ],
+      }),
+    );
+    expect(items.map((item) => item.kind)).toEqual(["person", "outside"]);
+    expect(items[1]).toMatchObject({
+      branch: "main",
+      commits: 1,
+      files: 3,
+      paths: ["README.md", "src/a.ts"],
+    });
+    expect(awaiting(items)?.word.id).toBe(goal.id);
+  });
+});
+
 function handoff(n: number, minute: number, agentSessionId: string): Handoff {
   return {
     id: id(300 + n),
