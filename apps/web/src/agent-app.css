@@ -4899,6 +4899,61 @@ button.ag-tool-call:hover {
   justify-content: flex-start;
 }
 
+/* Questions, checks and result reports inside the conversation (AP-T27 step 2). */
+.ag-conversation-kind {
+  padding: 1px 8px;
+  border-radius: 999px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+.ag-conversation-card {
+  align-self: stretch;
+}
+
+.ag-conversation-card .ag-inbox-card {
+  max-width: none;
+}
+
+.ag-conversation-plain {
+  white-space: pre-wrap;
+}
+
+.ag-conversation-answer {
+  margin-top: 8px;
+  color: var(--green);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ag-conversation-check {
+  margin-top: 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.ag-conversation-decision {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 13.5px;
+}
+
+.ag-conversation-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ag-conversation-text .ag-conversation-actions {
+  margin-top: 12px;
+}
+
 .ag-conversation-closed {
   display: flex;
   flex-wrap: wrap;

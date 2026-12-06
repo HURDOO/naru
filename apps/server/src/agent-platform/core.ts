@@ -2472,10 +2472,17 @@ export class AgentPlatformCore {
       "job_message",
       (events) => {
         const { goal, tasks, delegations } = this.#jobWork(this.#jobGoalOf(input.goalId));
-        if (!this.#jobTouches(goal, tasks, delegations, agent.projectId)) {
+        // The orchestrator speaks for the whole job; a worker, reviewer or specialist for its own
+        // piece, so only in a job it works on (AP-D057).
+        const orchestrator =
+          agent.role === "project-orchestrator" || agent.role === "main-orchestrator";
+        const member = orchestrator
+          ? this.#jobTouches(goal, tasks, delegations, agent.projectId)
+          : this.#jobAgentIds(tasks, delegations).has(agent.id);
+        if (!member) {
           throw new AgentPlatformError(
             "AGENT_SCOPE_DENIED",
-            "This job does not reach your project.",
+            orchestrator ? "This job does not reach your project." : "You do not work on this job.",
           );
         }
         if (this.#store.getJobState(goal.id)?.completedAt) {
@@ -2558,11 +2565,17 @@ export class AgentPlatformCore {
     );
     const receipts = this.#store.listInstructionReceipts(words.map((word) => word.id));
     const messages = this.#store.listJobMessages(goal.id);
+    const handoffs = this.#store.listJobHandoffs(goal.id);
+    const reports = this.#store.listJobReports(goal.id);
     const recipients = this.#recipients(goal.scope).map((agent) => agent.id);
     const agentIds = new Set([
       ...recipients,
       ...messages.map((message) => message.authorAgentSessionId),
       ...receipts.map((receipt) => receipt.agentSessionId),
+      ...handoffs.flatMap((handoff) =>
+        handoff.requestedBy.kind === "agent" ? [handoff.requestedBy.agentSessionId] : [],
+      ),
+      ...reports.map((report) => report.reportedBy),
     ]);
     const projectIds = [
       ...new Set(
@@ -2581,10 +2594,12 @@ export class AgentPlatformCore {
         replies,
         tasks,
         state: this.#store.getJobState(goal.id) ?? undefined,
-        report: this.#store.listJobReports(goal.id).at(-1),
+        report: reports.at(-1),
       }),
       words,
       messages,
+      handoffs,
+      reports,
       receipts,
       recipientAgentSessionIds: recipients,
       agents: [...agentIds]
@@ -2593,9 +2608,15 @@ export class AgentPlatformCore {
     };
   }
 
-  /** The goal a job is named by: the goal itself or one of the person's later words in it. */
+  /**
+   * The goal a job is named by: the goal itself, one of the person's later words in it, or a
+   * delegation that serves one of them (what a worker was given).
+   */
   #jobGoalOf(instructionId: string): string {
-    const instruction = this.#requireInstruction(instructionId);
+    let instruction = this.#requireInstruction(instructionId);
+    if (instruction.author.kind === "agent" && instruction.originUserInstructionId !== null) {
+      instruction = this.#requireInstruction(instruction.originUserInstructionId);
+    }
     return instruction.author.kind === "human" && instruction.originUserInstructionId !== null
       ? instruction.originUserInstructionId
       : instruction.id;
@@ -2959,6 +2980,7 @@ export class AgentPlatformCore {
       (events) => {
         if (input.projectId !== null) this.#requireProject(input.projectId);
         this.#checkHandoffPayload(input.projectId, input.payload);
+        if (input.kind === "manual-test") this.#requireReviewedPiece(agent, input.payload);
         const handoff: Handoff = {
           id: this.#newId(),
           projectId: input.projectId,
@@ -2989,6 +3011,37 @@ export class AgentPlatformCore {
       },
       (id) => this.#requireHandoff(id),
     );
+  }
+
+  /**
+   * A worker's check of its own piece goes to the person once the piece passed review (AP-D057):
+   * the person sees work a reviewer already judged. Choosing between drafts is a question
+   * (`product-decision`) and goes at once. Orchestrators check whole jobs and are not held here.
+   */
+  #requireReviewedPiece(agent: AgentSession | null, payload: HandoffPayload): void {
+    if (agent === null || (agent.role !== "worker" && agent.role !== "specialist")) return;
+    const own = new Set<string>(
+      [agent.taskId ?? null, this.#store.findCurrentTaskForAgent(agent.id)?.id ?? null].filter(
+        (id): id is string => id !== null,
+      ),
+    );
+    for (const taskId of payload.blockingTaskIds) {
+      if (this.#store.getTask(taskId)?.assigneeAgentSessionId === agent.id) own.add(taskId);
+    }
+    for (const taskId of own) {
+      const reviews = this.#store.listReviews(taskId);
+      const passed = (["correctness", "intent"] as const).every(
+        (kind) => reviews.filter((review) => review.kind === kind).at(-1)?.verdict === "pass",
+      );
+      if (!passed) {
+        throw new AgentPlatformError(
+          "AGENT_INVALID_STATE",
+          "The person checks a piece after its review passed. Put your task to review and ask " +
+            "again once both reviews pass; to let the person choose between drafts, ask a " +
+            "product-decision instead.",
+        );
+      }
+    }
   }
 
   resolveHandoff(
@@ -4178,6 +4231,13 @@ export interface JobConversation {
   readonly words: readonly Instruction[];
   /** What the job's agents said to the person, oldest first. */
   readonly messages: readonly JobMessage[];
+  /**
+   * The job's questions and checks, open or answered, oldest first (AP-D050); they show in the
+   * conversation where they were asked, with their buttons (AP-D056).
+   */
+  readonly handoffs: readonly Handoff[];
+  /** The orchestrator's result reports, one per round, oldest first (AP-D052). */
+  readonly reports: readonly JobReport[];
   /** Whom each of the person's words reached and who read it. */
   readonly receipts: readonly InstructionReceipt[];
   /** Who the person's words go to now: the project's orchestrator. */

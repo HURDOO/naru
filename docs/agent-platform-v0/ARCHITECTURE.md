@@ -507,8 +507,13 @@ AP-T17의 목록·상세 카드 화면을 Figma 시안 v1 구조로 바꿨다. �
     돌려준 지시를 기록한다.
   - 멈춘 일: `StallMonitor`가 열린 작업이 있는 프로젝트에 더해, 지난 하루 동안의 사람 말을 프로젝트 오케스트레이터가
     읽지 않은 프로젝트를 본다(`listProjectsWithUnreadWords`). 원인은 `not-read`이고 작업 원인보다 앞선다.
-- 대화 보기: `GET /api/agent/jobs/:id/conversation`(Core `getJobConversation`)이 일, 사람 말, 메시지, 수신 기록,
-  지금 받는 오케스트레이터, 나온 에이전트(정리된 것 포함)를 준다.
+- 대화 보기: `GET /api/agent/jobs/:id/conversation`(Core `getJobConversation`)이 일, 사람 말, 메시지, 그 일의
+  질문·확인과 결과 보고, 수신 기록, 지금 받는 오케스트레이터, 나온 에이전트(정리된 것 포함)를 준다.
+- 작업자의 말(2단계): `postJobMessage`는 오케스트레이터에게는 그 일이 닿는 프로젝트를, 다른 역할에는 그 일의
+  작업·위임에 묶였는지(`#jobAgentIds`)를 본다. `#jobGoalOf`는 위임도 그 목표로 바꾼다. `requestHandoff`의
+  `#requireReviewedPiece`가 작업자·전문가의 `manual-test`를 자기 작업의 두 리뷰가 통과할 때까지 거절한다.
+  - web: `conversationItems`가 질문·확인(`handoff`)과 보고(`report`)를 끼워 넣는다. 열린 질문은 받은함의
+    `InboxCard`를 그대로 쓰고, 보고의 결정은 선택지 버튼으로 바로 답한다.
   - web: `JobConversation.tsx`(관제실 위의 화면 `job`, 3초마다 다시 읽음). 순서와 수신 표시는 `job-conversation.ts`의
     `conversationItems`·`awaiting`이 정한다. 맡긴 일 카드의 [대화]와 관제실 입력창이 연다. 에이전트 Pane 안의 관제실
     context에는 `openConversation`이 없다.

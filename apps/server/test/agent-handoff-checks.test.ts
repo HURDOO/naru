@@ -88,6 +88,13 @@ function fixture() {
   });
   const events: AgentEvent[] = [];
   core.subscribe((event) => events.push(event));
+  /** The person checks a worker's piece once both its reviews passed (AP-D057). */
+  const passReviews = (taskId: string = list.id) => {
+    const reviewer = spawn("reviewer", taskId);
+    for (const kind of ["correctness", "intent"] as const) {
+      core.submitReview(ctx(agent(reviewer)), { taskId, kind, verdict: "pass", findings: "ok" });
+    }
+  };
   return {
     repository,
     core,
@@ -103,6 +110,7 @@ function fixture() {
     worker,
     preview,
     events,
+    passReviews,
   };
 }
 
@@ -132,8 +140,57 @@ function expectCode(action: () => unknown, code: string): void {
 }
 
 describe("check requests (AP-D050)", () => {
+  it("hold a worker's check of its piece until both reviews passed (AP-D057)", () => {
+    const f = fixture();
+    const check = () =>
+      f.core.requestHandoff(f.ctx(agent(f.worker)), {
+        projectId: f.project.id,
+        kind: "manual-test",
+        payload: payload(),
+      });
+    expectCode(check, "AGENT_INVALID_STATE");
+    // Choosing between drafts is a question and goes at once.
+    expect(
+      f.core.requestHandoff(f.ctx(agent(f.worker)), {
+        projectId: f.project.id,
+        kind: "product-decision",
+        payload: payload({
+          reason: "시안 둘 중 고르기",
+          options: [
+            { label: "A", description: "목록형" },
+            { label: "B", description: "카드형" },
+          ],
+        }),
+      }).status,
+    ).toBe("open");
+    const reviewer = f.spawn("reviewer", f.list.id);
+    f.core.submitReview(f.ctx(agent(reviewer)), {
+      taskId: f.list.id,
+      kind: "correctness",
+      verdict: "pass",
+      findings: "ok",
+    });
+    expectCode(check, "AGENT_INVALID_STATE");
+    f.core.submitReview(f.ctx(agent(reviewer)), {
+      taskId: f.list.id,
+      kind: "intent",
+      verdict: "pass",
+      findings: "ok",
+    });
+    expect(check().status).toBe("open");
+    // The orchestrator's checks of the whole job are not held.
+    expect(
+      f.core.requestHandoff(f.ctx(agent(f.orchestrator)), {
+        projectId: f.project.id,
+        kind: "manual-test",
+        payload: payload({ blockingTaskIds: [f.list.id] }),
+      }).status,
+    ).toBe("open");
+  });
+
   it("carry a checklist and attachments, in the job of the worker's task", () => {
     const f = fixture();
+    f.passReviews();
     const attachments: HandoffAttachment[] = [
       { kind: "process", processId: f.preview.id, label: "미리보기 서버" },
       { kind: "file", path: "src/pages/tags.astro" },
@@ -217,6 +274,7 @@ describe("check requests (AP-D050)", () => {
 
   it("goes to its next round only by its own agent while it is open", () => {
     const f = fixture();
+    f.passReviews();
     const handoff = f.core.requestHandoff(f.ctx(agent(f.worker)), {
       projectId: f.project.id,
       kind: "manual-test",
@@ -278,6 +336,7 @@ describe("check request tools (AP-D050)", () => {
 
   it("checks file attachments where the agent works before recording, and updates rounds", async () => {
     const f = fixture();
+    f.passReviews();
     const checked: string[] = [];
     const workspace = new AgentWorkspace({
       core: f.core,

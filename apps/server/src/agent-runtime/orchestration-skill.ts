@@ -106,6 +106,8 @@ const ROLES: Readonly<Record<Exclude<AgentRole, "main-orchestrator">, string>> =
   first say what you understood: their request in your words and what you will assume. Then your
   plan, and later how the work goes when something changes that they would want to know. Their
   answers come back as user instructions of the job.
+- Workers tell the person about their own pieces in the same conversation. Do not retell what they
+  said; connect it: what it means for the whole job, what comes next.
 - Your core job is to hand work to other agents: plan, staff, delegate, follow up and integrate.
   Implementation (code changes, tests, builds) goes to workers through \`spawn_agent\` and
   \`delegate\`, not into your own turns. Write files yourself only when they serve coordination:
@@ -162,7 +164,12 @@ const ROLES: Readonly<Record<Exclude<AgentRole, "main-orchestrator">, string>> =
   \`running\`, \`blocked\` or \`review\`, and finish your run with \`finish_run\`.
 - Work in the worktree path you were given, if any. Publish what you produced (commits, test
   evidence) with \`publish_artifact\`; completion goes through review. \`open_pane\` shows the user a
-  file or document you want them to look at.`,
+  file or document you want them to look at.
+- Tell the person about your piece yourself, in the job's conversation with \`post_job_message\`
+  (\`job_id\` is the work you were given): when you finish it, what you did, how you checked it and
+  what is left, the way you end your work in a direct conversation.
+- The person checks your piece (\`manual-test\`) after both its reviews passed. To let them choose
+  between drafts before that, ask a \`product-decision\` with the drafts as options.`,
   reviewer: `## Role: reviewer
 
 - Judge both correctness and intent alignment: compare the original user instructions, the approved

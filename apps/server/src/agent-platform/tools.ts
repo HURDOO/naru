@@ -480,13 +480,15 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
   ),
   writeTool(
     "post_job_message",
-    "Say something to the person in a job's conversation, where they follow the job: what you " +
-      "understood when its goal reached you, your plan, how the work goes. Write it as you would " +
-      "in a direct conversation with them, in their language. It is kept verbatim and wakes " +
-      "nobody; their answer comes back as a user instruction of the job.",
+    "Say something to the person in a job's conversation, where they follow the job. An " +
+      "orchestrator says what it understood, its plan and how the work goes; a worker reports " +
+      "its own piece when it finishes. Write it as you would in a direct conversation with them, " +
+      "in their language. It is kept verbatim and wakes nobody; their answer comes back as a user " +
+      "instruction of the job.",
     z.strictObject({
       job_id: Id.describe(
-        "The job: the person's goal instruction, or any of their later words in it.",
+        "The job: the person's goal instruction, any of their later words in it, or the " +
+          "delegation you were given for it.",
       ),
       text: Text(NARU_AGENT_LIMITS.instructionCharacters),
     }),

@@ -144,6 +144,10 @@ export interface JobConversation {
   readonly words: readonly Instruction[];
   /** What the job's agents said to the person, oldest first. */
   readonly messages: readonly JobMessage[];
+  /** The job's questions and checks, open or answered (AP-D050); absent before AP-T27 step 2. */
+  readonly handoffs?: readonly Handoff[];
+  /** The orchestrator's result reports, one per round (AP-D052). */
+  readonly reports?: readonly JobReport[];
   /** Whom each of the person's words reached and who read it, as Naru saw it. */
   readonly receipts: readonly InstructionReceipt[];
   /** Who the person's words go to now: the project's orchestrator. */

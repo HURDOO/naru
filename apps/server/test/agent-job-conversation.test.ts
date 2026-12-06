@@ -231,12 +231,13 @@ describe("a job's conversation (AP-D069)", () => {
     }
   });
 
-  it("lets only the job's own orchestrator post, and only while the job is open", () => {
+  it("lets the job's orchestrator and its own workers post, only while the job is open", () => {
     const f = fixture();
     const goal = f.give("태그 페이지를 만들어 줘");
+    // A worker speaks only for a piece of this job (AP-D057).
     expectCode(
       () => f.core.postJobMessage(f.ctx(agent(f.worker)), { goalId: goal.id, text: "작업자" }),
-      "AGENT_ROLE_DENIED",
+      "AGENT_SCOPE_DENIED",
     );
     expectCode(
       () =>
@@ -255,14 +256,21 @@ describe("a job's conversation (AP-D069)", () => {
       verbatim: "태그 페이지",
       originUserInstructionId: goal.id,
     });
-    // A job is named by its goal; a delegation is not a job.
+    // Given the work, the worker reports its piece verbatim, naming the job by what it was given.
+    const report = f.core.postJobMessage(f.ctx(agent(f.worker)), {
+      goalId: delegation.id,
+      text: "태그 목록을 만들고 테스트 3개로 확인했습니다. 남은 것: 빈 태그 숨기기.",
+    });
+    expect(report).toMatchObject({ goalId: goal.id, authorAgentSessionId: f.worker });
+    expect(f.core.getJobConversation(HUMAN, goal.id).messages).toEqual([report]);
+    // A job is named by the person's words or the work given for them, not by an agent's own id.
     expectCode(
       () =>
         f.core.postJobMessage(f.ctx(agent(f.orchestrator)), {
-          goalId: delegation.id,
-          text: "위임",
+          goalId: f.worker,
+          text: "에이전트",
         }),
-      "AGENT_INVALID_REFERENCE",
+      "AGENT_NOT_FOUND",
     );
     f.core.completeJob(f.ctx(HUMAN), { goalId: goal.id, retireAgentSessionIds: [] });
     expectCode(

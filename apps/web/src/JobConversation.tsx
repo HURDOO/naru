@@ -1,8 +1,10 @@
-import type { AgentSession } from "@naru/contracts/naru-agent/v1";
+import type { AgentSession, Handoff, JobReport } from "@naru/contracts/naru-agent/v1";
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import { InboxCard } from "./AgentInbox";
 import { useAgentApp } from "./agent-context";
 import { messageOf } from "./agent-data";
 import { autosize, submitOnEnter } from "./agent-dom";
+import { handoffKindLabel } from "./agent-labels";
 import { clock, isLive } from "./agent-model";
 import { Avatar, Icon } from "./agent-ui";
 import type { JobConversation as Conversation } from "./api";
@@ -116,12 +118,29 @@ export function JobConversation({
         {items.map((item) =>
           item.kind === "person" ? (
             <PersonWord key={item.key} item={item} reader={agentOf(item.receipt.readerId)} />
-          ) : (
+          ) : item.kind === "agent" ? (
             <AgentMessage
               key={item.key}
               agent={agentOf(item.message.authorAgentSessionId)}
               text={item.message.text}
               at={item.message.createdAt}
+            />
+          ) : item.kind === "handoff" ? (
+            <HandoffItem
+              key={item.key}
+              handoff={item.handoff}
+              agent={agentOf(
+                item.handoff.requestedBy.kind === "agent"
+                  ? item.handoff.requestedBy.agentSessionId
+                  : null,
+              )}
+            />
+          ) : (
+            <ReportItem
+              key={item.key}
+              report={item.report}
+              decisions={item.decisions}
+              agent={agentOf(item.report.reportedBy)}
             />
           ),
         )}
@@ -205,29 +224,170 @@ function AgentMessage({
   readonly text: string;
   readonly at: string;
 }): React.JSX.Element {
-  const app = useAgentApp();
-  const identity = agent === undefined ? null : app.identity(agent);
   return (
     <li className="ag-turn ag-conversation-message">
-      <span className="ag-turn-head">
-        {identity !== null && <Avatar identity={identity} size={22} />}
-        {identity?.name ?? "에이전트"}
-        {identity !== null && <span className="ag-muted">{identity.role}</span>}
-        <span className="ag-muted">· {clock(at)}</span>
-        {agent !== undefined && !agent.retiredAt && (
-          <button
-            className="ag-link ag-conversation-open"
-            type="button"
-            onClick={() => app.openChat(agent.id)}
-          >
-            과정 보기
-          </button>
-        )}
-      </span>
+      <Speaker agent={agent} at={at} />
       <div className="ag-conversation-text">
         <SafeMarkdown markdown={text} />
       </div>
     </li>
+  );
+}
+
+/** Who said it and when, the head of every agent's item in the conversation. */
+function Speaker({
+  agent,
+  at,
+  label,
+}: {
+  readonly agent: AgentSession | undefined;
+  readonly at: string;
+  readonly label?: string;
+}): React.JSX.Element {
+  const app = useAgentApp();
+  const identity = agent === undefined ? null : app.identity(agent);
+  return (
+    <span className="ag-turn-head">
+      {identity !== null && <Avatar identity={identity} size={22} />}
+      {identity?.name ?? "에이전트"}
+      {identity !== null && <span className="ag-muted">{identity.role}</span>}
+      <span className="ag-muted">· {clock(at)}</span>
+      {label !== undefined && <span className="ag-conversation-kind">{label}</span>}
+      {agent !== undefined && !agent.retiredAt && (
+        <button
+          className="ag-link ag-conversation-open"
+          type="button"
+          onClick={() => app.openChat(agent.id)}
+        >
+          과정 보기
+        </button>
+      )}
+    </span>
+  );
+}
+
+/**
+ * A question or check where it was asked (AP-D056): while open, the same card and buttons as
+ * "나를 기다리는 것"; once answered, the question with the person's answer.
+ */
+function HandoffItem({
+  handoff,
+  agent,
+}: {
+  readonly handoff: Handoff;
+  readonly agent: AgentSession | undefined;
+}): React.JSX.Element {
+  const app = useAgentApp();
+  const open = app.inbox.find((item) => item.key === `handoff:${handoff.id}`);
+  return (
+    <li className="ag-turn ag-conversation-message" data-kind="handoff">
+      <Speaker agent={agent} at={handoff.createdAt} label={handoffKindLabel(handoff.kind)} />
+      {handoff.status === "open" && open !== undefined ? (
+        <div className="ag-conversation-card">
+          <InboxCard item={open} />
+        </div>
+      ) : (
+        <div className="ag-conversation-text">
+          <p className="ag-conversation-plain">{handoff.payload.reason}</p>
+          {handoff.resolution !== null && (
+            <p className="ag-conversation-answer">
+              내 답 · {handoff.resolution.chosenOption ?? handoff.resolution.decision}
+            </p>
+          )}
+          {handoff.status === "cancelled" && (
+            <p className="ag-muted">에이전트가 이 질문을 거둬들였습니다.</p>
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
+/**
+ * The orchestrator's result report as its message (AP-D056): the summary, where to open the result
+ * and the decisions as buttons. The whole report with its test steps is one button away.
+ */
+function ReportItem({
+  report,
+  decisions,
+  agent,
+}: {
+  readonly report: JobReport;
+  readonly decisions: readonly Handoff[];
+  readonly agent: AgentSession | undefined;
+}): React.JSX.Element {
+  const app = useAgentApp();
+  const check = report.check;
+  return (
+    <li className="ag-turn ag-conversation-message" data-kind="report">
+      <Speaker agent={agent} at={report.createdAt} label={`결과 보고 · ${report.round}라운드`} />
+      <div className="ag-conversation-text">
+        <SafeMarkdown markdown={report.summary} />
+        <p className="ag-conversation-check">
+          <span className="ag-muted">확인할 곳</span>{" "}
+          {check.kind === "process" || check.kind === "url" ? (
+            <a href={check.url} target="_blank" rel="noreferrer noopener">
+              {check.url}
+            </a>
+          ) : check.kind === "command" ? (
+            <code>{check.command}</code>
+          ) : (
+            <code>{check.path}</code>
+          )}
+        </p>
+        {decisions.map((decision) => (
+          <Decision key={decision.id} handoff={decision} />
+        ))}
+        <div className="ag-conversation-actions">
+          {app.openResult !== undefined && (
+            <button
+              className="ag-button"
+              data-variant="primary"
+              type="button"
+              onClick={() => app.openResult?.(report.goalId)}
+            >
+              결과 확인
+            </button>
+          )}
+        </div>
+      </div>
+    </li>
+  );
+}
+
+/** One decision a report asks, answered with its options right there. */
+function Decision({ handoff }: { readonly handoff: Handoff }): React.JSX.Element {
+  const app = useAgentApp();
+  const recommended = handoff.payload.recommendation;
+  return (
+    <div className="ag-conversation-decision">
+      <p>{handoff.payload.reason}</p>
+      {handoff.status === "open" ? (
+        <div className="ag-conversation-options" role="group" aria-label={handoff.payload.reason}>
+          {handoff.payload.options.map((option) => (
+            <button
+              key={option.label}
+              className="ag-button"
+              type="button"
+              title={option.description}
+              disabled={!app.mutationAllowed}
+              onClick={() =>
+                void app.act(`결정을 전했습니다: ${option.label}`, () =>
+                  app.api.resolveHandoff(handoff.id, option.label, option.label),
+                )
+              }
+            >
+              {option.label}
+              {option.label === recommended ? " · 추천" : ""}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <p className="ag-conversation-answer">
+          내 답 · {handoff.resolution?.chosenOption ?? handoff.resolution?.decision ?? "거둬들임"}
+        </p>
+      )}
+    </div>
   );
 }
 

@@ -1,8 +1,10 @@
 import type {
   AgentSession,
+  Handoff,
   Instruction,
   InstructionReceipt,
   JobMessage,
+  JobReport,
 } from "@naru/contracts/naru-agent/v1";
 import type { JobConversation } from "./api";
 
@@ -31,10 +33,31 @@ export type ConversationItem =
       readonly key: string;
       readonly at: string;
       readonly message: JobMessage;
+    }
+  | {
+      /** A question or check an agent asked, where it was asked, with its buttons (AP-D056). */
+      readonly kind: "handoff";
+      readonly key: string;
+      readonly at: string;
+      readonly handoff: Handoff;
+    }
+  | {
+      /** The orchestrator's result report and the decisions it asks (AP-D052). */
+      readonly kind: "report";
+      readonly key: string;
+      readonly at: string;
+      readonly report: JobReport;
+      readonly decisions: readonly Handoff[];
     };
 
-/** The person's words and the agents' messages of a job, in the order they were said. */
+/**
+ * The person's words, the agents' messages, their questions and checks and the result reports of a
+ * job, in the order they came. A report's decisions show inside the report, not on their own.
+ */
 export function conversationItems(conversation: JobConversation): ConversationItem[] {
+  const handoffs = conversation.handoffs ?? [];
+  const reports = conversation.reports ?? [];
+  const inReports = new Set(reports.flatMap((report) => report.decisionHandoffIds));
   const goalId = conversation.job.goal.id;
   const rounds = new Map(
     (conversation.job.followUps ?? []).map((followUp, index) => [followUp.id, index + 2]),
@@ -66,6 +89,23 @@ export function conversationItems(conversation: JobConversation): ConversationIt
       key: `message:${message.id}`,
       at: message.createdAt,
       message,
+    })),
+    ...handoffs
+      .filter((handoff) => !inReports.has(handoff.id))
+      .map((handoff): ConversationItem => ({
+        kind: "handoff",
+        key: `handoff:${handoff.id}`,
+        at: handoff.createdAt,
+        handoff,
+      })),
+    ...reports.map((report): ConversationItem => ({
+      kind: "report",
+      key: `report:${report.id}`,
+      at: report.createdAt,
+      report,
+      decisions: report.decisionHandoffIds.flatMap(
+        (id) => handoffs.find((handoff) => handoff.id === id) ?? [],
+      ),
     })),
   ];
   // Stable: at the same instant the person's word comes before the answer to it.

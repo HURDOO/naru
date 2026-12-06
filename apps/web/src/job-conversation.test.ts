@@ -1,4 +1,10 @@
-import type { AgentSession, Instruction, JobMessage } from "@naru/contracts/naru-agent/v1";
+import type {
+  AgentSession,
+  Handoff,
+  Instruction,
+  JobMessage,
+  JobReport,
+} from "@naru/contracts/naru-agent/v1";
 import { describe, expect, it } from "vitest";
 import type { JobConversation } from "./api";
 import { awaiting, conversationItems } from "./job-conversation";
@@ -135,4 +141,67 @@ describe("job conversation (AP-D069)", () => {
       receipt: { deliveredAt: null, readAt: null, readerId: null },
     });
   });
+
+  it("shows a worker's question where it was asked and a report with its own decisions", () => {
+    const orchestrator = agentOf(1, "project-orchestrator");
+    const worker = agentOf(2, "worker");
+    const question = handoff(1, 3, worker.id);
+    const decision = handoff(2, 8, orchestrator.id);
+    const report: JobReport = {
+      id: id(400),
+      goalId: id(1),
+      round: 1,
+      reportedBy: orchestrator.id,
+      summary: "태그 페이지를 만들었습니다.",
+      check: { kind: "url", url: "http://192.0.2.10:4321/tags", reach: "lan" },
+      checkedAt: at(9),
+      testFlow: [{ action: "태그 목록을 연다", expect: "태그가 보인다" }],
+      changed: [],
+      verified: [],
+      notes: [],
+      decisionHandoffIds: [decision.id],
+      createdAt: at(9),
+    };
+    const items = conversationItems(
+      conversation({
+        agents: [orchestrator, worker],
+        messages: [message(1, 5, worker.id)],
+        handoffs: [question, decision],
+        reports: [report],
+      }),
+    );
+    expect(items.map((item) => item.kind)).toEqual(["person", "handoff", "agent", "report"]);
+    expect(items.at(-1)).toMatchObject({ kind: "report", decisions: [{ id: decision.id }] });
+    // An answer to the person's word ends the wait, whatever kind it is.
+    expect(awaiting(items)).toBeNull();
+  });
 });
+
+function handoff(n: number, minute: number, agentSessionId: string): Handoff {
+  return {
+    id: id(300 + n),
+    projectId: PROJECT,
+    kind: "product-decision",
+    status: "open",
+    requestedBy: { kind: "agent", agentSessionId },
+    payload: {
+      reason: `질문 ${n}`,
+      blockingTaskIds: [],
+      independentWorkToContinue: [],
+      options: [
+        { label: "A", description: "가" },
+        { label: "B", description: "나" },
+      ],
+      recommendation: "A",
+      risks: [],
+      preparedEnvironment: [],
+      resumeCondition: "결정",
+    },
+    resolution: null,
+    jobGoalId: id(1),
+    round: 1,
+    createdAt: at(minute),
+    updatedAt: null,
+    resolvedAt: null,
+  };
+}

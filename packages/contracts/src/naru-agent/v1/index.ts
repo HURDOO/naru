@@ -627,6 +627,7 @@ export const AGENT_ROLE_COMMANDS: Readonly<Record<AgentRole, readonly AgentComma
     "handoff.update",
     "artifact.publish",
     "pane.open",
+    "job.message",
     ...PROCESS_COMMANDS,
   ],
   reviewer: [
@@ -637,6 +638,7 @@ export const AGENT_ROLE_COMMANDS: Readonly<Record<AgentRole, readonly AgentComma
     "handoff.cancel",
     "handoff.update",
     "process.read",
+    "job.message",
   ],
   specialist: [
     "state.read",
@@ -647,6 +649,7 @@ export const AGENT_ROLE_COMMANDS: Readonly<Record<AgentRole, readonly AgentComma
     "handoff.update",
     "artifact.publish",
     "pane.open",
+    "job.message",
     ...PROCESS_COMMANDS,
   ],
 };

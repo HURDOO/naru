@@ -6,7 +6,8 @@
 //   in the job's conversation (AP-D069); SLOW in them keeps it in its turn for a while first
 //   PLAN (project orchestrator): intent contract, plan, two workers and a reviewer, four tasks,
 //   and the plan in the job's conversation
-//   WORK (worker): edits, a test run, a test artifact, progress, review status
+//   WORK (worker): edits, a test run, a test artifact, progress, review status, and its own report
+//   in the job's conversation (AP-D057)
 //   APPROVE: asks the person to allow a command; ASK: asks for a product decision
 //   DEMO: starts a shared process and asks for a manual test; SLOW: a long turn
 //   CHECK: a check request with a checklist and attachments; FIX in a later reply sends its next
@@ -477,6 +478,19 @@ export function query({ prompt, options }) {
           await sleep(45_000);
         }
         await work(options, goal);
+        // AP-D057: the worker tells the person about its own piece, verbatim, in the job.
+        if (latest !== undefined) {
+          await act(options, "post_job_message", {
+            job_id: latest.id,
+            text: [
+              "제 몫을 끝냈습니다.",
+              "",
+              "- 한 일: `issueSession`이 30분 동안 쓰지 않으면 만료되게 했습니다.",
+              "- 확인: `session.test.ts` 3개 통과.",
+              "- 남은 것: 리뷰 두 개.",
+            ].join("\n"),
+          });
+        }
         if (goal.includes("ASK")) {
           const projectId = latest?.scope.projectId ?? null;
           const state =
