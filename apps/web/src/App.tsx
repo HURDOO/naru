@@ -79,6 +79,12 @@ import type { WorkspaceViewMode } from "./workspace-view";
 import { MainNav, type MainView } from "./MainNav";
 import type { PaneOwner } from "./workspace-model";
 import {
+  browserStorage,
+  readScreenChoice,
+  writeScreenChoice,
+  type ScreenChoice,
+} from "./next-choice";
+import {
   readSelection,
   resolveSelection,
   writeSelection,
@@ -106,6 +112,9 @@ const WorkspaceScreen = lazy(async () => {
   const module = await import("./WorkspaceScreen");
   return { default: module.WorkspaceScreen };
 });
+
+/** The new screen (시안 C), chosen per device while it is tried out; it loads only when chosen. */
+const NextApp = lazy(() => import("./NextApp"));
 
 type SidebarFocusTarget = "close" | "project-form" | "selected-action";
 
@@ -208,6 +217,13 @@ export default function App(): React.JSX.Element {
     setMainViewState(view);
   }, []);
   const [agentsAvailable, setAgentsAvailable] = useState(false);
+  const [screenChoice, setScreenChoiceState] = useState<ScreenChoice>(() =>
+    readScreenChoice(window.location.search, browserStorage()),
+  );
+  const setScreenChoice = useCallback((choice: ScreenChoice): void => {
+    setScreenChoiceState(choice);
+    writeScreenChoice(choice, browserStorage());
+  }, []);
   /** What waits for the person across projects, for the top bar on either view. */
   const [agentWaiting, setAgentWaiting] = useState(0);
   /** Agents and their Panes, for owner marks in the workspace list (AP-D029). */
@@ -1264,6 +1280,37 @@ export default function App(): React.JSX.Element {
     return <LoginScreen api={api} notice={signedOutNotice} onSignedIn={signedIn} />;
   }
 
+  if (screenChoice === "next" && agentsAvailable && selectedProject) {
+    return (
+      <div
+        className="app-shell"
+        data-connection-state={connectionStatus.state}
+        data-surface-role={connectionStatus.surfaceRole ?? "none"}
+      >
+        <Suspense
+          fallback={
+            <div className="inline-loading">
+              <span /> 새 화면을 여는 중…
+            </div>
+          }
+        >
+          <NextApp
+            api={api}
+            projects={projects}
+            currentProjectId={selectedProject.id}
+            mutationAllowed={mutationAllowed}
+            onTakeControl={() => connection?.takeControl(workspace?.activePaneId ?? undefined)}
+            onOpenPane={(paneId, projectId) => {
+              setScreenChoice("old");
+              void openAgentPane(paneId, projectId);
+            }}
+            onLeave={() => setScreenChoice("old")}
+          />
+        </Suspense>
+      </div>
+    );
+  }
+
   return (
     <div
       className="app-shell"
@@ -1311,6 +1358,16 @@ export default function App(): React.JSX.Element {
               waiting={agentWaiting}
               onChange={navigate}
             />
+          )}
+          {newWorkspaceUi && selectedProject && (
+            <button
+              className="quiet-button next-screen-button"
+              type="button"
+              title="새 화면(시안)으로 바꿉니다. 왼쪽 아래에서 언제든 돌아올 수 있습니다."
+              onClick={() => setScreenChoice("next")}
+            >
+              새 화면
+            </button>
           )}
           <ConnectionBadge snapshot={connectionStatus} />
           <div className="desktop-topbar-actions">
