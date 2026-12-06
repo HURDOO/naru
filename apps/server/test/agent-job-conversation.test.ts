@@ -373,6 +373,39 @@ describe("job conversation tools (AP-D069, AP-D070)", () => {
   });
 });
 
+describe("a worker's own report (AP-D057)", () => {
+  const tool = (name: string) => AGENT_TOOLS.find((candidate) => candidate.name === name)!;
+
+  it("reminds a worker that finishes a run without telling the person, until it does", () => {
+    const f = fixture();
+    const goal = f.give("태그 페이지를 만들어 줘");
+    const task = f.core.createTask(f.ctx(agent(f.orchestrator)), {
+      projectId: f.blog.id,
+      title: "태그 목록",
+      purpose: "",
+      completionCriteria: ["tests pass"],
+      originInstructionId: goal.id,
+      assigneeAgentSessionId: f.worker,
+    });
+    const run = () =>
+      f.core.startRun(f.ctx(agent(f.orchestrator)), {
+        taskId: task.id,
+        agentSessionId: f.worker,
+        runtime: "claude",
+      });
+    const finish = (id: string) =>
+      tool("finish_run").run(f.core, agent(f.worker), { run_id: id, status: "succeeded" }) as {
+        reminder?: string;
+      };
+    expect(finish(run().id).reminder).toContain("post_job_message");
+    f.core.postJobMessage(f.ctx(agent(f.worker)), {
+      goalId: goal.id,
+      text: "태그 목록을 만들었습니다.",
+    });
+    expect(finish(run().id).reminder).toBeUndefined();
+  });
+});
+
 describe("job conversation migration (v28)", () => {
   it("names existing agents, unique among the live ones, and adds the conversation tables", () => {
     const database = new Database(":memory:");

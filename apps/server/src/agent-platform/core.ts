@@ -2615,6 +2615,29 @@ export class AgentPlatformCore {
   }
 
   /**
+   * Whether a worker or specialist finished a run of a job's task without saying anything in that
+   * job's conversation (AP-D057). Naru then reminds it once, in the tool's answer.
+   */
+  pieceUnreported(actor: Actor, runId: string): boolean {
+    if (actor.kind !== "agent") return false;
+    const agent = this.#store.getAgentSession(actor.agentSessionId);
+    if (agent === null || (agent.role !== "worker" && agent.role !== "specialist")) return false;
+    const run = this.#store.getRun(runId);
+    const task = run === null ? null : this.#store.getTask(run.taskId);
+    if (task === null) return false;
+    try {
+      const goalId = this.#jobGoalOf(task.originInstructionId);
+      this.#jobWork(goalId);
+      return !this.#store
+        .listJobMessages(goalId)
+        .some((message) => message.authorAgentSessionId === agent.id);
+    } catch {
+      // A task that serves no job the person gave has no conversation to speak in.
+      return false;
+    }
+  }
+
+  /**
    * The goal a job is named by: the goal itself, one of the person's later words in it, or a
    * delegation that serves one of them (what a worker was given).
    */

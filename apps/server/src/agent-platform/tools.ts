@@ -630,13 +630,23 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       error_class: z.string().max(80).optional(),
       summary: Text().optional(),
     }),
-    (core, context, input) =>
-      core.finishRun(context, {
+    (core, context, input) => {
+      const run = core.finishRun(context, {
         runId: input.run_id,
         status: input.status,
         ...(input.error_class === undefined ? {} : { errorClass: input.error_class }),
         ...(input.summary === undefined ? {} : { summary: input.summary }),
-      }),
+      });
+      // A worker that has not told the person about its piece hears so once more (AP-D057).
+      return core.pieceUnreported(context.actor, run.id)
+        ? {
+            ...run,
+            reminder:
+              "You have not told the person about your piece yet: post_job_message in the job's " +
+              "conversation, the way you end your work in a direct conversation.",
+          }
+        : run;
+    },
   ),
   writeTool(
     "request_human_handoff",
