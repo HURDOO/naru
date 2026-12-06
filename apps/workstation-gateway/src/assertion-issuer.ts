@@ -18,9 +18,14 @@ export class GatewayAssertionIssuer {
     private readonly clock: GatewayClock = new SystemGatewayClock(),
   ) {}
 
+  /**
+   * `preview` marks a preview-entrance principal: its `origin` is the preview origin, so a
+   * verifier that expects the canonical Origin rejects it (PI-D021).
+   */
   issue(
     app: GatewayManagedAppRegistration,
     session: AuthenticatedGatewaySession,
+    preview?: { readonly origin: string; readonly binding: string },
   ): IssuedGatewayAssertion {
     const issuedAt = Math.floor(this.clock.nowMs() / 1_000);
     const principal: GatewayPrincipalV1 = {
@@ -31,11 +36,12 @@ export class GatewayAssertionIssuer {
       authTime: session.authTime,
       methods: ["passkey"],
       userVerified: true,
-      origin: this.config.browserOrigin,
+      origin: preview?.origin ?? this.config.browserOrigin,
       ingressProfile: this.config.ingressProfileId,
       ...(app.includeCredentialRef
         ? { credentialRef: this.#credentialReference(app.appId, session.credentialId) }
         : {}),
+      ...(preview === undefined ? {} : { previewBinding: preview.binding }),
       issuedAt,
       expiresAt: issuedAt + this.config.principalTtlSeconds,
       assertionId: randomUUID(),

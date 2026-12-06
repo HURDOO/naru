@@ -3,6 +3,7 @@ import { isAbsolute } from "node:path";
 import {
   ExactHttpsOriginSchema,
   GatewayAppModeSchema,
+  WORKSTATION_GATEWAY_PREVIEW_LIMITS,
   isWorkstationGatewayBrowserPath,
 } from "@naru/contracts/workstation-gateway/v1";
 import { GatewayIngressV0Schema, type PrivateIngressV0 } from "@naru/contracts/private-ingress/v0";
@@ -53,6 +54,12 @@ const GatewayManagedAppSchema = z.strictObject({
   ]),
   includeCredentialRef: z.boolean().default(true),
   enabled: z.boolean().default(true),
+  /** Preview listeners of this app on the canonical hostname; direct private TLS only (PI-D021). */
+  previewPorts: z
+    .array(z.number().int().min(1).max(65_535))
+    .min(1)
+    .max(WORKSTATION_GATEWAY_PREVIEW_LIMITS.portsPerApp)
+    .optional(),
 });
 
 const AppManagedAppSchema = z.strictObject({
@@ -176,6 +183,44 @@ export const WorkstationGatewayConfigSchema = z
       }
     }
 
+    const previewPorts = new Set<number>();
+    for (const [index, app] of config.appRegistrations.entries()) {
+      if (app.mode !== "gateway-managed" || app.previewPorts === undefined) continue;
+      const path = ["appRegistrations", index, "previewPorts"];
+      if (!(config.version === 2 && config.browserIngress.kind === "direct-private-tls")) {
+        context.addIssue({
+          code: "custom",
+          path,
+          message: "Preview ports require direct private TLS ingress.",
+        });
+        continue;
+      }
+      if (!app.enabled) {
+        context.addIssue({
+          code: "custom",
+          path,
+          message: "Preview ports require an enabled app.",
+        });
+      }
+      for (const port of app.previewPorts) {
+        if (port === config.browserIngress.listener.port || previewPorts.has(port)) {
+          context.addIssue({
+            code: "custom",
+            path,
+            message: "Preview ports must be distinct from each other and the canonical listener.",
+          });
+        }
+        previewPorts.add(port);
+      }
+    }
+    if (previewPorts.size > WORKSTATION_GATEWAY_PREVIEW_LIMITS.portsPerGateway) {
+      context.addIssue({
+        code: "custom",
+        path: ["appRegistrations"],
+        message: "Gateway preview ports exceed the per-Gateway limit.",
+      });
+    }
+
     const appIds = new Set<string>();
     const routes: { index: number; prefix: string }[] = [];
     for (const [index, app] of config.appRegistrations.entries()) {
@@ -227,6 +272,41 @@ export function isDirectPrivateWorkstationGatewayConfig(
   config: WorkstationGatewayConfig,
 ): config is DirectPrivateWorkstationGatewayConfig {
   return config.version === 2 && config.browserIngress.kind === "direct-private-tls";
+}
+
+/** One preview listener: a port of the canonical hostname that serves one app (PI-D021). */
+export interface GatewayPreviewListenerTarget {
+  readonly app: GatewayManagedAppRegistration;
+  readonly port: number;
+  /** `https://<canonical hostname>:<port>` */
+  readonly origin: string;
+  /** The exact `Host` header of the preview origin. */
+  readonly host: string;
+}
+
+export function gatewayPreviewListenerTargets(
+  config: WorkstationGatewayConfig,
+): readonly GatewayPreviewListenerTarget[] {
+  if (!isDirectPrivateWorkstationGatewayConfig(config)) return [];
+  const hostname = new URL(config.browserOrigin).hostname;
+  const targets: GatewayPreviewListenerTarget[] = [];
+  for (const app of config.appRegistrations) {
+    if (app.mode !== "gateway-managed" || !app.enabled) continue;
+    for (const port of app.previewPorts ?? []) {
+      const origin = new URL(`https://${hostname}:${port}`).origin;
+      targets.push({ app, port, origin, host: new URL(origin).host });
+    }
+  }
+  return targets;
+}
+
+/** Cookies the Gateway owns on the hostname: its session cookie and every preview cookie. */
+export function isGatewayOwnedCookieName(name: string, sessionCookieName: string): boolean {
+  return name === sessionCookieName || name.startsWith(`${sessionCookieName}-pv`);
+}
+
+export function gatewayPreviewCookieName(sessionCookieName: string, port: number): string {
+  return `${sessionCookieName}-pv${port}`;
 }
 
 export function gatewayLoopbackListenTarget(

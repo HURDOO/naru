@@ -439,6 +439,21 @@ export class GatewayRepository {
     return row === undefined ? undefined : decodeSession(row);
   }
 
+  getSessionById(sessionId: string): StoredSession | undefined {
+    this.#assertOpen();
+    const row = this.#database
+      .prepare(
+        `SELECT s.session_id, s.token_digest, s.csrf_digest, s.subject,
+                s.credential_record_id, c.credential_id, s.auth_time, s.created_at,
+                s.last_seen_at, s.expires_at, s.revoked_at
+           FROM browser_sessions s
+           JOIN passkey_credentials c ON c.credential_record_id = s.credential_record_id
+          WHERE s.session_id = ?`,
+      )
+      .get(sessionId) as SessionRow | undefined;
+    return row === undefined ? undefined : decodeSession(row);
+  }
+
   updateSessionActivity(sessionId: string, now: number): boolean {
     this.#assertOpen();
     return (

@@ -5,10 +5,13 @@ import {
   type RequestOptions,
 } from "node:http";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { WORKSTATION_GATEWAY_ASSERTION_HEADER } from "@naru/contracts/workstation-gateway/v1";
+import {
+  WORKSTATION_GATEWAY_ASSERTION_HEADER,
+  WORKSTATION_GATEWAY_PREVIEW_UPSTREAM_PREFIX,
+} from "@naru/contracts/workstation-gateway/v1";
 import WebSocket, { type RawData } from "ws";
 import { isReservedIdentityHeaderName } from "./browser-security.js";
-import type { GatewayManagedAppRegistration } from "./config.js";
+import { isGatewayOwnedCookieName, type GatewayManagedAppRegistration } from "./config.js";
 import { GatewayError } from "./gateway-error.js";
 import type { GatewayLogger } from "./logging.js";
 import { assertPrivateUnixSocket } from "./security.js";
@@ -28,19 +31,27 @@ const HOP_BY_HOP_HEADERS = new Set([
   "upgrade",
 ]);
 
+/** A preview-entrance request: no route prefix, and only the canonical Origin may frame it. */
+export interface GatewayPreviewProxyOptions {
+  /** The canonical Origin, the one page allowed to put the preview in a frame. */
+  readonly frameAncestor: string;
+}
+
 export interface GatewayHttpProxyInput {
   readonly request: FastifyRequest;
   readonly reply: FastifyReply;
   readonly app: GatewayManagedAppRegistration;
   readonly assertion: string;
   readonly sessionCookieName: string;
+  readonly preview?: GatewayPreviewProxyOptions;
 }
 
 export async function proxyGatewayHttp(input: GatewayHttpProxyInput): Promise<void> {
-  const targetPath = upstreamPath(
-    input.request.raw.url ?? input.request.url,
-    input.app.routePrefix,
-  );
+  const rawUrl = input.request.raw.url ?? input.request.url;
+  const targetPath =
+    input.preview === undefined
+      ? upstreamPath(rawUrl, input.app.routePrefix)
+      : previewUpstreamPath(rawUrl);
   const headers = sanitizedUpstreamHeaders(
     input.request.headers,
     input.sessionCookieName,
@@ -67,12 +78,22 @@ export async function proxyGatewayHttp(input: GatewayHttpProxyInput): Promise<vo
           }
           if (normalizedName === "set-cookie") {
             const cookies = (Array.isArray(value) ? value : [value]).filter(
-              (cookie) => cookieName(cookie) !== input.sessionCookieName,
+              (cookie) => !isGatewayOwnedCookieName(cookieName(cookie), input.sessionCookieName),
             );
             if (cookies.length > 0) input.reply.header(name, cookies);
             continue;
           }
+          if (input.preview !== undefined && normalizedName === "x-frame-options") continue;
           input.reply.header(name, value);
+        }
+        if (input.preview !== undefined) {
+          // A second policy only narrows: the canonical Origin stays the one allowed ancestor.
+          const upstreamPolicy = response.headers["content-security-policy"];
+          const framePolicy = `frame-ancestors ${input.preview.frameAncestor}`;
+          input.reply.header(
+            "content-security-policy",
+            upstreamPolicy === undefined ? framePolicy : [upstreamPolicy, framePolicy],
+          );
         }
         response.once("error", reject);
         void input.reply.send(response);
@@ -97,23 +118,30 @@ export interface GatewayWebSocketProxyInput {
   readonly logger: GatewayLogger;
   readonly onUpstreamAvailable?: () => void;
   readonly onUpstreamUnavailable?: () => void;
+  /** Preview entrance: no route prefix, and the browser's subprotocols reach the upstream. */
+  readonly preview?: true;
 }
 
 export function proxyGatewayWebSocket(input: GatewayWebSocketProxyInput): void {
-  const targetPath = upstreamPath(
-    input.request.raw.url ?? input.request.url,
-    input.app.routePrefix,
-  );
+  const rawUrl = input.request.raw.url ?? input.request.url;
+  const targetPath =
+    input.preview === undefined
+      ? upstreamPath(rawUrl, input.app.routePrefix)
+      : previewUpstreamPath(rawUrl);
   const headers = sanitizedUpstreamHeaders(
     input.request.headers,
     input.sessionCookieName,
     input.assertion,
   );
+  // A development server picks its hot-reload socket by subprotocol, so a preview offers the same
+  // list upstream. The browser leg already answered with the first one; the two must agree.
+  const subprotocols =
+    input.preview === undefined ? [] : offeredSubprotocols(headers["sec-websocket-protocol"]);
   delete headers["sec-websocket-key"];
   delete headers["sec-websocket-version"];
   delete headers["sec-websocket-extensions"];
   delete headers["sec-websocket-protocol"];
-  const upstream = new WebSocket(upstreamWebSocketUrl(input.app, targetPath), {
+  const upstream = new WebSocket(upstreamWebSocketUrl(input.app, targetPath), subprotocols, {
     headers,
     handshakeTimeout: 10_000,
     maxPayload: 4 * 1_024 * 1_024,
@@ -147,6 +175,10 @@ export function proxyGatewayWebSocket(input: GatewayWebSocketProxyInput): void {
   });
   upstream.once("open", () => {
     input.onUpstreamAvailable?.();
+    if (input.preview !== undefined && upstream.protocol !== input.client.protocol) {
+      closeBoth(1002, "Gateway websocket subprotocol mismatch");
+      return;
+    }
     for (const item of pending) upstream.send(item.data, { binary: item.binary });
     pending.length = 0;
     pendingBytes = 0;
@@ -243,6 +275,24 @@ function upstreamPath(rawUrl: string, routePrefix: string): string {
   return `${stripped === "" ? "/" : stripped}${parsed.search}`;
 }
 
+/**
+ * The parsed path has no dot segments left, so what follows the prefix can never climb out of it
+ * into the app's own routes.
+ */
+function previewUpstreamPath(rawUrl: string): string {
+  const parsed = new URL(rawUrl, "http://gateway.invalid");
+  return `${WORKSTATION_GATEWAY_PREVIEW_UPSTREAM_PREFIX}${parsed.pathname}${parsed.search}`;
+}
+
+function offeredSubprotocols(value: OutgoingHttpHeaders[string]): string[] {
+  if (typeof value !== "string") return [];
+  return value
+    .split(",")
+    .map((protocol) => protocol.trim())
+    .filter((protocol) => /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(protocol))
+    .slice(0, 16);
+}
+
 function requestBody(value: unknown): Buffer | undefined {
   if (value === undefined || value === null) return undefined;
   if (Buffer.isBuffer(value)) return value;
@@ -257,7 +307,11 @@ function sanitizedCookieHeader(
   const kept = combined
     .split(";")
     .map((cookie) => cookie.trim())
-    .filter((cookie) => cookie.length > 0 && cookie.split("=", 1)[0] !== sessionCookieName);
+    .filter(
+      (cookie) =>
+        cookie.length > 0 &&
+        !isGatewayOwnedCookieName(cookie.split("=", 1)[0] ?? "", sessionCookieName),
+    );
   return kept.length === 0 ? undefined : kept.join("; ");
 }
 

@@ -3,9 +3,12 @@ import cookie from "@fastify/cookie";
 import websocket from "@fastify/websocket";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import {
+  GatewayPreviewTicketRequestV1Schema,
   WORKSTATION_GATEWAY_CSRF_HEADER,
+  WORKSTATION_GATEWAY_PREVIEW_TICKETS_PATH,
   isWorkstationGatewayBrowserPath,
   type GatewayBrowserFailureResponseV1,
+  type GatewayPreviewTicketResponseV1,
 } from "@naru/contracts/workstation-gateway/v1";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
@@ -19,13 +22,18 @@ import {
   rawHeaderBytes,
   type GatewayAuthenticationRateLimiter,
 } from "./browser-security.js";
-import type { GatewayManagedAppRegistration, WorkstationGatewayConfig } from "./config.js";
+import type {
+  GatewayManagedAppRegistration,
+  GatewayPreviewListenerTarget,
+  WorkstationGatewayConfig,
+} from "./config.js";
 import { isDirectPrivateWorkstationGatewayConfig } from "./config.js";
 import { GatewayError, internalGatewayError } from "./gateway-error.js";
 import { legacyNaruRootServiceWorkerSource } from "./legacy-root-service-worker.js";
 import type { GatewayLogger } from "./logging.js";
 import type { GatewayPasskeyManager } from "./passkeys.js";
 import { sendGatewayPreAuthPage } from "./pre-auth-page.js";
+import type { GatewayPreviewStore } from "./preview.js";
 import { proxyGatewayHttp, proxyGatewayWebSocket } from "./proxy.js";
 import type { GatewayReadiness } from "./readiness.js";
 import type { AuthenticatedGatewaySession, GatewaySessionStore } from "./sessions.js";
@@ -94,6 +102,13 @@ export interface GatewayBrowserServerOptions {
   readonly authenticationRateLimiter: GatewayAuthenticationRateLimiter;
   readonly nowMs: () => number;
   readonly httpsOptions?: ServerOptions;
+  /** Preview entrances of this Gateway (PI-D021); absent or empty means none. */
+  readonly preview?: {
+    readonly store: GatewayPreviewStore;
+    readonly targets: readonly GatewayPreviewListenerTarget[];
+    /** Whether that preview listener is accepting connections now. */
+    readonly listening: (origin: string) => boolean;
+  };
 }
 
 export async function buildGatewayBrowserServer(
@@ -107,11 +122,17 @@ export async function buildGatewayBrowserServer(
   await server.register(cookie);
   await server.register(websocket, { options: { maxPayload: 4 * 1_024 * 1_024 } });
 
+  const previewTargets = new Map(
+    (options.preview?.targets ?? []).map((target) => [target.origin, target]),
+  );
+
   server.addHook("onRequest", async (request, reply) => {
     if (isWorkstationGatewayBrowserPath(new URL(request.url, "https://gateway.invalid").pathname)) {
       reply.header("cache-control", "no-store");
     }
     requireRequestEnvelope(request, options.config);
+    // Preview origins share this hostname, so their pages are same-site with this entrance.
+    if (previewTargets.size > 0) requireOwnSiteRequest(request);
     await Promise.resolve();
   });
 
@@ -237,6 +258,7 @@ export async function buildGatewayBrowserServer(
     const token = request.cookies[options.config.sessionCookieName];
     const revokedSessionId = options.sessions.revoke(token);
     options.sockets.closeSession(revokedSessionId ?? session.sessionId);
+    options.preview?.store.revokeSession(revokedSessionId ?? session.sessionId);
     clearSessionCookie(reply, options.config);
     options.logger.write({ level: "info", event: "auth.session-revoked" });
     return reply.code(204).send();
@@ -275,6 +297,35 @@ export async function buildGatewayBrowserServer(
         .send(legacyNaruRootServiceWorkerSource());
     });
   }
+
+  server.post(WORKSTATION_GATEWAY_PREVIEW_TICKETS_PATH, (request) => {
+    requireExactBrowserRequest(request, options.config, true);
+    const session = requireUnsafeSession(request, options.config, options.sessions);
+    const input = GatewayPreviewTicketRequestV1Schema.parse(parseJsonBody(request));
+    const target = previewTargets.get(input.origin);
+    if (options.preview === undefined || target === undefined) {
+      throw new GatewayError("REQUEST_INVALID", 404, "Gateway preview origin was not found.");
+    }
+    if (!options.preview.listening(target.origin)) {
+      throw new GatewayError("APP_UNAVAILABLE", 503, "Gateway preview entrance is unavailable.");
+    }
+    options.sockets.refreshSession(
+      session.sessionId,
+      Math.min(session.expiresAt, session.idleExpiresAt),
+    );
+    const issued = options.preview.store.issueTicket({
+      sessionId: session.sessionId,
+      origin: target.origin,
+      binding: input.binding,
+    });
+    const response: GatewayPreviewTicketResponseV1 = {
+      version: 1,
+      ok: true,
+      ticket: issued.ticket,
+      expiresAt: issued.expiresAt,
+    };
+    return response;
+  });
 
   server.all("/_gateway/*", (request, reply) => {
     requireExactHost(request, options.config);
@@ -393,7 +444,9 @@ export async function buildGatewayBrowserServer(
   return server;
 }
 
-function createGatewayFastifyServer(options: GatewayBrowserServerOptions): FastifyInstance {
+export function createGatewayFastifyServer(
+  options: Pick<GatewayBrowserServerOptions, "config" | "httpsOptions">,
+): FastifyInstance {
   const serverOptions = {
     logger: false,
     trustProxy: false,
@@ -429,6 +482,23 @@ function requireRequestEnvelope(request: FastifyRequest, config: WorkstationGate
     hasReservedIdentityHeader(request.headers)
   ) {
     throw new GatewayError("REQUEST_INVALID", 400, "Gateway request headers are invalid.");
+  }
+}
+
+/**
+ * Refuses requests another origin of this site, or another site, made from a page. A document
+ * navigation is still allowed: it carries no ambient authority the Origin checks do not cover.
+ * Browsers that send no Fetch Metadata fall back to those checks (PI-D021).
+ */
+function requireOwnSiteRequest(request: FastifyRequest): void {
+  const site = singleHeader(request.headers["sec-fetch-site"]);
+  if (site === undefined || site === "same-origin" || site === "none") return;
+  const navigation =
+    request.method === "GET" &&
+    singleHeader(request.headers["sec-fetch-mode"]) === "navigate" &&
+    singleHeader(request.headers["sec-fetch-dest"]) === "document";
+  if (!navigation) {
+    throw new GatewayError("ORIGIN_DENIED", 403, "Gateway request site is not allowed.");
   }
 }
 
@@ -498,7 +568,7 @@ function requireUnsafeSession(
   return requireSession(request, config, sessions);
 }
 
-function isPreAuthNavigation(request: FastifyRequest): boolean {
+export function isPreAuthNavigation(request: FastifyRequest): boolean {
   if (request.method !== "GET" || isWebSocketUpgrade(request)) return false;
   const fetchMode = singleHeader(request.headers["sec-fetch-mode"]);
   const acceptsHtml = singleHeader(request.headers.accept)
@@ -610,19 +680,19 @@ function publicSession(session: AuthenticatedGatewaySession, browserOrigin: stri
   };
 }
 
-function isWebSocketUpgrade(request: FastifyRequest): boolean {
+export function isWebSocketUpgrade(request: FastifyRequest): boolean {
   return singleHeader(request.headers.upgrade)?.toLowerCase() === "websocket";
 }
 
-function isUnsafeMethod(method: string): boolean {
+export function isUnsafeMethod(method: string): boolean {
   return method !== "GET" && method !== "HEAD";
 }
 
-function singleHeader(value: string | readonly string[] | undefined): string | undefined {
+export function singleHeader(value: string | readonly string[] | undefined): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
-function normalizeError(error: unknown): GatewayError {
+export function normalizeError(error: unknown): GatewayError {
   if (error instanceof GatewayError) return error;
   if (error instanceof ZodError) {
     return new GatewayError("REQUEST_INVALID", 400, "Gateway request body is invalid.");
