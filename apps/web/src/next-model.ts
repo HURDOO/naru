@@ -369,6 +369,15 @@ export interface ListEntry {
   readonly at: string;
 }
 
+/**
+ * The job the screen opens on when the person has not picked one: the job this device had open
+ * while it is still listed, else the open job the person spoke in last (jobs come newest first).
+ */
+export function startingJob(jobs: readonly AgentJob[], remembered: string | null): string | null {
+  if (remembered !== null && jobs.some((job) => job.goal.id === remembered)) return remembered;
+  return jobs.find((job) => !jobCompleted(job))?.goal.id ?? null;
+}
+
 /** The job a waiting item belongs to, if any. */
 export function itemJob(item: InboxItem, jobs: readonly AgentJob[]): string | null {
   switch (item.kind) {

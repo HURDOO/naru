@@ -4350,6 +4350,11 @@ export class AgentPlatformCore {
           correlationId: task.id,
           data: { kind: review.kind, verdict: review.verdict },
         });
+        // A review that does not pass sends the task back to work (AP-D084), so the worker's next
+        // move to review is a real change that wakes the orchestrator for the next review.
+        if (review.verdict !== "pass") {
+          this.#moveTask(task.id, { from: ["review"], to: "running", by: "review" }, events);
+        }
         return review.id;
       },
       (id) => this.#requireReview(id, task.id),
@@ -4502,6 +4507,16 @@ export class AgentPlatformCore {
           correlationId: task.id,
           data: { kind: artifact.kind, exitCode: null },
         });
+        // Integrated work is done (AP-D084): the job counts it finished without another step.
+        this.#moveTask(
+          task.id,
+          {
+            from: ["pending", "ready", "running", "blocked", "review", "failed"],
+            to: "done",
+            by: "merge",
+          },
+          events,
+        );
         return artifact.id;
       },
       (id) => this.#requireArtifact(id, task.id),
@@ -4609,8 +4624,10 @@ export class AgentPlatformCore {
         return scope?.kind === "global" && agent?.role === "main-orchestrator";
       }
       case "task.created":
-      case "task.updated":
         return assignedTo(event.subjectId);
+      case "task.updated":
+        // A merged, finished task needs nothing more from its worker (AP-D084).
+        return assignedTo(event.subjectId) && event.data.status !== "done";
       case "review.submitted":
         return assignedTo(event.correlationId);
       case "handoff.resolved":
@@ -4805,6 +4822,43 @@ export class AgentPlatformCore {
       agent.projectId !== null &&
       this.#store.getWorktree(projectId)?.parentProjectId === agent.projectId
     );
+  }
+
+  /**
+   * Naru moves a task itself when its own record settles it (AP-D084): a review that does not pass,
+   * a merge. Only from the given states; anything else is left as the agents set it.
+   */
+  #moveTask(
+    taskId: string,
+    move: {
+      readonly from: readonly AgentTaskStatus[];
+      readonly to: AgentTaskStatus;
+      readonly by: "review" | "merge";
+    },
+    events: EventDraft[],
+  ): void {
+    const task = this.#requireTask(taskId);
+    if (!move.from.includes(task.status)) return;
+    const next: AgentTask = {
+      ...task,
+      status: move.to,
+      revision: task.revision + 1,
+      updatedAt: this.#timestamp(),
+    };
+    if (!this.#store.updateTask(next, task.revision)) {
+      throw new AgentPlatformError("AGENT_REVISION_STALE", "The task changed; try again.");
+    }
+    events.push({
+      type: "task.updated",
+      projectId: next.projectId,
+      subjectId: next.id,
+      data: {
+        status: next.status,
+        previousStatus: task.status,
+        revision: next.revision,
+        by: move.by,
+      },
+    });
   }
 
   #authorizeTaskUpdate(

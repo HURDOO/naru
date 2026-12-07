@@ -964,3 +964,21 @@ sandbox(stand-in Claude SDK와 stand-in Claude TUI)에서 `.local/ap-t22/agent-p
 | typecheck(server), lint(바뀐 파일), vitest 전체 1254 통과(7 skip)   | 명령 결과                             | **PASS** |
 
 - 못 본 것: 실제 총괄이 이 지침으로 위임을 짧게 쓰는지. naru-v2-ui에 올린 뒤 다음 위임에서 본다.
+
+# 여는 일 기억하기와 리뷰·합치기의 작업 상태 (AP-D081 보강, AP-D084)
+
+- 날짜: 2026-12-07. 계기 둘:
+  - naru-v2-ui의 transfer 일을 보던 창이 다시 열리며 cheers 일이 떴다. 2초 뒤 보낸 말이 cheers 총괄에게 가서
+    transfer 화면에는 아무것도 보이지 않았다. 기록상 페이지가 열리고 2초 뒤 cheers 일로 답이 갔다.
+  - transfer 일이 "고칠 것 있음" 리뷰 뒤 `review`에 남아 한 시간 넘게 멈췄고, 합친 뒤에도 "0개 끝남"이었다.
+
+| 항목                                                                                                                   | 근거                                  | 상태     |
+| ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------- | -------- |
+| 기억한 일이 있으면 그 일, 없으면 마지막으로 말한 열린 일(전에는 가장 오래된 일)                                        | `next-model.test.ts`                  | **PASS** |
+| 여는 일을 앱 base path마다 따로 기억, 저장소가 없어도 오류 없음                                                        | `next-choice.test.ts`                 | **PASS** |
+| sandbox: 첫째 일을 고르고 새로고침해도 첫째 일, 기억을 지우면 마지막 일, 입력창 "sample 총괄에게 말하기"               | 1440·768·360 화면, page error 0       | **PASS** |
+| 통과하지 못한 리뷰가 `review`를 `running`으로, 다시 `review`가 사건이 됨, 합치기가 `done`, 끝남은 작업자를 깨우지 않음 | `agent-platform-core.test.ts`         | **PASS** |
+| 관리형 지침과 SKILL.md가 같음, 지침 검사                                                                               | `agent-orchestration-skill`, validate | **PASS** |
+| typecheck 전체, lint 전체, vitest 전체 1261 통과(7 skip)                                                               | 명령 결과                             | **PASS** |
+
+- 못 본 것: 실제 총괄과 작업자가 새 흐름대로 고친 뒤 `review`로 옮기는지. naru-v2-ui에 올린 뒤 다음 리뷰에서 본다.

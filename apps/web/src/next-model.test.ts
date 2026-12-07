@@ -18,6 +18,7 @@ import {
   liveActivity,
   mainLine,
   oneLine,
+  startingJob,
   threadHeads,
 } from "./next-model";
 
@@ -341,5 +342,28 @@ describe("listEntries", () => {
       approval,
     };
     expect(itemJob(item, [job])).toBe(goal.id);
+  });
+});
+
+describe("startingJob", () => {
+  // Jobs come newest first: the person spoke in `latest` last, `older` long before.
+  const latest: AgentJob = { ...job, goal: { ...goal, id: id(990) } };
+  const older: AgentJob = { ...job, goal: { ...goal, id: id(991) } };
+  const done: AgentJob = { ...job, goal: { ...goal, id: id(992) }, completedAt: AT };
+
+  it("opens the open job the person spoke in last, not the oldest", () => {
+    expect(startingJob([latest, older], null)).toBe(id(990));
+    expect(startingJob([done, older], null)).toBe(id(991));
+  });
+
+  it("comes back to the job this device had open while it is listed", () => {
+    expect(startingJob([latest, older], id(991))).toBe(id(991));
+    expect(startingJob([latest, done], id(992))).toBe(id(992));
+    expect(startingJob([latest, older], id(999))).toBe(id(990));
+  });
+
+  it("has none when every job is finished", () => {
+    expect(startingJob([done], null)).toBeNull();
+    expect(startingJob([], null)).toBeNull();
   });
 });

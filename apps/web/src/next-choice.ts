@@ -39,6 +39,34 @@ export function writeScreenChoice(
   }
 }
 
+/**
+ * The job the new screen had open on this device, so a reload or a reopened window comes back to it
+ * instead of another job the person then writes into by mistake. Naru apps under one origin share
+ * storage, so the key carries the app's base path.
+ */
+export function readOpenJob(
+  basePath: string,
+  storage: Pick<Storage, "getItem"> | null,
+): string | null {
+  try {
+    return storage?.getItem(`naru.next.job:${basePath}`) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeOpenJob(
+  basePath: string,
+  goalId: string,
+  storage: Pick<Storage, "setItem"> | null,
+): void {
+  try {
+    storage?.setItem(`naru.next.job:${basePath}`, goalId);
+  } catch {
+    // Without storage a reload opens the latest job.
+  }
+}
+
 export function browserStorage(): Storage | null {
   try {
     return window.localStorage;

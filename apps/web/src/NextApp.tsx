@@ -5,12 +5,14 @@ import { autosize, submitOnEnter, useMedia } from "./agent-dom";
 import { isLive, projectOrchestrator, type InboxItem } from "./agent-model";
 import { PaneConversation } from "./AgentChat";
 import type { NaruApi } from "./api";
+import { currentAppBasePath } from "./app-base-path";
 import { useConversationMapData } from "./conversation-map";
 import { AskItem, Face } from "./NextAsks";
 import { useSpeaker } from "./next-speaker";
+import { browserStorage, readOpenJob, writeOpenJob } from "./next-choice";
 import { NextScreenContext, type NextScreen, useNextScreen } from "./next-context";
 import { Arrow, Chevron, NextJob } from "./NextConversation";
-import { itemJob, jobTitle, listEntries, type ListEntry } from "./next-model";
+import { itemJob, jobTitle, listEntries, startingJob, type ListEntry } from "./next-model";
 import "./agent-app.css";
 import "./next-app.css";
 
@@ -46,6 +48,14 @@ export default function NextApp(props: NextAppProps): React.JSX.Element {
   const [view, setView] = useState<View | null>(null);
   const [threadAgentId, setThreadAgentId] = useState<string | null>(null);
   const [screen, setScreen] = useState<"list" | "main" | "thread">("list");
+  const storage = useMemo(() => browserStorage(), []);
+  const basePath = useMemo(() => {
+    try {
+      return currentAppBasePath();
+    } catch {
+      return "/";
+    }
+  }, []);
 
   // A press made while another screen controls Naru runs here once this device has control.
   const pending = useRef<(() => void) | null>(null);
@@ -124,7 +134,8 @@ export default function NextApp(props: NextAppProps): React.JSX.Element {
     [guard, openJob, openThread, takingControl, threadAgentId],
   );
 
-  // The first screen: what waits, else the newest open job, else a new one.
+  // The first screen: what waits, else the job this device had open, else the open job the
+  // person spoke in last (jobs come newest first), else a new one.
   const chosen: View | null =
     view ??
     (context === null
@@ -132,9 +143,15 @@ export default function NextApp(props: NextAppProps): React.JSX.Element {
       : context.inbox.length > 0
         ? { kind: "waiting" }
         : (() => {
-            const open = [...context.jobs].reverse().find((job) => job.completedAt == null);
-            return open === undefined ? { kind: "new" } : { kind: "job", goalId: open.goal.id };
+            const goalId = startingJob(context.jobs, readOpenJob(basePath, storage));
+            return goalId === null ? { kind: "new" } : { kind: "job", goalId };
           })());
+  // A job the screen opened on stays open: the list reordering must never swap the conversation,
+  // and its composer, under the person.
+  if (view === null && chosen?.kind === "job") setView(chosen);
+  useEffect(() => {
+    if (view?.kind === "job") writeOpenJob(basePath, view.goalId, storage);
+  }, [basePath, storage, view]);
 
   if (context === null || chosen === null) {
     return (

@@ -129,8 +129,10 @@ description: How agents work with Naru - the person's words first, the job's con
   job.
 - Parallel code work gets its own branch with `create_worktree`; pass that `task_id` to its
   worker and reviewer so they start there and share the job's workspace. `merge_task` integrates
-  once `get_merge_gate` is open; on a conflict, have the worker merge the project branch into the
-  task branch and get it reviewed again.
+  once `get_merge_gate` is open and marks the task done; on a conflict, have the worker merge the
+  project branch into the task branch and get it reviewed again.
+- A review that does not pass sends its task back to `running`; the worker's move to `review`
+  after the fix is your cue for the next review.
 - On `project.stalled`, find who should act and whether they got the work, and continue, or ask the
   person.
 - `project.changed_outside` means the project changed outside your agents' turns, usually by the
@@ -159,7 +161,9 @@ description: How agents work with Naru - the person's words first, the job's con
   words win over a paraphrase. Work where you were started (your task's worktree, if any).
 - Your result goes to review: publish commits and test evidence with `publish_artifact`, move your
   task to `running`, `blocked` or `review` and end your run with `finish_run`.
-  `report_progress` keeps the orchestrator current.
+  `report_progress` keeps the orchestrator current. A review that does not pass moves your task
+  back to `running`: fix what it found, then move it to `review` again; that asks for the next
+  review.
 - About your piece you speak to the person yourself, in the job's conversation with
   `post_job_message` (`job_id` is the work you were given): when you finish it, what you did, how
   you checked it and what is left, the way you end your work in a direct conversation.

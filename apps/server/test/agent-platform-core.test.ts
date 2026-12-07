@@ -90,6 +90,76 @@ describe("Agent Platform core", () => {
     ).toEqual([sent.id]);
   });
 
+  it("sends a task back to work when a review does not pass, and finishes it on merge (AP-D084)", () => {
+    const fixture = platform();
+    const { orchestrator, worker, reviewer } = fixture.team();
+    const task = fixture.core.createTask(fixture.ctx(agent(orchestrator)), {
+      projectId: fixture.projectId,
+      title: "live send",
+      purpose: "",
+      completionCriteria: [],
+      originInstructionId: fixture.goal(),
+      assigneeAgentSessionId: worker,
+    });
+    const move = (status: "running" | "review") => {
+      const current = fixture.core.getTaskDetail(HUMAN, task.id).task;
+      return fixture.core.updateTask(fixture.ctx(agent(worker)), {
+        taskId: task.id,
+        expectedRevision: current.revision,
+        status,
+      });
+    };
+    const review = (verdict: "pass" | "needs-changes") =>
+      fixture.core.submitReview(fixture.ctx(agent(reviewer)), {
+        taskId: task.id,
+        kind: "correctness",
+        verdict,
+        findings: "-",
+      });
+    const taskEvents = () =>
+      fixture.core
+        .readEvents(HUMAN, { afterSeq: 0 })
+        .filter((event) => event.type === "task.updated" && event.subjectId === task.id)
+        .map((event) => [event.data.previousStatus, event.data.status, event.data.by]);
+    move("running");
+    move("review");
+
+    review("needs-changes");
+    expect(fixture.core.getTaskDetail(HUMAN, task.id).task.status).toBe("running");
+    // The fix going back to review is a change of state, so the orchestrator hears of it.
+    const back = move("review");
+    expect(back.status).toBe("review");
+    const resubmitted = fixture.core
+      .readEvents(HUMAN, { afterSeq: 0 })
+      .filter((event) => event.type === "task.updated")
+      .at(-1)!;
+    expect(fixture.core.eventConcernsAgent(resubmitted, worker)).toBe(true);
+
+    // A passing review leaves the task where it is.
+    review("pass");
+    expect(fixture.core.getTaskDetail(HUMAN, task.id).task.status).toBe("review");
+
+    fixture.core.recordMerge(fixture.ctx(agent(orchestrator)), {
+      taskId: task.id,
+      commit: "0123456789abcdef0123456789abcdef01234567",
+      summary: "merged",
+    });
+    expect(fixture.core.getTaskDetail(HUMAN, task.id).task.status).toBe("done");
+    expect(taskEvents()).toEqual([
+      ["ready", "running", "worker"],
+      ["running", "review", "worker"],
+      ["review", "running", "review"],
+      ["running", "review", "worker"],
+      ["review", "done", "merge"],
+    ]);
+    // A finished task does not wake its worker.
+    const finished = fixture.core
+      .readEvents(HUMAN, { afterSeq: 0 })
+      .filter((event) => event.type === "task.updated")
+      .at(-1)!;
+    expect(fixture.core.eventConcernsAgent(finished, worker)).toBe(false);
+  });
+
   it("shows a worker the work addressed to it with the user instruction it serves (A03)", () => {
     const fixture = platform();
     const { orchestrator, worker, reviewer } = fixture.team();

@@ -221,7 +221,13 @@ export function NextJob({
         </div>
       </div>
       {job !== undefined && (
-        <Composer goalId={goalId} lead={lead} onSent={() => setTick((n) => n + 1)} />
+        <Composer
+          goalId={goalId}
+          lead={lead}
+          // Who reads it, by project: the person sees which job they write in before sending.
+          to={`${app.projectName(projectId)} 총괄`}
+          onSent={() => setTick((n) => n + 1)}
+        />
       )}
     </>
   );
@@ -504,10 +510,12 @@ function Head({ head }: { readonly head: ThreadHead }): React.JSX.Element {
 function Composer({
   goalId,
   lead,
+  to,
   onSent,
 }: {
   readonly goalId: string;
   readonly lead: AgentSession | undefined;
+  readonly to: string;
   readonly onSent: () => void;
 }): React.JSX.Element {
   const app = useAgentApp();
@@ -542,21 +550,21 @@ function Composer({
                 if (!done) return;
                 setText("");
                 autosize(input.current);
-                setSent("보냈어요. 총괄이 읽으면 여기 표시돼요.");
+                setSent(`${to}에게 보냈어요. 읽으면 여기 표시돼요.`);
                 onSent();
               });
           });
         }}
       >
         <label className="sr-only" htmlFor={`nx-reply-${goalId}`}>
-          총괄에게 말하기
+          {to}에게 말하기
         </label>
         <textarea
           id={`nx-reply-${goalId}`}
           ref={input}
           rows={1}
           value={text}
-          placeholder="총괄에게 말하기"
+          placeholder={`${to}에게 말하기`}
           onChange={(event) => {
             setText(event.target.value);
             autosize(event.target);

@@ -903,7 +903,8 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
   writeTool(
     "submit_review",
     "Submit a correctness or intent review. Judge intent against the original user instructions " +
-      "and approved contract, not only the worker's summary.",
+      "and approved contract, not only the worker's summary. A verdict other than pass sends a task " +
+      "in review back to running.",
     z.strictObject({
       task_id: Id,
       run_id: Id.optional(),
@@ -1215,8 +1216,9 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
   writeTool(
     "merge_task",
     "Integrate a task's branch into the branch checked out in its project with a merge commit " +
-      "once the merge gate is open. Naru never pushes. A conflict is undone and refused: merge the " +
-      "project branch into the task branch in its worktree, resolve it, get it reviewed again.",
+      "once the merge gate is open, and mark the task done. Naru never pushes. A conflict is undone " +
+      "and refused: merge the project branch into the task branch in its worktree, resolve it, get " +
+      "it reviewed again.",
     z.strictObject({ task_id: Id }),
     (_core, context, input, runtime) =>
       requireRuntime(runtime, "workspace").merge(context, { taskId: input.task_id }),
