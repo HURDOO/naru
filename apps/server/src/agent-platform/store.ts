@@ -1782,8 +1782,8 @@ export class AgentPlatformStore {
            work_project_id, project_id, port, command, path, process_id, commit_sha, started_at,
            stopped_at, updated_at
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (work_project_id) DO UPDATE SET command = excluded.command,
-           path = excluded.path, process_id = excluded.process_id,
+         ON CONFLICT (work_project_id) DO UPDATE SET port = excluded.port,
+           command = excluded.command, path = excluded.path, process_id = excluded.process_id,
            commit_sha = excluded.commit_sha, started_at = excluded.started_at,
            stopped_at = excluded.stopped_at, updated_at = excluded.updated_at`,
       )

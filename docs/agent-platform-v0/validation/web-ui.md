@@ -924,7 +924,9 @@ sandbox(stand-in Claude SDK와 stand-in Claude TUI)에서 `.local/ap-t22/agent-p
 | 토스트가 머리글 아래(y 72)에 떠서 입력창 안내(1440 y 863, 360 y 729)를 가리지 않음                     | 1440·360 화면                         | **PASS** |
 | 768·360 가로 넘침 0                                                                                    | 화면 크기 둘                          | **PASS** |
 | 관리형 지침과 SKILL.md가 같음, 지침 검사(도구 이름), 평가 사례 9건                                     | `agent-orchestration-skill`, validate | **PASS** |
-| format(바뀐 파일), typecheck(web·server), lint(바뀐 파일), vitest 전체 1250 통과(7 skip), build        | 명령 결과                             | **PASS** |
+| AP-D082: 다른 것이 잡은 포트의 미리보기는 다시 띄울 때 새 포트로, `movedFrom` 없이 포트를 바꾸면 거절  | `agent-previews.test.ts`              | **PASS** |
+| format(바뀐 파일), typecheck(web·server), lint(바뀐 파일), vitest 전체 1251 통과(7 skip), build        | 명령 결과                             | **PASS** |
 
 - 못 본 것: 실제 Claude·Codex가 새 지침대로 첫 문단을 쓰는지(naru-v2-ui에서 본다), 도구를 쓰는 중인 총괄의 줄("파일을
-  읽는 중 · …", 대역은 도구 없이 기다리기만 했다), 긴 첫 문단의 흐려짐 화면(단위 테스트만).
+  읽는 중 · …", 대역은 도구 없이 기다리기만 했다), 긴 첫 문단의 흐려짐 화면(단위 테스트만), AP-D082의 실제
+  Gateway 중계 아래 이동(naru-v2-ui 업그레이드 뒤 본다).

@@ -3645,7 +3645,9 @@ export class AgentPlatformCore {
 
   /**
    * Records that a work place's preview runs (AP-D073): on the port Naru fixed for it, with the
-   * command, path, process and the commit it was started from. A work place keeps its port.
+   * command, path, process and the commit it was started from. A work place keeps its port, unless
+   * something else took it where the person's phone opens it (AP-D082): `movedFrom` names that
+   * port and the preview moves once.
    */
   recordPreviewStarted(
     context: CommandContext,
@@ -3656,6 +3658,7 @@ export class AgentPlatformCore {
       readonly path: string;
       readonly processId: string;
       readonly commit: string | null;
+      readonly movedFrom?: number;
     },
   ): WorkPreview {
     this.authorizePreview(context.actor, input.workProjectId);
@@ -3666,7 +3669,11 @@ export class AgentPlatformCore {
       "preview",
       (events) => {
         const existing = this.#store.getPreview(input.workProjectId);
-        if (existing !== null && existing.port !== input.port) {
+        if (
+          existing !== null &&
+          existing.port !== input.port &&
+          existing.port !== input.movedFrom
+        ) {
           throw new AgentPlatformError("AGENT_INVALID_STATE", "A work place keeps its port.");
         }
         const projectId = this.workPlaceProject(input.workProjectId);
@@ -3688,7 +3695,11 @@ export class AgentPlatformCore {
           projectId,
           subjectId: input.workProjectId,
           correlationId: input.processId,
-          data: { port: input.port, commit: input.commit },
+          data: {
+            port: input.port,
+            commit: input.commit,
+            ...(input.movedFrom === undefined ? {} : { movedFrom: input.movedFrom }),
+          },
         });
         return input.workProjectId;
       },
