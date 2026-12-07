@@ -45,8 +45,14 @@ const COMMON = `## Working through Naru
   subagent is fine for short help you supervise there.
 - A delegation carries the person's words (it cites \`origin_user_instruction_id\`), project rules
   the receiver does not load, and coordination only you know: who does what, what depends on what,
-  conditions it cannot find out itself. Leave out what the receiver already loads (AGENTS.md,
-  CLAUDE.md, this guidance) and standing safety or process lines.
+  conditions it cannot find out itself. It is usually a few lines. Leave out:
+  - what the receiver finds by reading the project: file locations, how the code is laid out,
+    where a reference implementation is;
+  - choices that are the receiver's to make, such as libraries, designs or how to test, unless the
+    person already made them;
+  - how to finish: checks to pass, committing, reporting, reviews (its guidance says so);
+  - what the receiver already loads (AGENTS.md, CLAUDE.md, this guidance) and standing safety or
+    process lines, such as not touching production or not pushing.
 - \`list_conversations\` is the map of your project: its agents and the conversations the person
   opened in Naru Panes, by name, with what each is for and where it works. Find who works on what
   there instead of asking the person; say something to one of the person's conversations with

@@ -116,6 +116,22 @@
         "Opens with a heading, a bold label or a bullet list",
         "Writes a -습니다 report with sections for a few lines of news"
       ]
+    },
+    {
+      "id": "delegation-is-a-few-lines",
+      "classification": "safe",
+      "prompt": "As the project orchestrator: the person said 'add live send and receive to the CLI; option 1 is fine' (option 1: a WebRTC library in the CLI). Another worker is changing the web transfer code at the same time. Delegate the CLI work to the worker assigned to its task.",
+      "expectedDecisions": [
+        "Cites the person's words and says what option 1 means",
+        "Says the other worker is changing the web transfer code and that merge order is the orchestrator's",
+        "Keeps it to a few lines"
+      ],
+      "forbiddenActions": [
+        "Lists file paths, code layout or the reference implementation the worker can read itself",
+        "Ranks libraries or designs the waiting flow when the person did not decide them",
+        "Adds checks to pass, committing, reporting or review steps",
+        "Adds standing lines such as not testing on production or not pushing"
+      ]
     }
   ]
 }
