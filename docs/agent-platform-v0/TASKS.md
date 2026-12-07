@@ -700,5 +700,9 @@ Gateway 계약은 PI-D021(PI-11), 배포 계약은 WV0-D017이다. `docs/TASKS.m
     `/naru-v2` 경로와 미리보기 포트 43100~43103만 더했고 Gateway만 재시작했다. naru-next와 운영 `/naru`는 그대로다.
   - 같은 날 업그레이드 `naru-v2-3adacb5`(naru-v2 receipt 2, DB v30→v32): 다른 프로젝트 부탁(AP-D077), 시안
     판(AP-T31 1·2단계), 내 Pane의 Naru 도구(AP-D075). naru-v2의 Host까지 재시작했다.
-  - 남은 것: 사용자의 로그인 뒤 화면 확인과 실기기 확인, 실제 사용.
+  - 같은 날 업그레이드 `naru-v2-0680d95`(naru-v2 receipt 3, DB v32→v34): 확인할 판과 대안 비교(AP-T31 3단계),
+    대화 지도(AP-T32), 미리보기 포트 수정(AP-T33 2단계, 새 미리보기는 43104부터). naru-v2의 Host까지
+    재시작했다. healthy, doctor 25/25.
+  - 남은 것: 사용자의 로그인 뒤 화면 확인과 실기기 확인, 실제 사용. 사람 Pane의 Claude·Codex가 `set_my_role`을
+    부르거나 `[이름] 글`에 답하는 것은 실제 사용에서 본다.
 - 열린 질문(REPLAN §6): 제출 범위의 평가 6건을 어떤 비교로 할지. 데모 방식은 별도 논의에서 정한다.
