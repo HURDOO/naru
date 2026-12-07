@@ -85,22 +85,40 @@ const SHORT_CHARACTERS = 180;
  * a long message is folded instead, and the whole text stays one tap away.
  */
 export function foldText(text: string): Folded {
-  const lines = text
-    .split("\n")
-    // A heading names a section; it is not something the agent said.
-    .filter((line) => !/^\s{0,3}#{1,6}\s/u.test(line))
-    .map((line) =>
-      line
-        .replace(/^\s*(?:[-*+]|\d+[.)])\s+/u, "")
-        .replace(/\*\*([^*]+)\*\*/gu, "$1")
-        .replace(/__([^_]+)__/gu, "$1")
-        .replace(/`([^`]+)`/gu, "$1")
-        .replace(/^\s*\|.*\|\s*$/u, "")
-        .trim(),
-    )
-    .filter((line) => line !== "");
-  const flat = lines.join(" ");
-  const sentences = flat.match(/[^.!?。]+[.!?。]+(?:\s|$)|[^.!?。]+$/gu) ?? [flat];
+  // A paragraph or a list item is one block; a line break inside a paragraph is not a stop.
+  const blocks: string[] = [];
+  let block: string[] = [];
+  const close = (): void => {
+    if (block.length > 0) blocks.push(block.join(" "));
+    block = [];
+  };
+  for (const raw of text.split("\n")) {
+    // A heading names a section and a table row is data; neither is something the agent said.
+    if (/^\s{0,3}#{1,6}\s/u.test(raw) || /^\s*\|.*\|\s*$/u.test(raw)) {
+      close();
+      continue;
+    }
+    const item = /^\s*(?:[-*+]|\d+[.)])\s+/u.test(raw);
+    const line = raw
+      .replace(/^\s*(?:[-*+]|\d+[.)])\s+/u, "")
+      .replace(/\*\*([^*]+)\*\*/gu, "$1")
+      .replace(/__([^_]+)__/gu, "$1")
+      .replace(/`([^`]+)`/gu, "$1")
+      .trim();
+    if (line === "") {
+      close();
+      continue;
+    }
+    if (item) close();
+    block.push(line);
+  }
+  close();
+  const flat = blocks.join(" ");
+  // A sentence stops at a mark followed by a space or the end. A dot inside a file name, a
+  // version or a path (TeamPage.tsx, v1.2) is part of the sentence.
+  const sentences = blocks.flatMap((part) =>
+    part.split(/(?<=[.!?。])\s+/u).filter((sentence) => sentence !== ""),
+  );
   let short = sentences
     .slice(0, SHORT_SENTENCES)
     .map((sentence) => sentence.trim())

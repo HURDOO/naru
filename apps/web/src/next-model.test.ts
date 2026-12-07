@@ -177,6 +177,24 @@ describe("foldText", () => {
     expect(folded.folded).toBe(true);
   });
 
+  it("keeps a sentence whole when a file name inside it has a dot", () => {
+    const reply = [
+      "새 브랜치를 만들었습니다.",
+      "- 브랜치: `sample/new-facts` (기존 브랜치에서 분기)",
+      "- 작업 폴더: /tmp/example/new-facts",
+      "",
+      "참고: 기존 폴더에 커밋하지 않은 수정(src/app/Page.tsx, page.css)이 있는데, 이건 새 브랜치에 들어가지 않았습니다. 가져와야 하면 말씀해 주세요.",
+    ].join("\n");
+    const folded = foldText(reply);
+    expect(folded.short).toBe(
+      "새 브랜치를 만들었습니다. 브랜치: sample/new-facts (기존 브랜치에서 분기)",
+    );
+    expect(folded.folded).toBe(true);
+    expect(foldText("v1.2 빌드를 올렸어요. README.md도 고쳤어요.").short).toBe(
+      "v1.2 빌드를 올렸어요. README.md도 고쳤어요.",
+    );
+  });
+
   it("leaves a short message whole", () => {
     expect(foldText("세션 만료 다 했어요. 리뷰만 남았어요.")).toEqual({
       short: "세션 만료 다 했어요. 리뷰만 남았어요.",
