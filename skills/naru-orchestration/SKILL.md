@@ -40,7 +40,9 @@ description: How agents work with Naru - the person's words first, the job's con
   subagent is fine for short help you supervise there.
 - A delegation carries the person's words (it cites `origin_user_instruction_id`), project rules
   the receiver does not load, and coordination only you know: who does what, what depends on what,
-  conditions it cannot find out itself. It is usually a few lines. Leave out:
+  conditions it cannot find out itself.
+- Whatever you write to another agent or conversation (a delegation, a request to review or fix,
+  `talk_to_pane`) is usually a few lines. Leave out:
   - what the receiver finds by reading the project: file locations, how the code is laid out,
     where a reference implementation is;
   - choices that are the receiver's to make, such as libraries, designs or how to test, unless the

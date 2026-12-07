@@ -47,6 +47,7 @@ import { CheckDetails, EmptyNote, ProceedButton, ProcessRow } from "./AgentInbox
 import { Avatar, ChatMarkdown, Icon, type IconName, Pill } from "./agent-ui";
 import { autosize, PHONE, submitOnEnter, useMedia } from "./agent-dom";
 import { ApiFailure, type AgentInstructions } from "./api";
+import { foldText } from "./next-model";
 import { AgentRow } from "./ControlRoom";
 
 const RUNTIME_POLL_MS = 2_000;
@@ -1136,6 +1137,35 @@ function top(element: Element): number {
   return element.getBoundingClientRect().top;
 }
 
+/**
+ * What another agent asked this one (a delegation, a request to review or fix): its first
+ * paragraph, the whole of it a tap away. Agents write these long; the person reads the gist.
+ */
+function RequestText({
+  text,
+  folds,
+}: {
+  readonly text: string;
+  readonly folds: boolean;
+}): React.JSX.Element {
+  const [open, setOpen] = useState(false);
+  const folded = folds ? foldText(text) : null;
+  if (folded === null || !folded.folded) return <p>{text}</p>;
+  return (
+    <>
+      <p>{open ? text : folded.lead}</p>
+      <button
+        type="button"
+        className="ag-request-more"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        {open ? "접기" : "자세히"}
+      </button>
+    </>
+  );
+}
+
 function TakeoverLine(): React.JSX.Element {
   return (
     <li className="ag-divider" role="separator">
@@ -1199,7 +1229,7 @@ function ThreadGroup({
             {block.answered?.kind === "question" && block.answered.chosen !== null && (
               <span className="ag-bubble-choice">선택 · {block.answered.chosen}</span>
             )}
-            <p>{block.text}</p>
+            <RequestText text={block.text} folds={block.source.kind === "agent"} />
             {block.answered?.kind === "question" && (
               <details className="ag-origin">
                 <summary>

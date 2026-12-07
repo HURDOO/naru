@@ -2357,6 +2357,23 @@ button.ag-chip:hover:not(:disabled) {
   list-style: none;
 }
 
+/* "자세히" under an agent's long request: the rest of it, in place. */
+.ag-request-more {
+  align-self: flex-start;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--subtle);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+
+.ag-request-more:hover {
+  color: var(--text);
+}
+
 .ag-origin summary::-webkit-details-marker {
   display: none;
 }

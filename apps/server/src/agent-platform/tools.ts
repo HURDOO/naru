@@ -1163,7 +1163,8 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
     "talk_to_pane",
     "Say something to a conversation the person opened in a Naru Pane, by its name (the word or " +
       "project-word, from list_conversations). It waits over that Pane until the person puts it " +
-      "in; its agent answers you by your name.",
+      "in; its agent answers you by your name. Usually a few lines: leave out what that " +
+      "conversation can read itself and standing rules it already loads.",
     z.strictObject({
       pane: Text(80).describe("The conversation's name word or full name."),
       text: Text(NARU_AGENT_LIMITS.instructionCharacters),

@@ -96,6 +96,8 @@ async function handle(request: JsonRpcRequest): Promise<void> {
               "their conversations by its name (talk_to_agent), read what their jobs came to " +
               "(read_results) and see who works on what (list_conversations). What you hand " +
               "over to an agent waits above this Pane until the person sends, edits or drops it. " +
+              "Write it the way the person would say it: usually a few lines, without what the " +
+              "receiver can read itself or the rules it already loads. " +
               "After the person's first request, write what this conversation is for in one " +
               "line (set_my_role). A line starting with `[name]` in your input is what that " +
               "conversation said to you; answer it with talk_to_agent to that name."
