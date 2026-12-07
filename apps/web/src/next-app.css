@@ -273,6 +273,16 @@
   flex: 1;
 }
 
+.nx-head-action {
+  flex: none;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.nx-head-action[aria-pressed="true"] {
+  border-color: var(--nx-accent);
+}
+
 .nx-back {
   display: none;
 }

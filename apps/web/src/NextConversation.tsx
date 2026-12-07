@@ -42,6 +42,7 @@ export function NextJob({
   readonly onBack: () => void;
 }): React.JSX.Element {
   const app = useAgentApp();
+  const next = useNextScreen();
   const speaker = useSpeaker();
   const [conversation, setConversation] = useState<JobConversation | null>(null);
   const [issue, setIssue] = useState<string | null>(null);
@@ -136,6 +137,17 @@ export function NextJob({
             {job !== undefined && jobCompleted(job) ? " · 끝난 일" : ""}
           </p>
         </div>
+        {/* 총괄's own conversation, every step of it, like a worker's thread. */}
+        {lead !== undefined && (
+          <button
+            className="nx-chip nx-head-action"
+            type="button"
+            aria-pressed={next.threadAgentId === lead.id}
+            onClick={() => next.openThread(lead.id)}
+          >
+            {speaker(lead).name} 스레드
+          </button>
+        )}
       </header>
       <div
         className="nx-scroll"
@@ -174,6 +186,9 @@ export function NextJob({
                   <span className="nx-spin" aria-hidden="true" />
                   {leadLive}
                 </div>
+                <button className="nx-link" type="button" onClick={() => next.openThread(lead.id)}>
+                  {next.threadAgentId === lead.id ? "옆에 열려 있어요" : "스레드에서 보기 ›"}
+                </button>
               </div>
             </div>
           )}

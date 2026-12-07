@@ -990,6 +990,7 @@ function Thread({
             group={group}
             identity={identity}
             divider={index === dividerAt}
+            live={index === groups.length - 1 && turnStartedAt !== null}
           />
         ))}
         {dividerAt === groups.length && blocks !== null && <TakeoverLine />}
@@ -1147,10 +1148,13 @@ function ThreadGroup({
   group,
   identity,
   divider,
+  live = false,
 }: {
   readonly group: ThreadGroupModel;
   readonly identity: ReturnType<ReturnType<typeof useAgentApp>["identity"]>;
   readonly divider: boolean;
+  /** The turn that runs now: its latest calls show open, step by step. */
+  readonly live?: boolean;
 }): React.JSX.Element {
   const app = useAgentApp();
   const line = divider ? <TakeoverLine /> : null;
@@ -1227,7 +1231,7 @@ function ThreadGroup({
           <Avatar identity={identity} size={22} />
           {identity.name}
         </span>
-        {group.blocks.map((block) =>
+        {group.blocks.map((block, index) =>
           block.kind === "answer" ? (
             <ChatMarkdown key={block.key} text={block.text} block={block.key} />
           ) : block.kind === "thinking" ? (
@@ -1239,7 +1243,12 @@ function ThreadGroup({
               block={block.key}
             />
           ) : block.kind === "tools" ? (
-            <ToolGroup key={block.key} calls={block.calls} block={block.key} />
+            <ToolGroup
+              key={block.key}
+              calls={block.calls}
+              block={block.key}
+              openAtFirst={live && index === group.blocks.length - 1}
+            />
           ) : block.kind === "ask" ? (
             <AskCard key={block.key} ask={block} />
           ) : null,
@@ -1377,11 +1386,14 @@ const TOOL_ICONS: Readonly<Record<ToolKind, IconName>> = {
 function ToolGroup({
   calls,
   block,
+  openAtFirst = false,
 }: {
   readonly calls: readonly ToolCall[];
   readonly block: string;
+  /** The calls of the turn that runs now show open, so the person sees each step as it comes. */
+  readonly openAtFirst?: boolean;
 }): React.JSX.Element {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(openAtFirst);
   const failed = calls.filter((call) => call.failed).length;
   const changes = changeSummary(calls);
   const duration = calls.reduce((sum, call) => sum + (call.durationMs ?? 0), 0);
@@ -1418,9 +1430,11 @@ function ToolCallRow({ call }: { readonly call: ToolCall }): React.JSX.Element {
   const body = (
     <>
       <Icon name={TOOL_ICONS[call.kind]} size={13} />
-      <span className="ag-tool-title" data-mono={mono}>
-        {call.title}
+      {/* What the agent said the step is for reads first; the command itself follows, dimmer. */}
+      <span className="ag-tool-title" data-mono={mono && call.note === undefined}>
+        {call.note ?? call.title}
       </span>
+      {call.note !== undefined && <span className="ag-tool-command">{call.title}</span>}
       {(call.added !== null || call.removed !== null) && (
         <span className="ag-diff">
           {call.added !== null && <span data-sign="plus">+{call.added}</span>}

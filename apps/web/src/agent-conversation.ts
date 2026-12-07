@@ -24,6 +24,8 @@ export interface ToolCall {
   readonly kind: ToolKind;
   /** What it acted on: a path, a command, a query or the tool's name. */
   readonly title: string;
+  /** What the agent said the call is for (Claude's Bash `description`), read before the title. */
+  readonly note?: string;
   readonly added: number | null;
   readonly removed: number | null;
   output: string | null;
@@ -469,6 +471,9 @@ class Builder {
   }
 
   #thinking(text: string): void {
+    // A model that keeps its thinking to itself leaves an empty block (only a signature): there is
+    // nothing to show, and a row for it would split the calls around it into groups of one.
+    if (text.trim() === "") return;
     const last = this.blocks.at(-1);
     if (last?.kind === "thinking") {
       if (text !== "") last.text = last.text === "" ? text : `${last.text}\n\n${text}`;
@@ -578,8 +583,15 @@ function claudeToolCall(id: string, name: string, input: Record<string, unknown>
         removed: counted.removed,
       };
     }
-    case "Bash":
-      return { ...base, kind: "command", title: text("command") ?? name };
+    case "Bash": {
+      const note = text("description");
+      return {
+        ...base,
+        kind: "command",
+        title: text("command") ?? name,
+        ...(note === null ? {} : { note }),
+      };
+    }
     case "WebFetch":
     case "WebSearch":
       return { ...base, kind: "web", title: text("url") ?? text("query") ?? name };
@@ -698,6 +710,16 @@ const NARU_TOOL_LABELS: Readonly<Record<string, string>> = {
   read_process_screen: "프로세스 화면 읽음",
   stop_process: "프로세스 정지",
   close_process: "프로세스 닫음",
+  delegate: "일 맡김",
+  post_job_message: "일의 대화에 말함",
+  report_job_result: "결과 보고",
+  start_preview: "미리보기 띄움",
+  list_previews: "미리보기 확인",
+  stack_draft: "판 쌓음",
+  list_drafts: "판 확인",
+  list_conversations: "대화 지도 읽음",
+  talk_to_pane: "다른 대화에 말함",
+  set_my_role: "역할 적음",
 };
 
 function naruToolLabel(tool: string): string {

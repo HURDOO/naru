@@ -241,6 +241,39 @@ describe("agent conversation", () => {
     expect(blocks[5]).toMatchObject({ source: { kind: "unknown" }, text: "알 수 없는 사람의 말" });
   });
 
+  it("keeps calls together when the model's thinking is empty, and reads a command's purpose first", () => {
+    // A model that keeps its thinking to itself writes empty thinking (a signature only) before
+    // each call; a row for each would show "생각함 · 명령 1개 실행" over and over.
+    const step = (id: string, input: Record<string, unknown>) => ({
+      type: "assistant",
+      message: {
+        content: [
+          { type: "thinking", thinking: "", signature: "x" },
+          { type: "tool_use", id, name: "Bash", input },
+        ],
+      },
+    });
+    const blocks = conversationBlocks(
+      [
+        step("b1", { command: "git status", description: "작업 트리 상태 보기" }),
+        step("b2", { command: "pnpm test" }),
+        {
+          type: "assistant",
+          message: { content: [{ type: "text", text: "테스트가 통과했어요." }] },
+        },
+      ],
+      { instructions: [], origins: [] },
+    );
+    expect(blocks.map((block) => block.kind)).toEqual(["tools", "answer"]);
+    const tools = blocks[0];
+    if (tools?.kind !== "tools") throw new Error("tools expected");
+    expect(tools.calls.map((call) => [call.title, call.note])).toEqual([
+      ["git status", "작업 트리 상태 보기"],
+      ["pnpm test", undefined],
+    ]);
+    expect(toolSummary(tools.calls)).toBe("명령 2개 실행");
+  });
+
   it("reads Codex turns with commands, file changes and read-only shell actions", () => {
     const blocks = conversationBlocks(
       [

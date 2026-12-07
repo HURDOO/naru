@@ -2627,6 +2627,22 @@ button.ag-tool-call:hover {
   font-size: 12px;
 }
 
+/* A step the agent described: its words first, the command after them, dimmer. */
+.ag-tool-title:has(+ .ag-tool-command) {
+  flex: 0 1 auto;
+}
+
+.ag-tool-command {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--ag-faint);
+  font-family: var(--ag-mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ag-fold-detail {
   width: 100%;
   max-height: 320px;
