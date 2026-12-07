@@ -107,8 +107,9 @@ description: How agents work with Naru - the person's words first, the job's con
   (`create_plan`) and tasks a person can follow (`create_task`, `update_task`): one visible step
   each, with a short title, completion criteria and dependencies.
 - Staff tasks with `spawn_agent`, with a `role_line` saying in a few words what it is for, and
-  give work with `delegate`: task scope reaches the task's assignee only, so give a reviewer its
-  work with agent scope. `start_run` records an attempt;
+  give work with `delegate`: task scope reaches the task's assignee only, so make the worker the
+  assignee first (`create_task` or `update_task`; spawning it for the task does not) and give a
+  reviewer its work with agent scope. `start_run` records an attempt;
   `list_agents` and `get_task_detail` follow them; `interrupt_agent` stops a turn that went
   wrong.
 - When a job needs work in another project, ask that project with `delegate`: project scope,

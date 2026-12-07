@@ -523,7 +523,8 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       "what, dependencies, conditions it cannot find out); leave out what it already loads " +
       "(AGENTS.md, CLAUDE.md, Naru's guidance) and standing safety or process lines. Who receives " +
       "it depends on scope_kind: `agent` reaches exactly agent_session_id (use it for a reviewer or " +
-      "any agent that is not the task's assignee); `task` reaches the task's assignee only; " +
+      "any agent that is not the task's assignee); `task` reaches the task's assignee only and is " +
+      "refused while the task has none (set it with create_task or update_task); " +
       "`project` reaches the project's orchestrator. A project orchestrator asks another project " +
       "with scope_kind `project` and that project's id, citing the job's goal: the request becomes " +
       "part of that job and that project's orchestrator (started if there is none) joins its " +

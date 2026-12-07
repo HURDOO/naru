@@ -10,7 +10,15 @@ import { describe, expect, it } from "vitest";
 import type { InboxItem } from "./agent-model";
 import type { AgentJob, AgentPendingApproval, AgentWorking } from "./api";
 import type { ConversationItem } from "./job-conversation";
-import { foldText, itemJob, listEntries, liveActivity, mainLine, threadHeads } from "./next-model";
+import {
+  foldText,
+  headStateLabel,
+  itemJob,
+  listEntries,
+  liveActivity,
+  mainLine,
+  threadHeads,
+} from "./next-model";
 
 const PROJECT = "a0000000-0000-4000-8000-000000000001";
 const id = (n: number) => `b0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -243,6 +251,13 @@ describe("threadHeads", () => {
     expect(heads.map((head) => head.state)).toEqual(["question", "approval", "waiting"]);
     expect(heads[0]!.questions).toHaveLength(1);
     expect(heads[0]!.live).toBe("고치는 중 · src/a.ts");
+  });
+});
+
+describe("headStateLabel", () => {
+  it("says a worker whose task has not started is before its start, and a blocked one is stuck", () => {
+    expect(headStateLabel("waiting")).toBe("시작 전");
+    expect(headStateLabel("blocked")).toBe("막힘");
   });
 });
 

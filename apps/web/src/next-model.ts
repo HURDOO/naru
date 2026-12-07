@@ -128,7 +128,7 @@ export function foldText(text: string): Folded {
 // A job's threads -------------------------------------------------------------------------------
 
 export type HeadState =
-  "approval" | "question" | "working" | "waiting" | "idle" | "done" | "stopped";
+  "approval" | "question" | "working" | "waiting" | "blocked" | "idle" | "done" | "stopped";
 
 /** One worker's place in a job's conversation: it changes in place instead of piling up. */
 export interface ThreadHead {
@@ -243,7 +243,8 @@ function headState(input: {
   const status = input.task?.status;
   if (status === "done") return "done";
   if (status === "failed" || status === "cancelled") return "stopped";
-  if (status === "pending" || status === "ready" || status === "blocked") return "waiting";
+  if (status === "blocked") return "blocked";
+  if (status === "pending" || status === "ready") return "waiting";
   return "idle";
 }
 
@@ -255,8 +256,11 @@ export function headStateLabel(state: HeadState): string {
       return "답 기다림";
     case "working":
       return "일하는 중";
+    // Its task has not started: nothing runs yet, so there is no live line to show.
     case "waiting":
-      return "대기";
+      return "시작 전";
+    case "blocked":
+      return "막힘";
     case "idle":
       return "쉬는 중";
     case "done":

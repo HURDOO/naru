@@ -234,6 +234,14 @@ export class AgentPlatformCore {
           this.#assertNotHeld(context.actor, input.scope.agentSessionId);
         // A person stopped this agent on purpose; work sent to it would wait unseen (AP-D034).
         const recipients = this.#recipients(input.scope);
+        // Task scope reaches the assignee only; with none, the work would reach nobody (AP-D083).
+        if (input.scope.kind === "task" && recipients.length === 0) {
+          throw new AgentPlatformError(
+            "AGENT_INVALID_STATE",
+            "The task has no assignee, so nobody would receive this. Set one with update_task " +
+              "(assignee_agent_session_id), or give the work with scope_kind agent.",
+          );
+        }
         if (recipients.length > 0 && recipients.every((agent) => agent.status === "stopped")) {
           throw new AgentPlatformError(
             "AGENT_INVALID_STATE",

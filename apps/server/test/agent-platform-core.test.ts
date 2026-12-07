@@ -59,6 +59,37 @@ describe("Agent Platform core", () => {
     );
   });
 
+  it("refuses a delegation to a task nobody is assigned to (AP-D083)", () => {
+    const fixture = platform();
+    const { orchestrator, worker } = fixture.team();
+    const goal = fixture.goal();
+    const task = fixture.core.createTask(fixture.ctx(agent(orchestrator)), {
+      projectId: fixture.projectId,
+      title: "login",
+      purpose: "",
+      completionCriteria: [],
+      originInstructionId: goal,
+    });
+    const send = () =>
+      fixture.core.delegate(fixture.ctx(agent(orchestrator)), {
+        scope: { kind: "task", projectId: fixture.projectId, taskId: task.id },
+        verbatim: "로그인 화면을 만들어라",
+        originUserInstructionId: goal,
+      });
+    // Naru does not pick an assignee for the orchestrator; the work would have reached nobody.
+    expectCode(send, "AGENT_INVALID_STATE");
+    expect(fixture.core.getDelegatedWork(agent(worker)).instructions).toEqual([]);
+    fixture.core.updateTask(fixture.ctx(agent(orchestrator)), {
+      taskId: task.id,
+      expectedRevision: task.revision,
+      assigneeAgentSessionId: worker,
+    });
+    const sent = send();
+    expect(
+      fixture.core.getDelegatedWork(agent(worker)).instructions.map((item) => item.id),
+    ).toEqual([sent.id]);
+  });
+
   it("shows a worker the work addressed to it with the user instruction it serves (A03)", () => {
     const fixture = platform();
     const { orchestrator, worker, reviewer } = fixture.team();

@@ -448,7 +448,8 @@
   color: var(--nx-green);
 }
 
-.nx-state[data-state="stopped"] {
+.nx-state[data-state="stopped"],
+.nx-state[data-state="blocked"] {
   background: #2c1517;
   color: var(--red);
 }

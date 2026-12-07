@@ -925,8 +925,11 @@ sandbox(stand-in Claude SDK와 stand-in Claude TUI)에서 `.local/ap-t22/agent-p
 | 768·360 가로 넘침 0                                                                                    | 화면 크기 둘                          | **PASS** |
 | 관리형 지침과 SKILL.md가 같음, 지침 검사(도구 이름), 평가 사례 9건                                     | `agent-orchestration-skill`, validate | **PASS** |
 | AP-D082: 다른 것이 잡은 포트의 미리보기는 다시 띄울 때 새 포트로, `movedFrom` 없이 포트를 바꾸면 거절  | `agent-previews.test.ts`              | **PASS** |
-| format(바뀐 파일), typecheck(web·server), lint(바뀐 파일), vitest 전체 1251 통과(7 skip), build        | 명령 결과                             | **PASS** |
+| AP-D083: 담당자 없는 작업 앞 `delegate` 거절, 담당자를 정하면 그 작업자에게 감, 사람의 말은 그대로     | `agent-platform-core.test.ts`         | **PASS** |
+| 새 화면 작업자 상태 "시작 전"(pending·ready), "막힘"(blocked)                                          | `next-model.test.ts`                  | **PASS** |
+| format(바뀐 파일), typecheck(web·server), lint(바뀐 파일), vitest 전체 1253 통과(7 skip), build        | 명령 결과                             | **PASS** |
 
 - 못 본 것: 실제 Claude·Codex가 새 지침대로 첫 문단을 쓰는지(naru-v2-ui에서 본다), 도구를 쓰는 중인 총괄의 줄("파일을
-  읽는 중 · …", 대역은 도구 없이 기다리기만 했다), 긴 첫 문단의 흐려짐 화면(단위 테스트만), AP-D082의 실제
-  Gateway 중계 아래 이동(naru-v2-ui 업그레이드 뒤 본다).
+  읽는 중 · …", 대역은 도구 없이 기다리기만 했다), 긴 첫 문단의 흐려짐 화면(단위 테스트만).
+- AP-D082는 naru-v2-ui에서 확인했다: "서버 닫고 다시 열어줘" 뒤 미리보기가 43100에서 43108로 옮겨졌고
+  `http://<내부망 주소>:43108/`이 200으로 열렸다.
