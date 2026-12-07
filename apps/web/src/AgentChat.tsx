@@ -1235,13 +1235,12 @@ function ThreadGroup({
           block.kind === "answer" ? (
             <ChatMarkdown key={block.key} text={block.text} block={block.key} />
           ) : block.kind === "thinking" ? (
-            <FoldRow
-              key={block.key}
-              icon="brain"
-              label="생각함"
-              detail={block.text}
-              block={block.key}
-            />
+            // What the agent thought, when the model shares it, reads in place, dimmer than its
+            // answers; a fold that hid it behind "생각함" gave nothing to read at a glance.
+            <div key={block.key} className="ag-thinking" data-block={block.key}>
+              <Icon name="brain" size={14} />
+              <ChatMarkdown text={block.text} />
+            </div>
           ) : block.kind === "tools" ? (
             <ToolGroup
               key={block.key}

@@ -27,6 +27,7 @@ import {
   jobTitle,
   liveActivity,
   mainLine,
+  oneLine,
   threadHeads,
   type ThreadHead,
 } from "./next-model";
@@ -211,9 +212,7 @@ export function NextJob({
           })}
           {heads.length > 0 && (
             <section className="nx-heads" aria-label={`작업 ${heads.length}개`}>
-              <p className="nx-section-title">
-                작업 {heads.length}개 · 새 말은 각자 자리에서 바뀌어요
-              </p>
+              <p className="nx-section-title">작업 {heads.length}개 · 지금 하는 일</p>
               {heads.map((head) => (
                 <Head key={head.key} head={head} />
               ))}
@@ -265,6 +264,8 @@ function MainItem({
       );
     case "agent": {
       const agent = app.agentById(item.message.authorAgentSessionId);
+      // A worker's words stay in the job's record as one line; 총괄 talks in bubbles.
+      if (!isOrchestrator(agent)) return <LogLine message={item.message} />;
       return (
         <div className="nx-them">
           <Face agent={agent} />
@@ -284,11 +285,12 @@ function MainItem({
           ? app.agentById(item.handoff.requestedBy.agentSessionId)
           : undefined;
       if (item.handoff.status !== "open") {
+        const who = requester === undefined ? "" : `${speaker(requester).name}의 `;
         return (
           <p className="nx-pill">
             {item.handoff.resolution === null
-              ? "질문이 거둬졌어요"
-              : `답함 · ${item.handoff.resolution.chosenOption ?? item.handoff.resolution.decision}`}
+              ? `${who}질문이 거둬졌어요`
+              : `${who}질문에 답함 · ${item.handoff.resolution.chosenOption ?? item.handoff.resolution.decision}`}
           </p>
         );
       }
@@ -364,16 +366,42 @@ function Said({ message }: { readonly message: JobMessage }): React.JSX.Element 
   return <Folded text={message.text} />;
 }
 
-/** Words from before the turn that runs now: one dim line, opened on a tap. */
-function Earlier({ message }: { readonly message: JobMessage }): React.JSX.Element {
+/**
+ * A worker's words in the job's record: one line where they were said, never replaced by later
+ * words; the whole message and the worker's thread one tap away.
+ */
+function LogLine({ message }: { readonly message: JobMessage }): React.JSX.Element {
+  const app = useAgentApp();
+  const next = useNextScreen();
+  const speaker = useSpeaker();
   const [open, setOpen] = useState(false);
+  const agent = app.agentById(message.authorAgentSessionId);
   return (
-    <>
-      <button className="nx-link" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
-        앞서 한 말 · {clock(message.createdAt)} {open ? "접기" : "›"}
+    <div className="nx-log" data-open={open}>
+      <button
+        className="nx-log-row"
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <Face agent={agent} size="small" />
+        <b>{speaker(agent).name}</b>
+        <span className="nx-log-text">{oneLine(message.text)}</span>
+        <span className="nx-log-time">{clock(message.createdAt)}</span>
       </button>
-      {open && <Folded text={message.text} />}
-    </>
+      {open && (
+        <div className="nx-log-body">
+          <div className="nx-bubble">
+            <SafeMarkdown markdown={message.text} />
+          </div>
+          {agent !== undefined && (
+            <button className="nx-link" type="button" onClick={() => next.openThread(agent.id)}>
+              스레드 열기 ›
+            </button>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -401,7 +429,10 @@ function Folded({ text }: { readonly text: string }): React.JSX.Element {
   );
 }
 
-/** One worker's place: it changes where it is instead of piling new bubbles under the others. */
+/**
+ * One worker's place: what it does now, what it asks and its other tasks. Its words are in the
+ * job's record above, in order.
+ */
 function Head({ head }: { readonly head: ThreadHead }): React.JSX.Element {
   const next = useNextScreen();
   const speaker = useSpeaker()(head.agent);
@@ -443,8 +474,6 @@ function Head({ head }: { readonly head: ThreadHead }): React.JSX.Element {
             {head.live}
           </div>
         )}
-        {head.last !== undefined &&
-          (head.lastIsEarlier ? <Earlier message={head.last} /> : <Folded text={head.last.text} />)}
         {head.agent !== undefined &&
           head.approvals.map((approval) => (
             <ApprovalAsk key={approval.requestId} agent={head.agent!} approval={approval} />

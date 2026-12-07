@@ -2627,6 +2627,27 @@ button.ag-tool-call:hover {
   font-size: 12px;
 }
 
+/* An agent's thinking, when its model shares it: in place, dimmer and smaller than its answers. */
+.ag-thinking {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--ag-faint);
+  font-size: 13px;
+}
+
+.ag-thinking > svg {
+  flex: none;
+  margin-top: 3px;
+}
+
+.ag-thinking .ag-prose {
+  min-width: 0;
+  flex: 1;
+  color: inherit;
+  font-size: inherit;
+}
+
 /* A step the agent described: its words first, the command after them, dimmer. */
 .ag-tool-title:has(+ .ag-tool-command) {
   flex: 0 1 auto;

@@ -17,6 +17,7 @@ import {
   listEntries,
   liveActivity,
   mainLine,
+  oneLine,
   threadHeads,
 } from "./next-model";
 
@@ -243,23 +244,6 @@ describe("threadHeads", () => {
     working: new Map([[ginger.id, working(ginger, "Edit", "src/a.ts")]]),
   });
 
-  it("folds a worker's words that came before the turn it runs now", () => {
-    const later = "2026-12-07T04:30:00.000Z";
-    const [now] = threadHeads({
-      job,
-      messages: [message(2, ginger, "앞 일을 끝냈어요.")],
-      handoffs: [],
-      agentById: byId,
-      approvals: [],
-      working: new Map([
-        [ginger.id, { agentSessionId: ginger.id, turnStartedAt: later, activity: null }],
-      ]),
-    });
-    expect(now).toMatchObject({ lastIsEarlier: true, live: "생각하는 중" });
-    // Words said in the running turn, or by an agent that is not running, are what it says now.
-    expect(heads[0]!.lastIsEarlier).toBe(false);
-  });
-
   it("gives each worker one place, in task order, and none to the orchestrator", () => {
     expect(heads.map((head) => head.agent?.nameWord)).toEqual(["ginger", "plum", "mesa"]);
   });
@@ -287,14 +271,26 @@ describe("headStateLabel", () => {
 });
 
 describe("mainLine", () => {
-  it("keeps the person and the orchestrator and leaves the workers to their threads", () => {
+  it("keeps everyone's words in order; a worker's open question waits in its place", () => {
     const items: ConversationItem[] = [
       { kind: "agent", key: "a", at: AT, message: message(1, lead, "계획") },
       { kind: "agent", key: "b", at: AT, message: message(2, ginger, "끝") },
       { kind: "handoff", key: "c", at: AT, handoff: handoff(1, ginger) },
       { kind: "handoff", key: "d", at: AT, handoff: handoff(3, lead) },
+      { kind: "handoff", key: "e", at: AT, handoff: handoff(4, ginger, "resolved") },
     ];
-    expect(mainLine(items, byId).map((item) => item.key)).toEqual(["a", "d"]);
+    expect(mainLine(items, byId).map((item) => item.key)).toEqual(["a", "b", "d", "e"]);
+  });
+});
+
+describe("oneLine", () => {
+  it("reads a message's first paragraph as one line without markdown marks", () => {
+    expect(
+      oneLine(
+        "**보내기·받기**를 `live.mjs`에\n[붙였어요](https://example.test).\n\n- 시험: CLI↔CLI 통과",
+      ),
+    ).toBe("보내기·받기를 live.mjs에 붙였어요.");
+    expect(oneLine("## 요약\n- 끝냈어요\n- 시험 통과")).toBe("끝냈어요 시험 통과");
   });
 });
 

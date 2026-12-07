@@ -192,13 +192,8 @@ export interface ThreadHead {
   /** The agent's other tasks in this job, shown as short lines under it. */
   readonly otherTasks: readonly AgentTask[];
   readonly state: HeadState;
-  /** The agent's latest words in the job. */
+  /** The agent's latest words in the job (the record above keeps all of them in order). */
   readonly last: JobMessage | undefined;
-  /**
-   * The latest words came before the turn that runs now: they are about earlier work, so the place
-   * folds them instead of showing them as what the agent says now.
-   */
-  readonly lastIsEarlier: boolean;
   /** How many times the agent spoke in the job. */
   readonly said: number;
   readonly questions: readonly Handoff[];
@@ -271,17 +266,13 @@ export function threadHeads(input: {
     );
     const asking = approvals.filter((approval) => approval.agentSessionId === id);
     const live = liveActivity(working.get(id));
-    const last = words.at(-1);
-    const since = working.get(id)?.turnStartedAt ?? null;
     heads.push({
       key: `${id}:${task?.id ?? "talk"}`,
       agent,
       task,
       otherTasks: own.slice(1),
       state: headState({ task, live, questions, approvals: asking, agent }),
-      last,
-      lastIsEarlier:
-        last !== undefined && since !== null && Date.parse(last.createdAt) < Date.parse(since),
+      last: words.at(-1),
       said: words.length,
       questions,
       approvals: asking,
@@ -340,14 +331,26 @@ export function mainLine(
   items: readonly ConversationItem[],
   agentById: (agentSessionId: string | null) => AgentSession | undefined,
 ): ConversationItem[] {
+  // The job's record keeps everyone's words in order (a worker's as one line); only a worker's open
+  // question waits in its place below, and once answered it stays here as a line.
   return items.filter((item) => {
-    if (item.kind === "agent") return isOrchestrator(agentById(item.message.authorAgentSessionId));
-    if (item.kind === "handoff") {
-      const id = requesterId(item.handoff);
-      return id === null || isOrchestrator(agentById(id));
-    }
-    return true;
+    if (item.kind !== "handoff" || item.handoff.status !== "open") return true;
+    const id = requesterId(item.handoff);
+    return id === null || isOrchestrator(agentById(id));
   });
+}
+
+/** A message as one line of the record: its first paragraph without markdown marks. */
+export function oneLine(text: string): string {
+  return foldText(text)
+    .lead.replace(/^\s{0,3}#{1,6}\s+/gmu, "")
+    .replace(/^\s*(?:[-*+]|\d+[.)])\s+/gmu, "")
+    .replace(/\*\*([^*]+)\*\*/gu, "$1")
+    .replace(/__([^_]+)__/gu, "$1")
+    .replace(/`([^`]+)`/gu, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/gu, "$1")
+    .replace(/\s+/gu, " ")
+    .trim();
 }
 
 // The list of conversations -------------------------------------------------------------------
