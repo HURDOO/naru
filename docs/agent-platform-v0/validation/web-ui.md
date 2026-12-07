@@ -881,3 +881,29 @@ sandbox(stand-in Claude SDK와 stand-in Claude TUI)에서 `.local/ap-t22/agent-p
 
 - 못 본 것: 실제 Claude·Codex로 맡긴 일, 휴대폰 실기기와 다른 화면이 제어 중일 때 누르면 제어를 가져와 한 번
   실행하는 흐름(sandbox의 브라우저는 처음부터 제어 화면이었다), naru-v2 배포.
+
+# AP-T33 2단계 인수: 재기획의 다섯 흐름 (`acceptance-flows.ts`)
+
+- 날짜: 2026-12-07. 빌드한 서버(`NARU_APP_BASE_PATH=/`)와 격리 Host. fake는 대역 SDK, 실제 모델은 사용자가 설치한
+  Claude Agent SDK·Claude Code·Codex와 그 로그인이다. 실제 모델의 fixture 저장소는 owner-only 실험 폴더에 두었고,
+  결과는 metadata만 남겼다. 사람 쪽 대본: 의도 계약 승인, 시나리오 밖의 질문은 추천대로 답, 읽기·편집·git·목록 명령만
+  허락. 운영 instance와 테스트 앱은 건드리지 않았다.
+
+| 항목                                                                           | fake | 실제 Claude | 실제 Codex |
+| ------------------------------------------------------------------------------ | ---- | ----------- | ---------- |
+| R1/T2 대안 둘이 이름 붙은 판으로, 결정 요청의 선택지에                         | PASS | PASS        | PASS       |
+| R1/T6 앞 판을 보고 낸 답 409, 요청은 열린 채                                   | PASS | PASS        | PASS       |
+| R1/T4 고른 것, 덧붙인 말, 본 판이 답으로 남음                                  | PASS | PASS        | PASS       |
+| R1 되돌리기: "N번 판으로"에 그 판의 파일로 새 판, 앞 판은 남고 브랜치는 그대로 | PASS | PASS        | PASS       |
+| R5 지도의 이름으로 사람의 Pane에 미리보기 포트, 이름 겹침 없음, 넣기           | PASS | PASS        | PASS       |
+| R3 비밀번호 차례와 터미널이 Naru 재시작 뒤에도 남음                            | PASS | PASS        | PASS       |
+| R2 같은 내부망 주소가 미리보기 재시작·Naru 재시작 뒤에도 응답                  | PASS | PASS        | PASS       |
+| R3 잃은 터미널을 같은 요청의 2차로, 새 터미널과 함께                           | PASS | PASS        | PASS       |
+| R4 사람 말을 모두 읽음, 첫 요청보다 먼저 말함, 대화 하나에 결과 보고까지       | PASS | PASS        | PASS       |
+
+- 첫 fake 실행에서 R2와 R4가 실패했다. 미리보기가 43100을 골랐는데, 이 Mac의 운영 Gateway가 naru-v2의 Browser Pane
+  중계로 내부망 주소의 43100을 잡고 있어 내부망 주소가 미리보기 대신 중계(HTTPS)에 닿았다. 포트를 고를 때 내부망
+  주소에도 bind되는지 보게 고쳤다(`agent-previews.test.ts`의 회귀 테스트). 고친 뒤 세 실행 모두 통과했다.
+- 대역 SDK에 "N번 판" 되돌리기와 MAP을 더했고, 대역이 Naru 도구 거절을 삼키지 않고 일의 대화에 알리게 했다.
+- 못 본 것: 사람이 연 Pane의 실제 Claude·Codex가 `set_my_role`을 부르고 `[이름] 글`에 그 이름으로 답하는 것. TUI에
+  사람 대신 입력해야 해서 인수에 넣지 않았고, naru-v2에서 사용자가 쓸 때 본다.

@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Actor, AgentSession, SharedProcess } from "@naru/contracts/naru-agent/v1";
 import { AgentPlatformCore, AgentPlatformError } from "../src/agent-platform/core.js";
 import { AGENT_TOOLS, type AgentToolRuntime } from "../src/agent-platform/tools.js";
-import { WorkPreviews } from "../src/agent-runtime/previews.js";
+import { createServer, type Server } from "node:net";
+import { portFree, WorkPreviews } from "../src/agent-runtime/previews.js";
 import { NaruRepository } from "../src/database.js";
 
 const HUMAN: Actor = { kind: "human" };
@@ -366,5 +367,31 @@ describe("work place previews (AP-D073)", () => {
     expect(() =>
       f.core.recordPreviewStopped(f.ctx(agent(f.orchestrator)), { workProjectId: f.blog.id }),
     ).toThrow(AgentPlatformError);
+  });
+});
+
+describe("a preview port the phone can reach (AP-D073, AP-T33 step 2)", () => {
+  const servers: Server[] = [];
+  afterEach(async () => {
+    await Promise.all(
+      servers.splice(0).map((server) => new Promise((resolve) => server.close(resolve))),
+    );
+  });
+  const hold = (host: string) =>
+    new Promise<number>((resolve) => {
+      const server = createServer();
+      servers.push(server);
+      server.listen(0, host, () => resolve((server.address() as { port: number }).port));
+    });
+
+  it("is not free when another server holds it on the address the phone opens", async () => {
+    // A Gateway's Browser Pane relay holds the port on one address only (here 127.0.0.1 stands
+    // for the internal-network address): the preview would be shadowed there.
+    const held = await hold("127.0.0.1");
+    expect(await portFree(held, "127.0.0.1")).toBe(false);
+    const other = await hold("127.0.0.1");
+    await new Promise((resolve) => servers.pop()!.close(resolve));
+    expect(await portFree(other, "127.0.0.1")).toBe(true);
+    expect(await portFree(other, null)).toBe(true);
   });
 });

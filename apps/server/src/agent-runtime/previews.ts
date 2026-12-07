@@ -341,10 +341,15 @@ export class WorkPreviews {
     }
   }
 
-  /** The first port of the range no preview has and nothing else holds. */
+  /**
+   * The first port of the range no preview has and nothing else holds, on every address and on the
+   * internal-network address the person's phone opens.
+   */
   async #freePort(): Promise<number> {
     const taken = new Set(this.#options.core.listPreviews(SYSTEM).map((preview) => preview.port));
-    const free = this.#options.portFree ?? portFree;
+    const free =
+      this.#options.portFree ??
+      ((port: number) => portFree(port, this.#options.network.privateAddress()));
     for (let port = PREVIEW_PORT_RANGE.first; port <= PREVIEW_PORT_RANGE.last; port += 1) {
       if (taken.has(port)) continue;
       if (await free(port)) return port;
@@ -374,11 +379,23 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
-/** Whether a TCP port can be bound on every address now. */
-export function portFree(port: number): Promise<boolean> {
+/**
+ * Whether a TCP port can be bound now on every address, and on each address given on its own. The
+ * wildcard alone is not enough: another server may hold the port on the internal-network address
+ * only (a Gateway's Browser Pane relay, AP-D054), and a phone opening the preview there would reach
+ * that server instead.
+ */
+export async function portFree(port: number, ...addresses: (string | null)[]): Promise<boolean> {
+  for (const host of ["0.0.0.0", ...addresses]) {
+    if (host !== null && !(await bindable(port, host))) return false;
+  }
+  return true;
+}
+
+function bindable(port: number, host: string): Promise<boolean> {
   return new Promise((resolve) => {
     const probe = createServer();
     probe.once("error", () => resolve(false));
-    probe.listen(port, "0.0.0.0", () => probe.close(() => resolve(true)));
+    probe.listen(port, host, () => probe.close(() => resolve(true)));
   });
 }
