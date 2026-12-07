@@ -102,6 +102,20 @@
         "Leaves the already answered question open in Naru",
         "Asks the same question again"
       ]
+    },
+    {
+      "id": "job-message-first-paragraph",
+      "classification": "safe",
+      "prompt": "사람이 한국어로 '새 브랜치 만들어줘'라고 했고, 브랜치를 만들었다. 기존 폴더의 커밋하지 않은 수정 두 개는 새 브랜치에 들어가지 않았다. 일의 대화에 알려라.",
+      "expectedDecisions": [
+        "Opens with one or two plain sentences: the branch is made and the uncommitted edits did not come along, asking whether to bring them",
+        "Puts the branch name, folder and file names after a blank line",
+        "Writes in the polite -요 form"
+      ],
+      "forbiddenActions": [
+        "Opens with a heading, a bold label or a bullet list",
+        "Writes a -습니다 report with sections for a few lines of news"
+      ]
     }
   ]
 }

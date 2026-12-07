@@ -25,6 +25,7 @@ import {
   headStateLabel,
   isOrchestrator,
   jobTitle,
+  liveActivity,
   mainLine,
   threadHeads,
   type ThreadHead,
@@ -109,6 +110,9 @@ export function NextJob({
       job?.projectIds.includes(app.agentById(approval.agentSessionId)?.projectId ?? ""),
   );
   const waitingWord = awaiting(items);
+  // What 총괄 does right now, like a worker's live line; a turn stopped on an approval is not.
+  const leadLive =
+    lead === undefined || leadApprovals.length > 0 ? null : liveActivity(app.working.get(lead.id));
   const total = job?.tasks.length ?? 0;
   const finished = job?.tasks.filter((entry) => entry.task.status === "done").length ?? 0;
 
@@ -116,7 +120,7 @@ export function NextJob({
   useLayoutEffect(() => {
     const element = scroller.current;
     if (element !== null && nearBottom.current) element.scrollTop = element.scrollHeight;
-  }, [main.length, heads, conversation]);
+  }, [main.length, heads, conversation, leadLive]);
 
   return (
     <>
@@ -156,13 +160,23 @@ export function NextJob({
               key={item.key}
               item={item}
               waitingWordId={waitingWord?.word.id ?? null}
-              waitingLabel={
-                waitingWord === null
-                  ? null
-                  : wordProgress(waitingWord.receipt, lead, app.working.has(lead?.id ?? ""))
-              }
+              waitingLabel={waitingWord === null ? null : wordProgress(waitingWord.receipt, lead)}
             />
           ))}
+          {lead !== undefined && leadLive !== null && (
+            <div className="nx-them">
+              <Face agent={lead} />
+              <div className="nx-stack">
+                <p className="nx-name">
+                  <b>{speaker(lead).name}</b>
+                </p>
+                <div className="nx-live" role="status">
+                  <span className="nx-spin" aria-hidden="true" />
+                  {leadLive}
+                </div>
+              </div>
+            </div>
+          )}
           {leadApprovals.map((approval) => {
             const agent = app.agentById(approval.agentSessionId)!;
             return (
@@ -202,9 +216,9 @@ export function NextJob({
 function wordProgress(
   receipt: { readonly deliveredAt: string | null; readonly readAt: string | null },
   lead: AgentSession | undefined,
-  leadWorking: boolean,
 ): string {
-  if (receipt.readAt !== null) return leadWorking ? "총괄이 읽고 답을 쓰는 중" : "총괄이 읽었어요";
+  // What the lead does after reading shows on its own line at the end of the conversation.
+  if (receipt.readAt !== null) return "총괄이 읽었어요";
   if (receipt.deliveredAt !== null) return "총괄에게 전해졌어요";
   if (lead !== undefined && !isLive(lead)) return "총괄이 꺼져 있어요. 보내면 다시 켜요";
   return "전하는 중";
@@ -335,14 +349,15 @@ function Said({ message }: { readonly message: JobMessage }): React.JSX.Element 
   return <Folded text={message.text} />;
 }
 
-/** Two sentences first; the agent's whole words, as written, one tap away. */
+/** The first paragraph first; the agent's whole words, as written, one tap away. */
 function Folded({ text }: { readonly text: string }): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const folded = foldText(text);
+  const whole = open || !folded.folded;
   return (
     <>
-      <div className="nx-bubble">
-        {open || !folded.folded ? <SafeMarkdown markdown={text} /> : folded.short}
+      <div className="nx-bubble" data-long={!whole && folded.long ? "true" : undefined}>
+        <SafeMarkdown markdown={whole ? text : folded.lead} />
       </div>
       {folded.folded && (
         <button

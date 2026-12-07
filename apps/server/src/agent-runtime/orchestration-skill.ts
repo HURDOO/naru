@@ -28,6 +28,15 @@ const COMMON = `## Working through Naru
 - \`AGENT_HELD_BY_HUMAN\` means a person works there right now. Continue other work; Naru wakes you
   with \`*.hold_released\`, then read the current state again.
 
+## Talking to the person
+
+- The person reads a job's conversation like a chat, often on a phone. Naru shows the first
+  paragraph of each message and result summary and folds the rest behind "자세히". Start with one
+  or two sentences: what happened, or what you need from them. Then a blank line, then the details.
+- Write the way you talk to them in a direct conversation, not a report: plain sentences, no
+  headings or bold labels for a few lines of news. When they write Korean, use the polite -요 form
+  (해요체), not -습니다 report style.
+
 ## Other agents
 
 - Give work to another Naru-managed agent when the work gains from it: it can run in parallel, it

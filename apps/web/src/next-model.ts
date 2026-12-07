@@ -71,64 +71,58 @@ function shortTarget(tool: string, target: string | null): string | null {
 // Long words --------------------------------------------------------------------------------------
 
 export interface Folded {
-  /** What shows first: up to two sentences, without headings, bold or list marks. */
-  readonly short: string;
+  /** What shows first: the agent's first paragraph, as written (markdown). */
+  readonly lead: string;
   /** Whether more is behind "자세히". */
   readonly folded: boolean;
+  /** The first paragraph alone is long: the screen shows its first lines and fades the rest. */
+  readonly long: boolean;
 }
 
-const SHORT_SENTENCES = 2;
-const SHORT_CHARACTERS = 180;
+/** About four lines of a bubble on a phone. */
+const LONG_LEAD_CHARACTERS = 200;
+
+const HEADING = /^\s{0,3}#{1,6}\s/u;
+const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+/u;
+const FENCE = /^\s{0,3}(?:```|~~~)/u;
+const TABLE_ROW = /^\s*\|.*\|\s*$/u;
 
 /**
- * The first two sentences of what an agent said (시안 C0). Naru never rewrites an agent's words;
- * a long message is folded instead, and the whole text stays one tap away.
+ * An agent's long words folded to their first paragraph (AP-D081). Naru never picks sentences out
+ * of what an agent said or rewrites it; the agent writes that paragraph to be read first
+ * (naru-orchestration, "Talking to the person"), and the whole text stays one tap away.
+ *
+ * The first paragraph runs to a blank line or to where a list, a heading, a table or code starts.
+ * Headings before it are left out: they name a section, they are not something said.
  */
 export function foldText(text: string): Folded {
-  // A paragraph or a list item is one block; a line break inside a paragraph is not a stop.
-  const blocks: string[] = [];
-  let block: string[] = [];
-  const close = (): void => {
-    if (block.length > 0) blocks.push(block.join(" "));
-    block = [];
-  };
-  for (const raw of text.split("\n")) {
-    // A heading names a section and a table row is data; neither is something the agent said.
-    if (/^\s{0,3}#{1,6}\s/u.test(raw) || /^\s*\|.*\|\s*$/u.test(raw)) {
-      close();
-      continue;
-    }
-    const item = /^\s*(?:[-*+]|\d+[.)])\s+/u.test(raw);
-    const line = raw
-      .replace(/^\s*(?:[-*+]|\d+[.)])\s+/u, "")
-      .replace(/\*\*([^*]+)\*\*/gu, "$1")
-      .replace(/__([^_]+)__/gu, "$1")
-      .replace(/`([^`]+)`/gu, "$1")
-      .trim();
-    if (line === "") {
-      close();
-      continue;
-    }
-    if (item) close();
-    block.push(line);
+  const lines = text.replace(/\r\n?/gu, "\n").split("\n");
+  let start = 0;
+  while (start < lines.length && (lines[start]!.trim() === "" || HEADING.test(lines[start]!))) {
+    start += 1;
   }
-  close();
-  const flat = blocks.join(" ");
-  // A sentence stops at a mark followed by a space or the end. A dot inside a file name, a
-  // version or a path (TeamPage.tsx, v1.2) is part of the sentence.
-  const sentences = blocks.flatMap((part) =>
-    part.split(/(?<=[.!?。])\s+/u).filter((sentence) => sentence !== ""),
-  );
-  let short = sentences
-    .slice(0, SHORT_SENTENCES)
-    .map((sentence) => sentence.trim())
-    .join(" ");
-  if (short.length > SHORT_CHARACTERS) short = `${short.slice(0, SHORT_CHARACTERS - 1).trim()}…`;
-  const folded =
-    sentences.length > SHORT_SENTENCES ||
-    short.length < flat.length ||
-    text.split("\n").filter((line) => line.trim() !== "").length > 3;
-  return { short, folded };
+  let end = start + 1;
+  if (start < lines.length && FENCE.test(lines[start]!)) {
+    while (end < lines.length && !FENCE.test(lines[end]!)) end += 1;
+    end = Math.min(end + 1, lines.length);
+  } else {
+    const list = start < lines.length && LIST_ITEM.test(lines[start]!);
+    for (; end < lines.length; end += 1) {
+      const line = lines[end]!;
+      if (line.trim() === "" || HEADING.test(line) || FENCE.test(line) || TABLE_ROW.test(line)) {
+        break;
+      }
+      // A list after a paragraph is its details; a list that opens the message goes on while
+      // its items (or their indented lines) do.
+      if (list ? !LIST_ITEM.test(line) && !/^\s/u.test(line) : LIST_ITEM.test(line)) break;
+    }
+  }
+  const lead = lines.slice(start, end).join("\n").trim();
+  if (lead === "") return { lead: text.trim(), folded: false, long: false };
+  const rest = lines.slice(end).join("\n").trim();
+  const heading = lines.slice(0, start).some((line) => line.trim() !== "");
+  const long = lead.length > LONG_LEAD_CHARACTERS;
+  return { lead, folded: rest !== "" || heading || long, long };
 }
 
 // A job's threads -------------------------------------------------------------------------------

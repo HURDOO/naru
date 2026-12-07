@@ -341,6 +341,13 @@
   white-space: normal;
 }
 
+/* A long first paragraph shows about four lines and fades; 자세히 shows all of it. */
+.nx-bubble[data-long="true"] .document-markdown {
+  max-height: 6.4em;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, #000 55%, transparent);
+}
+
 .nx-meta {
   color: var(--nx-faint);
   font-size: 12px;
@@ -774,10 +781,11 @@
   }
 }
 
+/* Under the header: at the bottom it covered the composer's own status and the asks above it. */
 .nx-toast {
   position: fixed;
   z-index: 30;
-  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  top: calc(72px + env(safe-area-inset-top, 0px));
   left: 50%;
   max-width: min(420px, calc(100vw - 32px));
   margin: 0;

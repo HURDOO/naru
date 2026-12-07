@@ -157,49 +157,59 @@ describe("liveActivity", () => {
 });
 
 describe("foldText", () => {
-  it("shows two sentences of a report and folds the rest", () => {
-    const report = [
-      "## 요약",
-      "제 몫을 끝냈습니다. 세션은 30분 뒤 만료됩니다.",
-      "- **한 일**: issueSession을 고쳤습니다.",
-      "- 확인: 테스트 3개 통과.",
+  it("shows the first paragraph as written and folds the rest", () => {
+    const reply = [
+      "브랜치를 만들었어요. 기존 폴더의 `src/app/Page.tsx`, `page.css` 수정은 안 따라왔는데, 가져올까요?",
+      "",
+      "- 브랜치: `sample/new-facts`",
+      "- 작업 폴더: /tmp/example/new-facts",
     ].join("\n");
-    const folded = foldText(report);
-    expect(folded.short).toBe("제 몫을 끝냈습니다. 세션은 30분 뒤 만료됩니다.");
-    expect(folded.folded).toBe(true);
+    expect(foldText(reply)).toEqual({
+      lead: "브랜치를 만들었어요. 기존 폴더의 `src/app/Page.tsx`, `page.css` 수정은 안 따라왔는데, 가져올까요?",
+      folded: true,
+      long: false,
+    });
   });
 
-  it("drops code marks from the first sentences", () => {
-    const folded = foldText(
-      "제 몫을 끝냈습니다. 한 일: `issueSession`이 만료돼요. 확인: 3개 통과.",
-    );
-    expect(folded.short).toBe("제 몫을 끝냈습니다. 한 일: issueSession이 만료돼요.");
-    expect(folded.folded).toBe(true);
-  });
-
-  it("keeps a sentence whole when a file name inside it has a dot", () => {
+  it("stops the first paragraph where a list starts, without a blank line", () => {
     const reply = [
       "새 브랜치를 만들었습니다.",
       "- 브랜치: `sample/new-facts` (기존 브랜치에서 분기)",
       "- 작업 폴더: /tmp/example/new-facts",
       "",
-      "참고: 기존 폴더에 커밋하지 않은 수정(src/app/Page.tsx, page.css)이 있는데, 이건 새 브랜치에 들어가지 않았습니다. 가져와야 하면 말씀해 주세요.",
+      "참고: 수정(src/app/Page.tsx, page.css)은 새 브랜치에 들어가지 않았습니다.",
     ].join("\n");
-    const folded = foldText(reply);
-    expect(folded.short).toBe(
-      "새 브랜치를 만들었습니다. 브랜치: sample/new-facts (기존 브랜치에서 분기)",
+    expect(foldText(reply)).toMatchObject({ lead: "새 브랜치를 만들었습니다.", folded: true });
+  });
+
+  it("leaves out a heading before the first paragraph, and the whole text keeps it", () => {
+    const report = ["## 요약", "제 몫을 끝냈습니다.", "세션은 30분 뒤 만료됩니다."].join("\n");
+    expect(foldText(report)).toEqual({
+      lead: "제 몫을 끝냈습니다.\n세션은 30분 뒤 만료됩니다.",
+      folded: true,
+      long: false,
+    });
+  });
+
+  it("keeps a list that opens the message as its first paragraph", () => {
+    const reply = ["- 한 일: 세션 만료", "  (30분)", "- 확인: 테스트 3개", "", "다음은 리뷰예요."];
+    expect(foldText(reply.join("\n")).lead).toBe(
+      "- 한 일: 세션 만료\n  (30분)\n- 확인: 테스트 3개",
     );
-    expect(folded.folded).toBe(true);
-    expect(foldText("v1.2 빌드를 올렸어요. README.md도 고쳤어요.").short).toBe(
-      "v1.2 빌드를 올렸어요. README.md도 고쳤어요.",
-    );
+  });
+
+  it("marks a long first paragraph so the screen shows only its first lines", () => {
+    const paragraph = "세션 만료를 고쳤어요. ".repeat(20).trim();
+    expect(foldText(paragraph)).toEqual({ lead: paragraph, folded: true, long: true });
   });
 
   it("leaves a short message whole", () => {
     expect(foldText("세션 만료 다 했어요. 리뷰만 남았어요.")).toEqual({
-      short: "세션 만료 다 했어요. 리뷰만 남았어요.",
+      lead: "세션 만료 다 했어요. 리뷰만 남았어요.",
       folded: false,
+      long: false,
     });
+    expect(foldText("## 제목만")).toEqual({ lead: "## 제목만", folded: false, long: false });
   });
 });
 
