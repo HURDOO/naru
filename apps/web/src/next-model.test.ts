@@ -154,15 +154,17 @@ describe("liveActivity", () => {
   });
 
   it("says which of Naru's own tools runs, hides their targets and names a turn without a tool", () => {
-    expect(liveActivity(working(ginger, "mcp__naru__post_job_message", "x"))).toBe(
-      "대화에 쓰는 중",
-    );
-    expect(liveActivity(working(ginger, "mcp__naru__get_applicable_user_instructions", null))).toBe(
+    // The runners report an MCP call as "<server> <tool>" (claude/runner.ts toolActivity, codex
+    // codexActivity); the raw Claude name is read too.
+    expect(liveActivity(working(ginger, "naru post_job_message", "x"))).toBe("대화에 쓰는 중");
+    expect(liveActivity(working(ginger, "naru get_applicable_user_instructions", null))).toBe(
       "사람 말을 다시 읽는 중",
     );
-    expect(liveActivity(working(ginger, "mcp__naru__delegate", null))).toBe("일을 맡기는 중");
-    expect(liveActivity(working(ginger, "naru.list_agents", null))).toBe("작업자들을 살펴보는 중");
-    expect(liveActivity(working(ginger, "mcp__naru__a_new_tool", null))).toBe("Naru를 쓰는 중");
+    expect(liveActivity(working(ginger, "naru delegate", null))).toBe("일을 맡기는 중");
+    expect(liveActivity(working(ginger, "mcp__naru__list_agents", null))).toBe(
+      "작업자들을 살펴보는 중",
+    );
+    expect(liveActivity(working(ginger, "naru a_new_tool", null))).toBe("Naru를 쓰는 중");
     expect(liveActivity({ agentSessionId: ginger.id, turnStartedAt: AT, activity: null })).toBe(
       "생각하는 중",
     );
@@ -239,6 +241,23 @@ describe("threadHeads", () => {
     agentById: byId,
     approvals: [approval],
     working: new Map([[ginger.id, working(ginger, "Edit", "src/a.ts")]]),
+  });
+
+  it("folds a worker's words that came before the turn it runs now", () => {
+    const later = "2026-12-07T04:30:00.000Z";
+    const [now] = threadHeads({
+      job,
+      messages: [message(2, ginger, "앞 일을 끝냈어요.")],
+      handoffs: [],
+      agentById: byId,
+      approvals: [],
+      working: new Map([
+        [ginger.id, { agentSessionId: ginger.id, turnStartedAt: later, activity: null }],
+      ]),
+    });
+    expect(now).toMatchObject({ lastIsEarlier: true, live: "생각하는 중" });
+    // Words said in the running turn, or by an agent that is not running, are what it says now.
+    expect(heads[0]!.lastIsEarlier).toBe(false);
   });
 
   it("gives each worker one place, in task order, and none to the orchestrator", () => {

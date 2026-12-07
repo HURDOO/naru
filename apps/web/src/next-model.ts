@@ -86,7 +86,8 @@ function toolVerb(tool: string, target: string | null): string {
   const name = tool.toLowerCase();
   const command = (target ?? "").toLowerCase();
   if (name.startsWith("mcp__naru") || name.startsWith("naru")) {
-    return NARU_VERBS[name.replace(/^mcp__naru__|^naru[._]+/u, "")] ?? "Naru를 쓰는 중";
+    // Both runners report an MCP call as "<server> <tool>" ("naru post_job_message").
+    return NARU_VERBS[name.replace(/^(?:mcp__)?naru(?:__|[\s._]+)/u, "")] ?? "Naru를 쓰는 중";
   }
   if (["bash", "exec_command", "shell", "local_shell", "run_command"].includes(name)) {
     if (/\b(test|vitest|jest|pytest|playwright)\b/u.test(command)) return "테스트를 돌리는 중";
@@ -193,6 +194,11 @@ export interface ThreadHead {
   readonly state: HeadState;
   /** The agent's latest words in the job. */
   readonly last: JobMessage | undefined;
+  /**
+   * The latest words came before the turn that runs now: they are about earlier work, so the place
+   * folds them instead of showing them as what the agent says now.
+   */
+  readonly lastIsEarlier: boolean;
   /** How many times the agent spoke in the job. */
   readonly said: number;
   readonly questions: readonly Handoff[];
@@ -265,13 +271,17 @@ export function threadHeads(input: {
     );
     const asking = approvals.filter((approval) => approval.agentSessionId === id);
     const live = liveActivity(working.get(id));
+    const last = words.at(-1);
+    const since = working.get(id)?.turnStartedAt ?? null;
     heads.push({
       key: `${id}:${task?.id ?? "talk"}`,
       agent,
       task,
       otherTasks: own.slice(1),
       state: headState({ task, live, questions, approvals: asking, agent }),
-      last: words.at(-1),
+      last,
+      lastIsEarlier:
+        last !== undefined && since !== null && Date.parse(last.createdAt) < Date.parse(since),
       said: words.length,
       questions,
       approvals: asking,

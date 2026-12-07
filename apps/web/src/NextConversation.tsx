@@ -364,6 +364,19 @@ function Said({ message }: { readonly message: JobMessage }): React.JSX.Element 
   return <Folded text={message.text} />;
 }
 
+/** Words from before the turn that runs now: one dim line, opened on a tap. */
+function Earlier({ message }: { readonly message: JobMessage }): React.JSX.Element {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button className="nx-link" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+        앞서 한 말 · {clock(message.createdAt)} {open ? "접기" : "›"}
+      </button>
+      {open && <Folded text={message.text} />}
+    </>
+  );
+}
+
 /** The first paragraph first; the agent's whole words, as written, one tap away. */
 function Folded({ text }: { readonly text: string }): React.JSX.Element {
   const [open, setOpen] = useState(false);
@@ -430,7 +443,8 @@ function Head({ head }: { readonly head: ThreadHead }): React.JSX.Element {
             {head.live}
           </div>
         )}
-        {head.last !== undefined && <Folded text={head.last.text} />}
+        {head.last !== undefined &&
+          (head.lastIsEarlier ? <Earlier message={head.last} /> : <Folded text={head.last.text} />)}
         {head.agent !== undefined &&
           head.approvals.map((approval) => (
             <ApprovalAsk key={approval.requestId} agent={head.agent!} approval={approval} />
