@@ -6,7 +6,7 @@ import type {
   PaneConversation,
 } from "@naru/contracts/naru-agent/v1";
 import type { InboxItem } from "./agent-model";
-import type { AgentJob, AgentPendingApproval, AgentWorking } from "./api";
+import type { AgentJob, AgentPendingApproval, AgentWorking, WorkPreviewView } from "./api";
 import { panePresence } from "./conversation-map";
 import type { ConversationItem } from "./job-conversation";
 import { jobCompleted, orderedTasks } from "./jobs-model";
@@ -403,6 +403,54 @@ export function itemJob(item: InboxItem, jobs: readonly AgentJob[]): string | nu
         null
       );
   }
+}
+
+/** Task states the server refuses to end a job with (AP-D036). */
+const OPEN_TASKS: ReadonlySet<string> = new Set([
+  "pending",
+  "ready",
+  "running",
+  "blocked",
+  "review",
+]);
+
+/**
+ * Whether the person can end the job now (AP-D036): it is not ended, no task is open, no 총괄 is
+ * in a turn that may add the next one (AP-D047), and something came back in this round: its
+ * result, a task that moved, or, with nothing asked of the person, an answer in the conversation.
+ * A reopened job's earlier tasks do not count, as in its stage (`jobStage`).
+ */
+export function jobEndable(
+  job: AgentJob,
+  input: {
+    readonly deciding: boolean;
+    /** When an agent last said something in the job's conversation, if ever. */
+    readonly lastAnswerAt: string | null;
+    /** Whether a question or check of the job waits for the person. */
+    readonly asking: boolean;
+  },
+): boolean {
+  if (jobCompleted(job) || input.deciding) return false;
+  if (job.tasks.some((entry) => OPEN_TASKS.has(entry.task.status))) return false;
+  if ((job.report ?? null) !== null) return true;
+  const round = job.followUps?.at(-1)?.createdAt ?? null;
+  const since = (at: string) => round === null || at > round;
+  if (job.tasks.some((entry) => since(entry.task.updatedAt))) return true;
+  return !input.asking && input.lastAnswerAt !== null && since(input.lastAnswerAt);
+}
+
+/** The previews of a job's work places (AP-D073), the one its result points to first. */
+export function jobPreviews(
+  previews: readonly WorkPreviewView[],
+  job: AgentJob,
+): WorkPreviewView[] {
+  const check = job.report?.check;
+  const pointed = check?.kind === "process" ? check.processId : null;
+  const first = (preview: WorkPreviewView) =>
+    pointed !== null && preview.processId === pointed ? 0 : 1;
+  return previews
+    .filter((preview) => job.projectIds.includes(preview.projectId))
+    .sort((left, right) => first(left) - first(right));
 }
 
 /** The project a job was handed to; null for a goal given everywhere. */

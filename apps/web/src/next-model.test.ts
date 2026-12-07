@@ -4,16 +4,19 @@ import type {
   Handoff,
   Instruction,
   JobMessage,
+  JobReport,
   PaneConversation,
 } from "@naru/contracts/naru-agent/v1";
 import { describe, expect, it } from "vitest";
 import type { InboxItem } from "./agent-model";
-import type { AgentJob, AgentPendingApproval, AgentWorking } from "./api";
+import type { AgentJob, AgentPendingApproval, AgentWorking, WorkPreviewView } from "./api";
 import type { ConversationItem } from "./job-conversation";
 import {
   foldText,
   headStateLabel,
   itemJob,
+  jobEndable,
+  jobPreviews,
   listEntries,
   liveActivity,
   mainLine,
@@ -365,5 +368,115 @@ describe("startingJob", () => {
   it("has none when every job is finished", () => {
     expect(startingJob([done], null)).toBeNull();
     expect(startingJob([], null)).toBeNull();
+  });
+});
+
+const report: JobReport = {
+  id: id(700),
+  goalId: goal.id,
+  round: 1,
+  reportedBy: id(1),
+  summary: "다 됐어요.",
+  check: {
+    kind: "process",
+    processId: id(800),
+    url: "http://192.0.2.10:43109/",
+    reach: "lan",
+  },
+  checkedAt: AT,
+  testFlow: [{ action: "연다", expect: "보인다" }],
+  changed: [],
+  verified: [],
+  notes: [],
+  decisionHandoffIds: [],
+  createdAt: AT,
+};
+
+function withTasks(...statuses: AgentTask["status"][]): AgentJob {
+  return {
+    ...job,
+    completedAt: null,
+    tasks: statuses.map((status, index) => ({
+      task: task(index + 1, ginger, status),
+      reviews: {},
+      latestRun: null,
+    })),
+  };
+}
+
+describe("jobEndable", () => {
+  const quiet = { deciding: false, lastAnswerAt: null, asking: false };
+  const answered = { ...quiet, lastAnswerAt: "2026-12-07T05:10:00.000Z" };
+
+  it("lets the person end a job whose tasks are finished or that has a result", () => {
+    expect(jobEndable(withTasks("done", "cancelled"), quiet)).toBe(true);
+    expect(jobEndable(withTasks("done", "failed"), quiet)).toBe(true);
+    expect(jobEndable({ ...withTasks(), report }, quiet)).toBe(true);
+  });
+
+  it("lets the person end a job without tasks once 총괄 answered and asks nothing", () => {
+    expect(jobEndable(withTasks(), quiet)).toBe(false);
+    expect(jobEndable(withTasks(), answered)).toBe(true);
+    expect(jobEndable(withTasks(), { ...answered, asking: true })).toBe(false);
+  });
+
+  it("does not offer it while a task is open, 총괄 decides, or it already ended", () => {
+    for (const status of ["pending", "ready", "running", "blocked", "review"] as const) {
+      expect(jobEndable({ ...withTasks("done", status), report }, quiet)).toBe(false);
+    }
+    expect(jobEndable(withTasks("done"), { ...answered, deciding: true })).toBe(false);
+    expect(jobEndable({ ...withTasks("done"), completedAt: AT }, quiet)).toBe(false);
+  });
+
+  it("waits in a reopened round for something new, not the earlier round's tasks", () => {
+    // Reopened at 05:00; the tasks last moved at 04:11.
+    const reopened: AgentJob = {
+      ...withTasks("done"),
+      report: null,
+      followUps: [{ ...goal, id: id(998), createdAt: "2026-12-07T05:00:00.000Z" }],
+    };
+    expect(jobEndable(reopened, quiet)).toBe(false);
+    expect(jobEndable(reopened, { ...quiet, lastAnswerAt: AT })).toBe(false);
+    expect(jobEndable(reopened, answered)).toBe(true);
+    expect(jobEndable({ ...reopened, report }, quiet)).toBe(true);
+  });
+});
+
+describe("jobPreviews", () => {
+  function preview(n: number, projectId: string, processId: string | null): WorkPreviewView {
+    return {
+      workProjectId: id(600 + n),
+      projectId,
+      port: 43100 + n,
+      command: "pnpm dev",
+      path: "/",
+      processId,
+      commit: null,
+      startedAt: AT,
+      stoppedAt: null,
+      updatedAt: AT,
+      name: `자리 ${n}`,
+      state: "running",
+      paneId: null,
+      exitCode: null,
+      url: `http://192.0.2.10:${43100 + n}/`,
+      tailnetUrl: null,
+      currentCommit: null,
+    };
+  }
+  const other = "a0000000-0000-4000-8000-000000000002";
+
+  it("lists the job's own work places, the one its result points to first", () => {
+    const list = [
+      preview(1, PROJECT, id(801)),
+      preview(2, other, null),
+      preview(3, PROJECT, id(800)),
+    ];
+    expect(jobPreviews(list, { ...job, report }).map((each) => each.name)).toEqual([
+      "자리 3",
+      "자리 1",
+    ]);
+    expect(jobPreviews(list, job).map((each) => each.name)).toEqual(["자리 1", "자리 3"]);
+    expect(jobPreviews([], job)).toEqual([]);
   });
 });

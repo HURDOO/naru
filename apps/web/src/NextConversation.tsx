@@ -10,7 +10,7 @@ import {
 } from "react";
 import { useAgentApp } from "./agent-context";
 import { autosize, submitOnEnter } from "./agent-dom";
-import { clock, isLive, projectOrchestrator } from "./agent-model";
+import { clock, isLive, orchestratorDeciding, projectOrchestrator } from "./agent-model";
 import type { AgentPendingApproval, JobConversation } from "./api";
 import { messageOf } from "./agent-data";
 import { SafeMarkdown } from "./document-markdown";
@@ -18,12 +18,15 @@ import { awaiting, conversationItems, type ConversationItem } from "./job-conver
 import { jobCompleted } from "./jobs-model";
 import { ApprovalAsk, Face, HandoffAsk } from "./NextAsks";
 import { useNextScreen } from "./next-context";
+import { EndJob } from "./NextEnd";
 import { useSpeaker } from "./next-speaker";
 import {
   foldText,
   goalProjectId,
   headStateLabel,
   isOrchestrator,
+  jobEndable,
+  jobPreviews,
   jobTitle,
   liveActivity,
   mainLine,
@@ -117,6 +120,21 @@ export function NextJob({
     lead === undefined || leadApprovals.length > 0 ? null : liveActivity(app.working.get(lead.id));
   const total = job?.tasks.length ?? 0;
   const finished = job?.tasks.filter((entry) => entry.task.status === "done").length ?? 0;
+  const completed = job !== undefined && jobCompleted(job);
+  const previews = useMemo(
+    () => (job === undefined ? [] : jobPreviews(next.previews, job)),
+    [job, next.previews],
+  );
+  // The person ends a job once something came back and nothing is open (AP-D036).
+  const endable =
+    job !== undefined &&
+    jobEndable(job, {
+      deciding: orchestratorDeciding(app.board, job),
+      lastAnswerAt:
+        items.filter((item) => item.kind === "agent" || item.kind === "report").at(-1)?.at ?? null,
+      asking: (conversation?.handoffs ?? []).some((handoff) => handoff.status === "open"),
+    });
+  const [ending, setEnding] = useState(false);
 
   // Follow new words while the person reads the end; never move what they scrolled back to.
   useLayoutEffect(() => {
@@ -135,18 +153,34 @@ export function NextJob({
           <p>
             {app.projectName(projectId)}
             {total > 0 ? ` · 작업 ${total}개 중 ${finished}개 끝남` : ""}
-            {job !== undefined && jobCompleted(job) ? " · 끝난 일" : ""}
+            {completed ? " · 끝난 일" : ""}
           </p>
         </div>
+        {/* The job's work place beside the conversation: its previews and drafts (AP-T35 step 2). */}
+        {previews.length > 0 && (
+          <button
+            className="nx-chip nx-head-action"
+            type="button"
+            aria-pressed={next.workGoalId === goalId}
+            onClick={() => next.openWork(goalId)}
+          >
+            미리보기
+          </button>
+        )}
         {/* 총괄's own conversation, every step of it, like a worker's thread. */}
         {lead !== undefined && (
           <button
             className="nx-chip nx-head-action"
             type="button"
             aria-pressed={next.threadAgentId === lead.id}
+            aria-label={`${speaker(lead).name} 스레드`}
             onClick={() => next.openThread(lead.id)}
           >
-            {speaker(lead).name} 스레드
+            {/* A phone keeps the job's title readable beside two actions. */}
+            <span>
+              {speaker(lead).name}
+              <span className="nx-wide-only"> 스레드</span>
+            </span>
           </button>
         )}
       </header>
@@ -171,6 +205,7 @@ export function NextJob({
           {main.map((item) => (
             <MainItem
               key={item.key}
+              goalId={goalId}
               item={item}
               waitingWordId={waitingWord?.word.id ?? null}
               waitingLabel={waitingWord === null ? null : wordProgress(waitingWord.receipt, lead)}
@@ -218,15 +253,47 @@ export function NextJob({
               ))}
             </section>
           )}
+          {endable && (
+            <div className="nx-end">
+              <p>
+                {(job.report ?? null) !== null
+                  ? "결과를 확인했으면 이 일을 끝내요."
+                  : "더 할 게 없으면 이 일을 끝내요."}{" "}
+                이 일에만 쓴 작업자와 리뷰어를 정리하고, 대화는 남아요.
+              </p>
+              <button
+                className="nx-button"
+                data-variant="primary"
+                type="button"
+                onClick={() => next.guard(() => setEnding(true))}
+              >
+                끝내기
+              </button>
+            </div>
+          )}
+          {completed && <p className="nx-pill">끝낸 일이에요 · 이어서 쓰면 다시 열려요</p>}
         </div>
       </div>
       {job !== undefined && (
         <Composer
           goalId={goalId}
           lead={lead}
+          completed={completed}
           // Who reads it, by project: the person sees which job they write in before sending.
           to={`${app.projectName(projectId)} 총괄`}
           onSent={() => setTick((n) => n + 1)}
+        />
+      )}
+      {ending && job !== undefined && (
+        <EndJob
+          job={job}
+          unanswered={
+            (conversation?.handoffs ?? []).filter((handoff) => handoff.status === "open").length
+          }
+          onClose={() => {
+            setEnding(false);
+            setTick((n) => n + 1);
+          }}
         />
       )}
     </>
@@ -245,15 +312,18 @@ function wordProgress(
 }
 
 function MainItem({
+  goalId,
   item,
   waitingWordId,
   waitingLabel,
 }: {
+  readonly goalId: string;
   readonly item: ConversationItem;
   readonly waitingWordId: string | null;
   readonly waitingLabel: string | null;
 }): React.JSX.Element | null {
   const app = useAgentApp();
+  const next = useNextScreen();
   const speaker = useSpeaker();
   switch (item.kind) {
     case "person":
@@ -318,6 +388,12 @@ function MainItem({
     case "report": {
       const reporter = app.agentById(item.report.reportedBy);
       const check = item.report.check;
+      // A server on this computer opens beside the conversation through the Gateway (AP-D054);
+      // its raw address does not reach a phone.
+      const place =
+        check.kind === "process"
+          ? next.previews.find((preview) => preview.processId === check.processId)
+          : undefined;
       return (
         <div className="nx-them">
           <Face agent={reporter} />
@@ -328,7 +404,17 @@ function MainItem({
             </p>
             <Folded text={item.report.summary} />
             <div className="nx-chips">
-              {(check.kind === "url" || check.kind === "process") && (
+              {place !== undefined && (
+                <button
+                  className="nx-chip"
+                  data-variant="primary"
+                  type="button"
+                  onClick={() => next.openWork(goalId, place.workProjectId)}
+                >
+                  미리보기에서 보기
+                </button>
+              )}
+              {place === undefined && (check.kind === "url" || check.kind === "process") && (
                 <a
                   className="nx-chip"
                   data-variant="primary"
@@ -510,25 +596,31 @@ function Head({ head }: { readonly head: ThreadHead }): React.JSX.Element {
 function Composer({
   goalId,
   lead,
+  completed,
   to,
   onSent,
 }: {
   readonly goalId: string;
   readonly lead: AgentSession | undefined;
+  /** An ended job: the words reopen it for the next round (AP-D036). */
+  readonly completed: boolean;
   readonly to: string;
   readonly onSent: () => void;
 }): React.JSX.Element {
   const app = useAgentApp();
   const next = useNextScreen();
+  const speaker = useSpeaker();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
-  const [sent, setSent] = useState<string | null>(null);
+  // A note that something did not come back stays until the next send.
+  const [sent, setSent] = useState<{ readonly text: string; readonly stays: boolean } | null>(null);
   const input = useRef<HTMLTextAreaElement | null>(null);
   useEffect(() => {
-    if (sent === null) return;
+    if (sent === null || sent.stays) return;
     const timer = window.setTimeout(() => setSent(null), 4_000);
     return () => window.clearTimeout(timer);
   }, [sent]);
+  const prompt = completed ? `${to}에게 말하면 이 일이 다시 열려요` : `${to}에게 말하기`;
   return (
     <div className="nx-composer">
       <form
@@ -538,33 +630,50 @@ function Composer({
           if (verbatim === "" || busy) return;
           next.guard(() => {
             setBusy(true);
+            setSent(null);
+            let missed: readonly AgentSession[] = [];
             void app
-              .act("이 일에 말을 남겼어요.", async () => {
+              .act(completed ? "이 일을 다시 열었어요." : "이 일에 말을 남겼어요.", async () => {
                 if (lead !== undefined && !isLive(lead) && !lead.retiredAt) {
                   await app.api.launchAgent(lead.id);
                 }
-                await app.api.replyInJob(goalId, verbatim);
+                // The server refuses words in an ended job; reopening carries them instead and
+                // brings back the agents its ending put away.
+                if (completed) missed = (await app.api.reopenJob(goalId, verbatim)).failed;
+                else await app.api.replyInJob(goalId, verbatim);
               })
               .then((done) => {
                 setBusy(false);
                 if (!done) return;
                 setText("");
                 autosize(input.current);
-                setSent(`${to}에게 보냈어요. 읽으면 여기 표시돼요.`);
+                setSent(
+                  missed.length > 0
+                    ? {
+                        text: `다시 열고 ${to}에게 보냈어요. ${missed.map((agent) => speaker(agent).name).join(", ")}은(는) 다시 켜지 못했어요. 스레드에서 다시 켤 수 있어요.`,
+                        stays: true,
+                      }
+                    : {
+                        text: completed
+                          ? `다시 열고 ${to}에게 보냈어요.`
+                          : `${to}에게 보냈어요. 읽으면 여기 표시돼요.`,
+                        stays: false,
+                      },
+                );
                 onSent();
               });
           });
         }}
       >
         <label className="sr-only" htmlFor={`nx-reply-${goalId}`}>
-          {to}에게 말하기
+          {prompt}
         </label>
         <textarea
           id={`nx-reply-${goalId}`}
           ref={input}
           rows={1}
           value={text}
-          placeholder={`${to}에게 말하기`}
+          placeholder={prompt}
           onChange={(event) => {
             setText(event.target.value);
             autosize(event.target);
@@ -583,7 +692,7 @@ function Composer({
       </form>
       {(sent !== null || next.takingControl) && (
         <p className="nx-composer-status" role="status">
-          {next.takingControl ? "이 기기로 제어를 가져오는 중…" : sent}
+          {next.takingControl ? "이 기기로 제어를 가져오는 중…" : sent?.text}
         </p>
       )}
     </div>

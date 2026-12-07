@@ -4,7 +4,7 @@ import { messageOf, useAgentData } from "./agent-data";
 import { autosize, submitOnEnter, useMedia } from "./agent-dom";
 import { isLive, projectOrchestrator, type InboxItem } from "./agent-model";
 import { PaneConversation } from "./AgentChat";
-import type { NaruApi } from "./api";
+import type { NaruApi, WorkPreviewView } from "./api";
 import { currentAppBasePath } from "./app-base-path";
 import { useConversationMapData } from "./conversation-map";
 import { AskItem, Face } from "./NextAsks";
@@ -13,6 +13,7 @@ import { browserStorage, readOpenJob, writeOpenJob } from "./next-choice";
 import { NextScreenContext, type NextScreen, useNextScreen } from "./next-context";
 import { Arrow, Chevron, NextJob } from "./NextConversation";
 import { itemJob, jobTitle, listEntries, startingJob, type ListEntry } from "./next-model";
+import { WorkPlace } from "./NextWork";
 import "./agent-app.css";
 import "./next-app.css";
 
@@ -23,6 +24,13 @@ type View =
   | { readonly kind: "waiting" }
   | { readonly kind: "job"; readonly goalId: string }
   | { readonly kind: "new" };
+
+/** What opens beside the conversation: a worker's thread or the job's work place. */
+type Side =
+  | { readonly kind: "thread"; readonly agentId: string }
+  | { readonly kind: "work"; readonly goalId: string; readonly focus: string | null };
+
+const PREVIEW_POLL_MS = 5_000;
 
 interface NextAppProps {
   readonly api: NaruApi;
@@ -46,7 +54,10 @@ export default function NextApp(props: NextAppProps): React.JSX.Element {
   const data = useAgentData({ api, projects, currentProjectId, mutationAllowed });
   const narrow = useMedia(NARROW);
   const [view, setView] = useState<View | null>(null);
-  const [threadAgentId, setThreadAgentId] = useState<string | null>(null);
+  const [side, setSide] = useState<Side | null>(null);
+  const threadAgentId = side?.kind === "thread" ? side.agentId : null;
+  const workGoalId = side?.kind === "work" ? side.goalId : null;
+  // On a phone the side takes the screen ("thread"), the job its own ("main").
   const [screen, setScreen] = useState<"list" | "main" | "thread">("list");
   const storage = useMemo(() => browserStorage(), []);
   const basePath = useMemo(() => {
@@ -111,13 +122,38 @@ export default function NextApp(props: NextAppProps): React.JSX.Element {
 
   const openJob = useCallback((goalId: string) => {
     setView({ kind: "job", goalId });
-    setThreadAgentId(null);
+    setSide(null);
     setScreen("main");
   }, []);
   const openThread = useCallback((agentSessionId: string) => {
-    setThreadAgentId(agentSessionId);
+    setSide({ kind: "thread", agentId: agentSessionId });
     setScreen("thread");
   }, []);
+  const openWork = useCallback((goalId: string, workProjectId?: string) => {
+    setSide({ kind: "work", goalId, focus: workProjectId ?? null });
+    setScreen("thread");
+  }, []);
+
+  // Every work place's preview (AP-D073), read again while a job is on screen.
+  const [previews, setPreviews] = useState<readonly WorkPreviewView[]>([]);
+  const [previewReads, setPreviewReads] = useState(0);
+  const refreshPreviews = useCallback(() => setPreviewReads((count) => count + 1), []);
+  const onJob = view?.kind === "job";
+  useEffect(() => {
+    if (!onJob) return;
+    let live = true;
+    const read = () =>
+      void api.previews().then(
+        (result) => live && setPreviews(result.previews),
+        () => undefined,
+      );
+    read();
+    const timer = window.setInterval(read, PREVIEW_POLL_MS);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+    };
+  }, [api, onJob, previewReads]);
   const context = data.context({
     openChat: openThread,
     openFlow: () => undefined,
@@ -130,8 +166,28 @@ export default function NextApp(props: NextAppProps): React.JSX.Element {
     openConversation: openJob,
   });
   const screenValue = useMemo<NextScreen>(
-    () => ({ guard, takingControl, openJob, openThread, threadAgentId }),
-    [guard, openJob, openThread, takingControl, threadAgentId],
+    () => ({
+      guard,
+      takingControl,
+      openJob,
+      openThread,
+      threadAgentId,
+      openWork,
+      workGoalId,
+      previews,
+      refreshPreviews,
+    }),
+    [
+      guard,
+      openJob,
+      openThread,
+      openWork,
+      previews,
+      refreshPreviews,
+      takingControl,
+      threadAgentId,
+      workGoalId,
+    ],
   );
 
   // The first screen: what waits, else the job this device had open, else the open job the
@@ -163,25 +219,27 @@ export default function NextApp(props: NextAppProps): React.JSX.Element {
     );
   }
   const threadAgent = threadAgentId === null ? undefined : context.agentById(threadAgentId);
+  const workJob =
+    workGoalId === null ? undefined : context.jobs.find((job) => job.goal.id === workGoalId);
+  const sideOpen = threadAgent !== undefined || workJob !== undefined;
+  const closeSide = () => {
+    setSide(null);
+    setScreen("main");
+  };
   return (
     <AgentAppContext.Provider value={context}>
       <NextScreenContext.Provider value={screenValue}>
         <div
           className="nx"
-          data-thread={threadAgent !== undefined ? "open" : undefined}
-          data-screen={
-            narrow
-              ? screen === "thread" && threadAgent === undefined
-                ? "main"
-                : screen
-              : undefined
-          }
+          data-thread={sideOpen ? "open" : undefined}
+          data-side={workJob !== undefined ? "work" : undefined}
+          data-screen={narrow ? (screen === "thread" && !sideOpen ? "main" : screen) : undefined}
         >
           <Sidebar
             view={chosen}
             onView={(next) => {
               setView(next);
-              setThreadAgentId(null);
+              setSide(null);
               setScreen("main");
             }}
             onLeave={props.onLeave}
@@ -207,13 +265,13 @@ export default function NextApp(props: NextAppProps): React.JSX.Element {
               <NewJob onBack={() => setScreen("list")} />
             )}
           </main>
-          {threadAgent !== undefined && (
-            <Thread
-              key={threadAgent.id}
-              onClose={() => {
-                setThreadAgentId(null);
-                setScreen("main");
-              }}
+          {threadAgent !== undefined && <Thread key={threadAgent.id} onClose={closeSide} />}
+          {workJob !== undefined && side?.kind === "work" && (
+            <WorkPlace
+              key={`${workJob.goal.id}:${side.focus ?? ""}`}
+              job={workJob}
+              focus={side.focus}
+              onClose={closeSide}
             />
           )}
           {toast !== null && (

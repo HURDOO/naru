@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import type { WorkPreviewView } from "./api";
 
 /** What the new screen's parts share besides the agent data (시안 C). */
 export interface NextScreen {
@@ -13,6 +14,13 @@ export interface NextScreen {
   readonly openThread: (agentSessionId: string) => void;
   /** The agent whose thread is open, if any. */
   readonly threadAgentId: string | null;
+  /** Opens a job's work place beside its conversation, on the given preview if named. */
+  readonly openWork: (goalId: string, workProjectId?: string) => void;
+  /** The job whose work place is open beside it, if any. */
+  readonly workGoalId: string | null;
+  /** Every work place's preview (AP-D073), read again while a job is on screen. */
+  readonly previews: readonly WorkPreviewView[];
+  readonly refreshPreviews: () => void;
 }
 
 export const NextScreenContext = createContext<NextScreen | null>(null);
