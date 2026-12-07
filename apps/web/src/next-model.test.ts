@@ -153,10 +153,16 @@ describe("liveActivity", () => {
     );
   });
 
-  it("hides Naru's own tool targets and names a turn without a tool", () => {
+  it("says which of Naru's own tools runs, hides their targets and names a turn without a tool", () => {
     expect(liveActivity(working(ginger, "mcp__naru__post_job_message", "x"))).toBe(
-      "Naru에 남기는 중",
+      "대화에 쓰는 중",
     );
+    expect(liveActivity(working(ginger, "mcp__naru__get_applicable_user_instructions", null))).toBe(
+      "사람 말을 다시 읽는 중",
+    );
+    expect(liveActivity(working(ginger, "mcp__naru__delegate", null))).toBe("일을 맡기는 중");
+    expect(liveActivity(working(ginger, "naru.list_agents", null))).toBe("작업자들을 살펴보는 중");
+    expect(liveActivity(working(ginger, "mcp__naru__a_new_tool", null))).toBe("Naru를 쓰는 중");
     expect(liveActivity({ agentSessionId: ginger.id, turnStartedAt: AT, activity: null })).toBe(
       "생각하는 중",
     );

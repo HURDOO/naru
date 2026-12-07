@@ -32,10 +32,62 @@ export function liveActivity(working: AgentWorking | undefined): string | null {
   return shown === null ? verb : `${verb} · ${shown}`;
 }
 
+/**
+ * Naru's own tools, by what each does: most of an orchestrator's calls are these, and one phrase
+ * for all of them ("Naru에 남기는 중") said nothing about what it was doing.
+ */
+const NARU_VERBS: Readonly<Record<string, string>> = {
+  get_applicable_user_instructions: "사람 말을 다시 읽는 중",
+  get_delegated_work: "맡은 일을 읽는 중",
+  get_project_state: "프로젝트 상태를 보는 중",
+  get_task_detail: "작업을 살펴보는 중",
+  get_merge_gate: "합칠 수 있는지 보는 중",
+  get_handoff_status: "질문 상태를 보는 중",
+  read_events: "새 소식을 읽는 중",
+  list_agents: "작업자들을 살펴보는 중",
+  list_projects: "프로젝트 목록을 보는 중",
+  list_processes: "터미널 목록을 보는 중",
+  list_conversations: "대화 지도를 읽는 중",
+  list_previews: "미리보기를 보는 중",
+  list_drafts: "판을 보는 중",
+  create_plan: "계획을 세우는 중",
+  create_task: "작업을 만드는 중",
+  update_task: "작업을 고치는 중",
+  spawn_agent: "작업자를 띄우는 중",
+  delegate: "일을 맡기는 중",
+  interrupt_agent: "작업자를 멈추는 중",
+  create_worktree: "작업 브랜치를 만드는 중",
+  merge_task: "합치는 중",
+  start_run: "작업을 시작하는 중",
+  finish_run: "작업을 마치는 중",
+  report_progress: "진행을 알리는 중",
+  post_job_message: "대화에 쓰는 중",
+  report_job_result: "결과 보고를 쓰는 중",
+  request_human_handoff: "물어볼 것을 쓰는 중",
+  update_handoff: "확인 요청을 고치는 중",
+  cancel_handoff: "질문을 거두는 중",
+  propose_intent_contract: "의도 계약을 쓰는 중",
+  propose_design_change: "설계 변경을 쓰는 중",
+  submit_review: "리뷰를 쓰는 중",
+  publish_artifact: "결과물을 올리는 중",
+  start_preview: "미리보기를 띄우는 중",
+  stack_draft: "판을 쌓는 중",
+  start_process: "터미널을 여는 중",
+  send_process_input: "터미널에 입력하는 중",
+  read_process_screen: "터미널 화면을 보는 중",
+  stop_process: "터미널을 멈추는 중",
+  close_process: "터미널을 닫는 중",
+  open_pane: "화면을 여는 중",
+  talk_to_pane: "다른 대화에 말하는 중",
+  set_my_role: "역할을 적는 중",
+};
+
 function toolVerb(tool: string, target: string | null): string {
   const name = tool.toLowerCase();
   const command = (target ?? "").toLowerCase();
-  if (name.startsWith("mcp__naru") || name.startsWith("naru")) return "Naru에 남기는 중";
+  if (name.startsWith("mcp__naru") || name.startsWith("naru")) {
+    return NARU_VERBS[name.replace(/^mcp__naru__|^naru[._]+/u, "")] ?? "Naru를 쓰는 중";
+  }
   if (["bash", "exec_command", "shell", "local_shell", "run_command"].includes(name)) {
     if (/\b(test|vitest|jest|pytest|playwright)\b/u.test(command)) return "테스트를 돌리는 중";
     if (/\b(tsc|typecheck|lint|eslint|build)\b/u.test(command)) return "검사하는 중";
