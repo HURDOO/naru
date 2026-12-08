@@ -329,6 +329,32 @@ describe("threadHeads", () => {
     expect(heads[0]!.questions).toHaveLength(1);
     expect(heads[0]!.live).toBe("고치는 중 · src/a.ts");
   });
+
+  it("gives the job's reviewers a place too, live while they work, though they say nothing (AP-D085)", () => {
+    // quill reviews plum's task; sage was given review work by name and waits.
+    const quill = { ...agent(5, "reviewer", "quill"), taskId: tasks[1]!.id };
+    const sage = agent(6, "reviewer", "sage");
+    const everyone = [...agents, quill, sage];
+    const withReviewers = threadHeads({
+      job,
+      messages: [],
+      handoffs: [],
+      agentById: (id) => everyone.find((each) => each.id === id),
+      approvals: [],
+      working: new Map([[quill.id, working(quill, "Bash", "pnpm test tags")]]),
+      // The orchestrator and an agent the board no longer has get no place.
+      members: [plum.id, quill.id, lead.id, sage.id, id(77)],
+    });
+    expect(
+      withReviewers.map((head) => [head.agent?.nameWord, head.title, head.state, head.live]),
+    ).toEqual([
+      ["ginger", tasks[2]!.title, "idle", null],
+      ["plum", tasks[1]!.title, "idle", null],
+      ["mesa", tasks[3]!.title, "waiting", null],
+      ["quill", `리뷰 · ${tasks[1]!.title}`, "working", "테스트를 돌리는 중 · pnpm test tags"],
+      ["sage", "리뷰", "idle", null],
+    ]);
+  });
 });
 
 describe("headStateLabel", () => {
@@ -414,6 +440,23 @@ describe("listEntries", () => {
       ["설정 화면 시안", false],
       ["예전 일", true],
     ]);
+  });
+
+  it("shows a job as working while a reviewer started for one of its tasks works (AP-D085)", () => {
+    const quill = { ...agent(5, "reviewer", "quill"), taskId: tasks[1]!.id };
+    const entries = listEntries({
+      jobs: [job],
+      inbox: [],
+      working: new Map([[quill.id, working(quill, "Read", "src/a.ts")]]),
+      panes: [],
+      agentById: (id) => [...agents, quill].find((each) => each.id === id),
+    });
+    expect(entries.map((entry) => entry.state)).toEqual(["working"]);
+    expect(
+      listEntries({ jobs: [job], inbox: [], working: new Map(), panes: [] }).map(
+        (entry) => entry.state,
+      ),
+    ).toEqual(["idle"]);
   });
 
   it("finds the job an approval waits in from its agent's task", () => {

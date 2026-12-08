@@ -239,8 +239,10 @@ export type HeadState =
 export interface ThreadHead {
   readonly key: string;
   readonly agent: AgentSession | undefined;
-  /** The task it shows; null for an agent that spoke without a task (a reviewer). */
+  /** The task it shows; null for an agent without a task of its own (a reviewer). */
   readonly task: AgentTask | null;
+  /** What its place is about: its task, what it reviews, or the conversation. */
+  readonly title: string;
   /** The agent's other tasks in this job, shown as short lines under it. */
   readonly otherTasks: readonly AgentTask[];
   readonly state: HeadState;
@@ -270,7 +272,8 @@ function requesterId(handoff: Handoff): string | null {
 
 /**
  * Every worker of a job with what it said, what it asks the person and what it does now. Workers
- * come in their first task's order; an agent with words but no task (a reviewer) comes after.
+ * come in their first task's order; then the others its work went to (reviewers, AP-D085), so
+ * what they do shows live even when they say nothing in the job; then anyone else who spoke.
  */
 export function threadHeads(input: {
   readonly job: AgentJob;
@@ -279,6 +282,8 @@ export function threadHeads(input: {
   readonly agentById: (agentSessionId: string | null) => AgentSession | undefined;
   readonly approvals: readonly AgentPendingApproval[];
   readonly working: ReadonlyMap<string, AgentWorking>;
+  /** The agents the job's work went to, as the server knows them (AP-D085). */
+  readonly members?: readonly string[];
 }): ThreadHead[] {
   const { job, messages, handoffs, agentById, approvals, working } = input;
   const tasks = orderedTasks(job).map((entry) => entry.task);
@@ -294,6 +299,9 @@ export function threadHeads(input: {
     tasksOf.get(id)!.push(task);
   }
   const spoken = (id: string) => !isOrchestrator(agentById(id));
+  for (const id of input.members ?? []) {
+    if (spoken(id) && agentById(id) !== undefined && !order.includes(id)) order.push(id);
+  }
   for (const message of messages) {
     const id = message.authorAgentSessionId;
     if (spoken(id) && !order.includes(id)) order.push(id);
@@ -312,6 +320,15 @@ export function threadHeads(input: {
         right.updatedAt.localeCompare(left.updatedAt),
     );
     const task = own[0] ?? null;
+    // An agent started for a task it does not own reviews it, or helps with it.
+    const about = task === null ? (tasks.find((each) => each.id === agent?.taskId) ?? null) : null;
+    const title =
+      task?.title ??
+      (agent?.role === "reviewer"
+        ? about === null
+          ? "리뷰"
+          : `리뷰 · ${about.title}`
+        : (about?.title ?? "대화"));
     const words = messages.filter((message) => message.authorAgentSessionId === id);
     const questions = handoffs.filter(
       (handoff) => handoff.status === "open" && requesterId(handoff) === id,
@@ -322,6 +339,7 @@ export function threadHeads(input: {
       key: `${id}:${task?.id ?? "talk"}`,
       agent,
       task,
+      title,
       otherTasks: own.slice(1),
       state: headState({ task, live, questions, approvals: asking, agent }),
       last: words.at(-1),
@@ -602,6 +620,8 @@ export function listEntries(input: {
   readonly panes: readonly PaneConversation[];
   /** Jobs with words this device has not seen (AP-D085); their place in the list stays. */
   readonly fresh?: ReadonlySet<string>;
+  /** For an agent at work, the task it was started for: a reviewer's counts for its job. */
+  readonly agentById?: (agentSessionId: string | null) => AgentSession | undefined;
 }): ListEntry[] {
   const waitingJobs = new Set(
     input.inbox.map((item) => itemJob(item, input.jobs)).filter((id) => id !== null),
@@ -610,7 +630,13 @@ export function listEntries(input: {
   for (const job of input.jobs) {
     const done = jobCompleted(job);
     const agentIds = job.tasks.map((entry) => entry.task.assigneeAgentSessionId);
-    const busy = agentIds.some((id) => id !== null && input.working.has(id));
+    const taskIds = new Set(job.tasks.map((entry) => entry.task.id));
+    const busy =
+      agentIds.some((id) => id !== null && input.working.has(id)) ||
+      [...input.working.keys()].some((id) => {
+        const taskId = input.agentById?.(id)?.taskId ?? null;
+        return taskId !== null && taskIds.has(taskId);
+      });
     const total = job.tasks.length;
     const finished = job.tasks.filter((entry) => entry.task.status === "done").length;
     entries.push({

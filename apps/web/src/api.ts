@@ -165,6 +165,11 @@ export interface JobConversation {
   readonly requests?: readonly Instruction[];
   /** Other projects' orchestrators that joined the job; naming one reaches it (AP-D077). */
   readonly joinedAgentSessionIds?: readonly string[];
+  /**
+   * The agents its work went to (AP-D085): assignees, agents started for its tasks, those given
+   * work in it by name and its reviewers. Absent before.
+   */
+  readonly memberAgentSessionIds?: readonly string[];
   /** Who the person's words go to now: the project's orchestrator. */
   readonly recipientAgentSessionIds: readonly string[];
   /** The agents named above, including cleaned-up ones. */

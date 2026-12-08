@@ -2945,9 +2945,12 @@ export class AgentPlatformCore {
       .map((projectId) => this.leadProjectOrchestrator(projectId))
       .filter((agent): agent is AgentSession => agent !== null && !agent.retiredAt)
       .map((agent) => agent.id);
+    // Everyone its work went to, reviewers too, though they rarely speak in it (AP-D085).
+    const members = [...this.#jobAgentIds(tasks, delegations)];
     const agentIds = new Set([
       ...recipients,
       ...joined,
+      ...members,
       ...requests.flatMap((request) =>
         request.author.kind === "agent" ? [request.author.agentSessionId] : [],
       ),
@@ -2992,6 +2995,7 @@ export class AgentPlatformCore {
       requests,
       recipientAgentSessionIds: recipients,
       joinedAgentSessionIds: joined,
+      memberAgentSessionIds: members,
       agents: [...agentIds]
         .map((id) => this.#store.getAgentSession(id))
         .filter((agent): agent is AgentSession => agent !== null),
@@ -5492,6 +5496,11 @@ export interface JobConversation {
   readonly recipientAgentSessionIds: readonly string[];
   /** Other projects' orchestrators that joined the job; the person names them to reach them. */
   readonly joinedAgentSessionIds: readonly string[];
+  /**
+   * The agents its work went to (AP-D085): its tasks' assignees, the agents started for them,
+   * those given work in it by name and those that reviewed it.
+   */
+  readonly memberAgentSessionIds: readonly string[];
   /** The agents named above, including cleaned-up ones, for their names. */
   readonly agents: readonly AgentSession[];
 }

@@ -558,6 +558,18 @@ async function plan(options, goal, origin, projectId) {
       origin_user_instruction_id: origin.id,
     });
   }
+  if (goal.includes("REVIEW")) {
+    // AP-D085: a reviewer given its work by name, with no task of its own, as real teams do. It
+    // says nothing in the job while it works; its place there still shows what it does.
+    const checker = await spawn("reviewer");
+    await act(options, "delegate", {
+      scope_kind: "agent",
+      project_id: projectId,
+      agent_session_id: checker?.id,
+      verbatim: "세션 API를 리뷰해 줘. WORK LIVE",
+      origin_user_instruction_id: origin.id,
+    });
+  }
   if (goal.includes("MISDELEGATE")) {
     // The mistake seen on a real team: a review sent as a task-scoped delegate reaches the
     // assignee, not the reviewer. Naru now refuses it instead of dropping the reviewer.

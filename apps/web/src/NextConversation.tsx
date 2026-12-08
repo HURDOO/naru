@@ -121,6 +121,8 @@ function JobView({
             agentById,
             approvals,
             working: app.working,
+            // Reviewers too: they rarely speak in the job, but what they do shows (AP-D085).
+            members: conversation?.memberAgentSessionIds ?? [],
           }),
     [agentById, app.working, approvals, conversation, job],
   );
@@ -288,8 +290,9 @@ function JobView({
             );
           })}
           {heads.length > 0 && (
-            <section className="nx-heads" aria-label={`작업 ${heads.length}개`}>
-              <p className="nx-section-title">작업 {heads.length}개 · 지금 하는 일</p>
+            // One place per agent the work went to, workers and reviewers alike (AP-D085).
+            <section className="nx-heads" aria-label={`지금 하는 일 · ${heads.length}명`}>
+              <p className="nx-section-title">지금 하는 일 · {heads.length}명</p>
               {heads.map((head) => (
                 <Head key={head.key} head={head} />
               ))}
@@ -582,7 +585,7 @@ function Head({ head }: { readonly head: ThreadHead }): React.JSX.Element {
   const next = useNextScreen();
   const speaker = useSpeaker()(head.agent);
   const selected = head.agent !== undefined && next.threadAgentId === head.agent.id;
-  const title = head.task?.title ?? "대화";
+  const title = head.title;
   const open = () => {
     if (head.agent !== undefined) next.openThread(head.agent.id);
   };

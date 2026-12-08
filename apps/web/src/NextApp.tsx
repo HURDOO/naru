@@ -430,8 +430,9 @@ function Sidebar({
         working: app.working,
         panes: map.panes,
         fresh,
+        agentById: (id) => app.agentById(id),
       }),
-    [app.inbox, app.jobs, app.working, fresh, map.panes],
+    [app, fresh, map.panes],
   );
   const groups = useMemo(() => {
     const byProject = new Map<string | null, ListEntry[]>();

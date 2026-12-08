@@ -280,6 +280,33 @@ describe("a job's conversation (AP-D069)", () => {
     );
   });
 
+  it("names everyone the job's work went to, its reviewers too, though they say nothing (AP-D085)", () => {
+    const f = fixture();
+    const goal = f.give("태그 페이지를 만들어 줘");
+    const reviewer = f.register(f.blog.id, "reviewer");
+    const bystander = f.register(f.blog.id, "reviewer");
+    f.core.createTask(f.ctx(agent(f.orchestrator)), {
+      projectId: f.blog.id,
+      title: "태그 목록",
+      purpose: "",
+      completionCriteria: ["tests pass"],
+      originInstructionId: goal.id,
+      assigneeAgentSessionId: f.worker,
+    });
+    f.core.delegate(f.ctx(agent(f.orchestrator)), {
+      scope: { kind: "agent", projectId: f.blog.id, agentSessionId: reviewer },
+      verbatim: "태그 목록을 리뷰해 주세요",
+      originUserInstructionId: goal.id,
+    });
+    const conversation = f.core.getJobConversation(HUMAN, goal.id);
+    expect(conversation.memberAgentSessionIds).toEqual(
+      expect.arrayContaining([f.worker, reviewer]),
+    );
+    expect(conversation.memberAgentSessionIds).not.toContain(bystander);
+    expect(conversation.agents.map((each) => each.id)).toContain(reviewer);
+    expect(conversation.messages).toEqual([]);
+  });
+
   it("records the person's reply as the job's instruction without a new round", () => {
     const f = fixture();
     const goal = f.give("태그 페이지를 만들어 줘");
