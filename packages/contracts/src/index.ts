@@ -425,12 +425,6 @@ export const OpenPreviewResponseSchema = z.strictObject({
   /** The normalized address being shown, such as `http://localhost:5173/`. */
   url: z.string().url(),
   leaseSeconds: z.number().int().positive(),
-  /**
-   * `refused`: the server's own Content-Security-Policy `frame-ancestors` keeps it out of any
-   * frame here, so the page shows why and opens the same slot in a new tab instead (AP-D085).
-   * Absent when Naru saw nothing that refuses it, or could not look.
-   */
-  framing: z.literal("refused").optional(),
 });
 export type OpenPreviewResponse = z.infer<typeof OpenPreviewResponseSchema>;
 

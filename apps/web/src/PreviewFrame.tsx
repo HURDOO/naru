@@ -1,4 +1,4 @@
-import type { OpenPreviewResponse } from "@naru/contracts";
+import type { OpenPreviewResult } from "@naru/contracts/previews/v1";
 import { useEffect, useRef, useState } from "react";
 import { ApiFailure } from "./api";
 import type { NaruApi } from "./api";
@@ -23,7 +23,7 @@ type PreviewState =
   /** Something that may pass: every slot busy, the network, an expired login. */
   | { readonly kind: "failed"; readonly message: string }
   /** The server keeps itself out of frames; its slot opens in a new tab instead (AP-D085). */
-  | { readonly kind: "unframable"; readonly preview: OpenPreviewResponse };
+  | { readonly kind: "unframable"; readonly preview: OpenPreviewResult };
 
 const UNFRAMABLE =
   "이 서버는 다른 화면 안에 넣지 못하게 막아 두었습니다(Content-Security-Policy frame-ancestors). 새 탭에서는 열립니다.";
@@ -79,7 +79,7 @@ function PreviewSession(
 
   useEffect(() => {
     let stopped = false;
-    let current: OpenPreviewResponse | null = null;
+    let current: OpenPreviewResult | null = null;
     const refuse = (failure: unknown): void => {
       if (stopped) return;
       const message = failure instanceof Error ? failure.message : "미리보기를 열지 못했습니다.";
@@ -88,7 +88,7 @@ function PreviewSession(
         (failure.code === "PREVIEW_TARGET_INVALID" || failure.code === "PREVIEW_UNAVAILABLE");
       setState({ kind: permanent ? "refused" : "failed", message });
     };
-    const enter = async (preview: OpenPreviewResponse): Promise<void> => {
+    const enter = async (preview: OpenPreviewResult): Promise<void> => {
       // A frame would only show the browser's "blocked" page; the slot stays for a new tab.
       if (preview.framing === "refused") {
         current = preview;
@@ -202,7 +202,7 @@ function PreviewSession(
  * a fresh one-time ticket, and a tab cut off from this page before it loads anything. False when
  * the browser kept the tab from opening or no ticket came.
  */
-async function openPreviewTab(api: PreviewApi, preview: OpenPreviewResponse): Promise<boolean> {
+async function openPreviewTab(api: PreviewApi, preview: OpenPreviewResult): Promise<boolean> {
   // Opened during the press, before the ticket comes back, so a popup blocker lets it through.
   const tab = window.open("about:blank", "_blank");
   if (tab === null) return false;

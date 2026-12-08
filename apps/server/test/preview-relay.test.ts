@@ -10,6 +10,7 @@ import {
   type GatewayPrincipalV1,
 } from "@naru/contracts/workstation-gateway/v1";
 import { OpenPreviewResponseSchema } from "@naru/contracts";
+import { OpenPreviewResultSchema } from "@naru/contracts/previews/v1";
 import { createGatewayAssertion } from "@naru/gateway-verifier";
 import { createGatewayPreviewAssertion } from "@naru/gateway-verifier/preview";
 import { WebSocketServer, type RawData } from "ws";
@@ -484,7 +485,7 @@ describe("preview relay", () => {
       return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, seen };
     };
     const framing = async (url: string) =>
-      OpenPreviewResponseSchema.parse((await fixture.open(url)).json()).framing;
+      OpenPreviewResultSchema.parse((await fixture.open(url)).json()).framing;
 
     // The transfer app: its own policy refuses every ancestor.
     const closed = await serve({

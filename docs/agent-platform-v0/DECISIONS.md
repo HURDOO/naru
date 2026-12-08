@@ -2162,7 +2162,7 @@ job`)에 들어가고, 머리줄에 작업 브랜치를 보인다.
 - 이름: 일 안에서는 그 일의 프로젝트 총괄만 "총괄"이고 다른 프로젝트의 것은 "<프로젝트> 총괄"이다. 일 밖(나를
   기다림, 스레드 머리글)에서는 늘 "<프로젝트> 총괄"이다. 옛 화면에서 고른 프로젝트는 쓰지 않는다.
 - 받는 쪽:
-  - 계약(추가형): `JobReplyRequest.to`(선택, project id). 그 일의 프로젝트이거나, 그 일이 부탁해 닿은 다른 프로젝트
+  - 계약(추가형): `JobReplyToRequest.to`(선택, project id). 그 일의 프로젝트이거나, 그 일이 부탁해 닿은 다른 프로젝트
     중 총괄이 정리되지 않은 곳이어야 한다. 아니면 `AGENT_INVALID_REFERENCE`로 거절한다. `to`가 있으면 영단어 찾기를
     하지 않는다. `to`가 없으면 전과 같다(옛 화면).
   - 새 화면: 일에 다른 프로젝트 총괄이 있으면 입력창 위에 받는 쪽 칩([transfer 총괄] [production 총괄])이 뜨고,
@@ -2191,7 +2191,7 @@ job`)에 들어가고, 머리줄에 작업 브랜치를 보인다.
     출처에서 보면 `*`, scheme(`https:`), `https://*`만 허용이다. `'self'`는 미리보기 출처이고, 서버가 적은 host는
     Naru가 아니라고 본다(서버가 Naru 주소를 직접 허용해 두면 틀 대신 새 탭이 뜬다).
   - 미리보기를 열 때(`POST /api/previews`, 화면이 보이는 동안 40초마다 다시) Naru가 그 주소를 한 번 GET해 머리글만
-    읽는다(3초, 응답이 없으면 모르는 것으로 두고 전처럼 틀을 연다). 막으면 `OpenPreviewResponse.framing: "refused"`(추가형).
+    읽는다(3초, 응답이 없으면 모르는 것으로 두고 전처럼 틀을 연다). 막으면 `OpenPreviewResult.framing: "refused"`(추가형).
   - 화면(옛 브라우저 Pane과 새 화면의 미리보기가 같이 쓰는 `PreviewFrame`)은 틀 대신 이유와 [새 탭으로 열기]를 보인다.
     새 탭은 같은 슬롯에 새 일회용 ticket을 받아 Gateway 미리보기 출입구로 최상위에서 연다. 그래서 폰과 밖에서도 열린다.
     탭은 누르는 순간 열고 `opener`를 끊은 뒤 출입구로 보낸다. 브라우저가 탭을 막으면 원래 주소 링크를 보인다(이
@@ -2218,6 +2218,13 @@ job`)에 들어가고, 머리줄에 작업 브랜치를 보인다.
   - 하지 않는 것: Naru가 "급해요" 같은 낱말로 급한지 판단하기, 메시지를 요청으로 바꾸기. Naru는 말을 해석하지 않는다
     (AP-D057).
 - 말풍선: 에이전트의 말(마크다운)은 말풍선의 글 색을 따른다. 문서 화면의 회색(`.document-markdown`)이 덮지 않는다.
-- 계약과 호환: `JobReplyRequest.to`와 `OpenPreviewResponse.framing`은 선택 필드를 더한 것이다. 서버와 화면이 같은
-  build로 나가고, 옛 화면은 `to`를 보내지 않아 전과 같다. DB migration은 없다. 이미 열린 요청은 그대로이고, 붙임과
-  닫힘은 이 build 뒤의 요청과 놓기부터다.
+- 계약과 호환:
+  - 둘 다 선택 필드를 더한 새 module이다. `@naru/contracts/naru-agent/v1/reply`의 `JobReplyToRequestSchema`는
+    `JobReplyRequestSchema`에 `to`를, `@naru/contracts/previews/v1`의 `OpenPreviewResultSchema`는
+    `OpenPreviewResponseSchema`에 `framing`을 더한다. 기존 v1 index와 루트 index는 바꾸지 않는다.
+  - 처음에는 두 필드를 기존 schema에 바로 넣었다. 그러자 Host가 띄우는 Naru 런처(Codex·Claude integration launcher와
+    hook CLI)의 공용 chunk가 바뀌어, upgrade plan이 naru-v2-ui의 Host와 Gateway까지 재시작했다. Host를 재시작하면 그
+    설치의 Pane, 터미널과 미리보기 서버가 끊긴다. AP-D045(`history`)와 PI-D021처럼 새 module로 옮기자 런처 모듈
+    그래프가 이전 build와 byte 단위로 같아지고 Naru만 재시작한다.
+  - 서버와 화면이 같은 build로 나가고, 옛 화면은 `to`를 보내지 않아 전과 같다. DB migration은 없다. 이미 열린 요청은
+    그대로이고, 붙임과 닫힘은 이 build 뒤의 요청과 놓기부터다.

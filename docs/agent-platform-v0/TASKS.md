@@ -740,8 +740,8 @@ Gateway 계약은 PI-D021(PI-11), 배포 계약은 WV0-D017이다. `docs/TASKS.m
   새 화면에 [끝내기]와 확인 창(정리할 것을 고르고, 끝낸 뒤 정리한 것·남긴 것)을 넣고, 끝난 일에 쓰면 다시 연다. 회귀
   테스트는 `next-model.test.ts`.
 - 곁가지(AP-D085, 2026-12-08 1차): naru-v2-ui에서 transfer 일이 production에 배포를 부탁한 날 나온 것. 다른 총괄
-  이름, 받는 쪽 칩(`JobReplyRequest.to`), 터미널 요청 카드와 돌려주면 닫히는 요청·자동 첨부, 틀에 못 넣는 미리보기의
-  안내와 Gateway 새 탭(`OpenPreviewResponse.framing`), 사람 말의 원본 지시 줄 없애기, 사람 손 일은 요청도 여는 지침,
+  이름, 받는 쪽 칩(`JobReplyToRequest.to`), 터미널 요청 카드와 돌려주면 닫히는 요청·자동 첨부, 틀에 못 넣는 미리보기의
+  안내와 Gateway 새 탭(`OpenPreviewResult.framing`), 사람 말의 원본 지시 줄 없애기, 사람 손 일은 요청도 여는 지침,
   다른 일의 새 말 표시와 한 줄 알림, 스레드의 `post_job_message` 말, 말풍선 글 색. 회귀 테스트는 `next-model.test.ts`,
   `next-choice.test.ts`, `agent-conversation.test.ts`, `agent-job-conversation.test.ts`, `agent-platform-core.test.ts`,
   `preview-relay.test.ts`, 실제 브라우저와 Gateway는 `tests/preview/browser-pane.spec.ts`. 확인은 validation/web-ui.md의

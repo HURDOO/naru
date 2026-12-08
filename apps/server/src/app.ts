@@ -46,7 +46,8 @@ import {
   UpdatePaneViewStateRequestSchema,
 } from "@naru/contracts";
 import { OpenPreviewRequestSchema } from "@naru/contracts";
-import type { OpenPreviewResponse, Project } from "@naru/contracts";
+import type { Project } from "@naru/contracts";
+import type { OpenPreviewResult } from "@naru/contracts/previews/v1";
 import Fastify, { LogController, type FastifyInstance, type FastifyRequest } from "fastify";
 import { z, ZodError } from "zod";
 import { normalizeClientIp, type AppConfig, type AppManagedConfig } from "./config.js";
@@ -608,7 +609,7 @@ export async function buildApp(
     // A server that refuses every frame shows a blank "blocked" page there; the screen says why
     // and opens it in a new tab instead (AP-D085).
     const refused = await previewRefusesFraming(parsed.target, parsed.path);
-    const response: OpenPreviewResponse = {
+    const response: OpenPreviewResult = {
       ...slot,
       path: parsed.path,
       url: parsed.url,

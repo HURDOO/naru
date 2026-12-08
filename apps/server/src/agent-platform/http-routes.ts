@@ -14,7 +14,6 @@ import {
   FollowUpJobRequestSchema,
   CreateManagedAgentRequestSchema,
   IdempotentRequestSchema,
-  JobReplyRequestSchema,
   ReopenJobRequestSchema,
   ResolveHandoffRequestSchema,
   SetAgentHoldRequestSchema,
@@ -34,6 +33,7 @@ import {
   AgentHistoryWindowSchema,
   type AgentHistoryWindow,
 } from "@naru/contracts/naru-agent/v1/history";
+import { JobReplyToRequestSchema } from "@naru/contracts/naru-agent/v1/reply";
 import type { HistoryRead } from "../agent-runtime/history-window.js";
 import type { JobLifecycle } from "../agent-runtime/jobs.js";
 import { SupervisorError } from "../agent-runtime/supervisor.js";
@@ -542,7 +542,7 @@ export function registerAgentPlatformRoutes(
   app.post("/api/agent/jobs/:id/reply", (request) => {
     mutate(request);
     const { id } = IdParamsSchema.parse(request.params);
-    const input = JobReplyRequestSchema.parse(request.body);
+    const input = JobReplyToRequestSchema.parse(request.body);
     return core.replyInJob(
       { actor: HUMAN, idempotencyKey: input.idempotencyKey },
       { goalId: id, verbatim: input.verbatim, ...(input.to === undefined ? {} : { to: input.to }) },

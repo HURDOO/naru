@@ -959,12 +959,9 @@ export const FollowUpJobRequestSchema = ReopenJobRequestSchema;
 
 /**
  * The person writes in an open job's conversation (AP-D069): recorded verbatim as a user instruction
- * of the job; unlike a follow-up it starts no new round. `to` (AP-D085, optional) is the project
- * whose orchestrator gets it: the job's own, or another project the job asked whose orchestrator is
- * still there (AP-D077). Without it the words go to the job's own orchestrator unless they name
- * another's name word.
+ * of the job; unlike a follow-up it starts no new round.
  */
-export const JobReplyRequestSchema = ReopenJobRequestSchema.extend({ to: Id.optional() });
+export const JobReplyRequestSchema = ReopenJobRequestSchema;
 
 /** Writer generation the browser last saw; a stale one is fenced (INV-05). */
 const WriterGeneration = z.number().int().positive();

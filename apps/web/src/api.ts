@@ -28,6 +28,7 @@ import {
   type Workspace,
 } from "@naru/contracts";
 import type { AgentHistoryWindow } from "@naru/contracts/naru-agent/v1/history";
+import type { OpenPreviewResult } from "@naru/contracts/previews/v1";
 import {
   GatewayPreviewTicketResponseV1Schema,
   WORKSTATION_GATEWAY_PREVIEW_ENTER_PATH,
@@ -688,9 +689,12 @@ export class NaruApi {
     return this.#browserPreview;
   }
 
-  /** Leases a preview slot for an address; calling it again for the same address renews it. */
-  openPreview(url: string): Promise<OpenPreviewResponse> {
-    return this.#request<OpenPreviewResponse>(
+  /**
+   * Leases a preview slot for an address; calling it again for the same address renews it. It
+   * also says when the server refuses every frame (AP-D085).
+   */
+  openPreview(url: string): Promise<OpenPreviewResult> {
+    return this.#request<OpenPreviewResult>(
       "/api/previews",
       { method: "POST", body: JSON.stringify({ url }) },
       true,
