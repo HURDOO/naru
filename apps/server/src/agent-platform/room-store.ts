@@ -1,0 +1,477 @@
+import type Database from "better-sqlite3";
+import {
+  TALK_PERSON,
+  type MergeRequest,
+  type Room,
+  type RoomDocument,
+  type RoomLimitAsk,
+  type RoomMember,
+  type RoomStage,
+  type Talk,
+  type TalkKind,
+} from "@naru/contracts/naru-agent/v1/room";
+
+/** SQL for rooms (v35, AP-D087~D091). Policy lives in AgentPlatformCore. */
+export class AgentRoomStore {
+  readonly #database: Database.Database;
+
+  constructor(database: Database.Database) {
+    this.#database = database;
+  }
+
+  // Rooms ----------------------------------------------------------------------------------------
+
+  insertRoom(room: Room): void {
+    this.#database
+      .prepare(
+        `INSERT INTO agent_rooms (
+           goal_instruction_id, project_id, title, stage, worker_limit, limit_ask_json, stopped_at,
+           created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        room.id,
+        room.projectId,
+        room.title,
+        room.stage,
+        room.workerLimit,
+        room.limitAsk === null ? null : JSON.stringify(room.limitAsk),
+        room.stoppedAt,
+        room.createdAt,
+      );
+  }
+
+  updateRoom(room: Room): void {
+    this.#database
+      .prepare(
+        `UPDATE agent_rooms SET title = ?, stage = ?, worker_limit = ?, limit_ask_json = ?,
+           stopped_at = ?
+         WHERE goal_instruction_id = ?`,
+      )
+      .run(
+        room.title,
+        room.stage,
+        room.workerLimit,
+        room.limitAsk === null ? null : JSON.stringify(room.limitAsk),
+        room.stoppedAt,
+        room.id,
+      );
+  }
+
+  getRoom(goalId: string): Room | null {
+    const row = this.#database
+      .prepare("SELECT * FROM agent_rooms WHERE goal_instruction_id = ?")
+      .get(goalId) as RoomRow | undefined;
+    return row === undefined ? null : roomFromRow(row);
+  }
+
+  isRoom(goalId: string): boolean {
+    return (
+      this.#database
+        .prepare("SELECT 1 FROM agent_rooms WHERE goal_instruction_id = ?")
+        .get(goalId) !== undefined
+    );
+  }
+
+  /** Rooms newest first: all, or those of a project and those its agents joined. */
+  listRooms(projectId: string | null, limit = 200): Room[] {
+    const rows =
+      projectId === null
+        ? this.#database
+            .prepare("SELECT * FROM agent_rooms ORDER BY created_at DESC, rowid DESC LIMIT ?")
+            .all(limit)
+        : this.#database
+            .prepare(
+              `SELECT * FROM agent_rooms AS r
+               WHERE r.project_id = @projectId OR EXISTS (
+                 SELECT 1 FROM agent_room_members AS m
+                 JOIN agent_sessions AS s ON s.id = m.agent_session_id
+                 WHERE m.goal_instruction_id = r.goal_instruction_id AND s.project_id = @projectId
+               )
+               ORDER BY r.created_at DESC, r.rowid DESC LIMIT @limit`,
+            )
+            .all({ projectId, limit });
+    return (rows as RoomRow[]).map(roomFromRow);
+  }
+
+  // Members --------------------------------------------------------------------------------------
+
+  insertMember(goalId: string, member: RoomMember): void {
+    this.#database
+      .prepare(
+        `INSERT OR IGNORE INTO agent_room_members (
+           goal_instruction_id, agent_session_id, called_by, joined_at
+         ) VALUES (?, ?, ?, ?)`,
+      )
+      .run(goalId, member.agentSessionId, member.calledBy, member.joinedAt);
+  }
+
+  listMembers(goalId: string): RoomMember[] {
+    return (
+      this.#database
+        .prepare(
+          `SELECT * FROM agent_room_members WHERE goal_instruction_id = ?
+           ORDER BY joined_at, rowid`,
+        )
+        .all(goalId) as MemberRow[]
+    ).map((row) => ({
+      agentSessionId: row.agent_session_id,
+      calledBy: row.called_by,
+      joinedAt: row.joined_at,
+    }));
+  }
+
+  /** The rooms an agent is in, newest first. */
+  roomsOfAgent(agentSessionId: string): string[] {
+    return (
+      this.#database
+        .prepare(
+          `SELECT m.goal_instruction_id AS id FROM agent_room_members AS m
+           JOIN agent_rooms AS r ON r.goal_instruction_id = m.goal_instruction_id
+           WHERE m.agent_session_id = ? ORDER BY m.joined_at DESC, m.rowid DESC`,
+        )
+        .all(agentSessionId) as { id: string }[]
+    ).map((row) => row.id);
+  }
+
+  // Talk -----------------------------------------------------------------------------------------
+
+  insertTalk(talk: Talk): void {
+    this.#database
+      .prepare(
+        `INSERT INTO agent_talk (
+           id, project_id, goal_instruction_id, author_agent_session_id, to_json, kind, text,
+           opens_from, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        talk.id,
+        talk.projectId,
+        talk.roomId,
+        talk.authorAgentSessionId,
+        JSON.stringify(talk.to),
+        talk.kind,
+        talk.text,
+        talk.opensFrom,
+        talk.createdAt,
+      );
+  }
+
+  getTalk(id: string): Talk | null {
+    const row = this.#database.prepare("SELECT * FROM agent_talk WHERE id = ?").get(id) as
+      TalkRow | undefined;
+    return row === undefined ? null : talkFromRow(row);
+  }
+
+  /** A room's words oldest first; with a limit, only the last ones and whether more came before. */
+  listRoomTalk(
+    goalId: string,
+    limit?: number,
+  ): { readonly talk: Talk[]; readonly earlier: boolean } {
+    const take = limit === undefined ? -1 : limit + 1;
+    const rows = this.#database
+      .prepare(
+        `SELECT * FROM agent_talk WHERE goal_instruction_id = ?
+         ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+      )
+      .all(goalId, take) as TalkRow[];
+    const earlier = limit !== undefined && rows.length > limit;
+    const kept = earlier ? rows.slice(0, limit) : rows;
+    return { talk: kept.reverse().map(talkFromRow), earlier };
+  }
+
+  /** The person and a project's orchestrator in its place, oldest first. */
+  listPlaceTalk(projectId: string, limit: number): Talk[] {
+    return (
+      this.#database
+        .prepare(
+          `SELECT * FROM agent_talk WHERE project_id = ? AND goal_instruction_id IS NULL
+           ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+        )
+        .all(projectId, limit) as TalkRow[]
+    )
+      .reverse()
+      .map(talkFromRow);
+  }
+
+  /** What an orchestrator said in rooms it watches, newest first. */
+  listInterventions(authorAgentSessionIds: readonly string[], limit: number): Talk[] {
+    if (authorAgentSessionIds.length === 0) return [];
+    return (
+      this.#database
+        .prepare(
+          `SELECT * FROM agent_talk WHERE kind = 'watch'
+           AND author_agent_session_id IN (SELECT value FROM json_each(?))
+           ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+        )
+        .all(JSON.stringify(authorAgentSessionIds), limit) as TalkRow[]
+    ).map(talkFromRow);
+  }
+
+  /** Agents' words to agents (not to the person) after the person's last word in a room. */
+  countExchanges(goalId: string): number {
+    const row = this.#database
+      .prepare(
+        `SELECT COUNT(*) AS count FROM agent_talk
+         WHERE goal_instruction_id = @goalId AND kind = 'say'
+           AND author_agent_session_id IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM json_each(to_json) WHERE value = @person)
+           AND rowid > COALESCE((
+             SELECT MAX(rowid) FROM agent_talk
+             WHERE goal_instruction_id = @goalId AND kind = 'say'
+               AND author_agent_session_id IS NULL
+           ), 0)`,
+      )
+      .get({ goalId, person: TALK_PERSON }) as { count: number };
+    return row.count;
+  }
+
+  // Documents ------------------------------------------------------------------------------------
+
+  /** Shares a document, or renames it and marks it changed when the same path was shared. */
+  upsertDocument(document: RoomDocument): RoomDocument {
+    this.#database
+      .prepare(
+        `INSERT INTO agent_room_documents (
+           id, goal_instruction_id, work_project_id, path, title, by_agent_session_id,
+           created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (goal_instruction_id, work_project_id, path) DO UPDATE SET
+           title = excluded.title, by_agent_session_id = excluded.by_agent_session_id,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        document.id,
+        document.roomId,
+        document.workProjectId,
+        document.path,
+        document.title,
+        document.byAgentSessionId,
+        document.createdAt,
+        document.updatedAt,
+      );
+    const row = this.#database
+      .prepare(
+        `SELECT * FROM agent_room_documents
+         WHERE goal_instruction_id = ? AND work_project_id = ? AND path = ?`,
+      )
+      .get(document.roomId, document.workProjectId, document.path) as DocumentRow;
+    return documentFromRow(row);
+  }
+
+  getDocument(id: string): RoomDocument | null {
+    const row = this.#database
+      .prepare("SELECT * FROM agent_room_documents WHERE id = ?")
+      .get(id) as DocumentRow | undefined;
+    return row === undefined ? null : documentFromRow(row);
+  }
+
+  listDocuments(goalIds: readonly string[]): RoomDocument[] {
+    if (goalIds.length === 0) return [];
+    return (
+      this.#database
+        .prepare(
+          `SELECT * FROM agent_room_documents
+           WHERE goal_instruction_id IN (SELECT value FROM json_each(?))
+           ORDER BY updated_at DESC, rowid DESC`,
+        )
+        .all(JSON.stringify(goalIds)) as DocumentRow[]
+    ).map(documentFromRow);
+  }
+
+  // Merge requests -------------------------------------------------------------------------------
+
+  insertMergeRequest(request: MergeRequest): void {
+    this.#database
+      .prepare(
+        `INSERT INTO agent_merge_requests (
+           id, task_id, goal_instruction_id, requested_by, head_commit, note, person, person_at,
+           lead, lead_by, lead_note, lead_at, status, created_at, closed_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        request.id,
+        request.taskId,
+        request.roomId,
+        request.requestedBy,
+        request.headCommit,
+        request.note,
+        request.person,
+        request.personAt,
+        request.lead,
+        request.leadBy,
+        request.leadNote,
+        request.leadAt,
+        request.status,
+        request.createdAt,
+        request.closedAt,
+      );
+  }
+
+  updateMergeRequest(request: MergeRequest): void {
+    this.#database
+      .prepare(
+        `UPDATE agent_merge_requests SET person = ?, person_at = ?, lead = ?, lead_by = ?,
+           lead_note = ?, lead_at = ?, status = ?, closed_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        request.person,
+        request.personAt,
+        request.lead,
+        request.leadBy,
+        request.leadNote,
+        request.leadAt,
+        request.status,
+        request.closedAt,
+        request.id,
+      );
+  }
+
+  getMergeRequest(id: string): MergeRequest | null {
+    const row = this.#database
+      .prepare("SELECT * FROM agent_merge_requests WHERE id = ?")
+      .get(id) as MergeRow | undefined;
+    return row === undefined ? null : mergeFromRow(row);
+  }
+
+  /** The task's open request, if any. */
+  openMergeRequest(taskId: string): MergeRequest | null {
+    const row = this.#database
+      .prepare(
+        `SELECT * FROM agent_merge_requests WHERE task_id = ? AND status = 'open'
+         ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+      )
+      .get(taskId) as MergeRow | undefined;
+    return row === undefined ? null : mergeFromRow(row);
+  }
+
+  listMergeRequests(goalId: string): MergeRequest[] {
+    return (
+      this.#database
+        .prepare(
+          `SELECT * FROM agent_merge_requests WHERE goal_instruction_id = ?
+           ORDER BY created_at, rowid`,
+        )
+        .all(goalId) as MergeRow[]
+    ).map(mergeFromRow);
+  }
+}
+
+interface RoomRow {
+  goal_instruction_id: string;
+  project_id: string;
+  title: string | null;
+  stage: RoomStage | null;
+  worker_limit: number;
+  limit_ask_json: string | null;
+  stopped_at: string | null;
+  created_at: string;
+}
+
+function roomFromRow(row: RoomRow): Room {
+  return {
+    id: row.goal_instruction_id,
+    projectId: row.project_id,
+    title: row.title,
+    stage: row.stage,
+    workerLimit: row.worker_limit,
+    limitAsk: row.limit_ask_json === null ? null : (JSON.parse(row.limit_ask_json) as RoomLimitAsk),
+    stoppedAt: row.stopped_at,
+    createdAt: row.created_at,
+  };
+}
+
+interface MemberRow {
+  agent_session_id: string;
+  called_by: string | null;
+  joined_at: string;
+}
+
+interface TalkRow {
+  id: string;
+  project_id: string;
+  goal_instruction_id: string | null;
+  author_agent_session_id: string | null;
+  to_json: string;
+  kind: TalkKind;
+  text: string;
+  opens_from: string | null;
+  created_at: string;
+}
+
+function talkFromRow(row: TalkRow): Talk {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    roomId: row.goal_instruction_id,
+    authorAgentSessionId: row.author_agent_session_id,
+    to: JSON.parse(row.to_json) as string[],
+    kind: row.kind,
+    text: row.text,
+    opensFrom: row.opens_from,
+    createdAt: row.created_at,
+  };
+}
+
+interface DocumentRow {
+  id: string;
+  goal_instruction_id: string;
+  work_project_id: string;
+  path: string;
+  title: string;
+  by_agent_session_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function documentFromRow(row: DocumentRow): RoomDocument {
+  return {
+    id: row.id,
+    roomId: row.goal_instruction_id,
+    workProjectId: row.work_project_id,
+    path: row.path,
+    title: row.title,
+    byAgentSessionId: row.by_agent_session_id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+interface MergeRow {
+  id: string;
+  task_id: string;
+  goal_instruction_id: string;
+  requested_by: string;
+  head_commit: string;
+  note: string;
+  person: MergeRequest["person"];
+  person_at: string | null;
+  lead: MergeRequest["lead"];
+  lead_by: string | null;
+  lead_note: string | null;
+  lead_at: string | null;
+  status: MergeRequest["status"];
+  created_at: string;
+  closed_at: string | null;
+}
+
+function mergeFromRow(row: MergeRow): MergeRequest {
+  return {
+    id: row.id,
+    taskId: row.task_id,
+    roomId: row.goal_instruction_id,
+    requestedBy: row.requested_by,
+    headCommit: row.head_commit,
+    note: row.note,
+    person: row.person,
+    personAt: row.person_at,
+    lead: row.lead,
+    leadBy: row.lead_by,
+    leadNote: row.lead_note,
+    leadAt: row.lead_at,
+    status: row.status,
+    createdAt: row.created_at,
+    closedAt: row.closed_at,
+  };
+}

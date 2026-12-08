@@ -984,6 +984,7 @@ describe("database migrations", () => {
         { version: 32 },
         { version: 33 },
         { version: 34 },
+        { version: 35 },
       ]);
       expect(database.prepare("SELECT * FROM project_groups").get()).toMatchObject({
         id: "11111111-1111-4111-8111-111111111111",

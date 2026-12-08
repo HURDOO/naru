@@ -1,0 +1,249 @@
+import { describe, expect, it } from "vitest";
+import type { AgentSession, Handoff, Instruction } from "@naru/contracts/naru-agent/v1";
+import { ROOM_LIMITS, type RoomView, type Talk } from "@naru/contracts/naru-agent/v1/room";
+import {
+  defaultRecipient,
+  foldedRooms,
+  handTag,
+  noteText,
+  roomName,
+  roomTurn,
+  stageSteps,
+  talkHeader,
+} from "./stream-model";
+
+const BIRCH = "00000000-0000-4000-8000-00000000000b";
+const FLINT = "00000000-0000-4000-8000-00000000000f";
+const CABIN = "00000000-0000-4000-8000-00000000000c";
+const ROOM = "00000000-0000-4000-8000-0000000000aa";
+const PROJECT = "00000000-0000-4000-8000-0000000000a1";
+
+let seq = 0;
+const at = (minute: number) => `2026-12-08T13:${String(minute).padStart(2, "0")}:00.000Z`;
+
+function agent(id: string, word: string, role: AgentSession["role"] = "worker"): AgentSession {
+  return {
+    id,
+    projectId: PROJECT,
+    role,
+    runtime: "claude",
+    runtimeSessionRef: null,
+    parentAgentSessionId: null,
+    native: false,
+    observation: "transcript",
+    conversationWriter: "orchestrator",
+    humanHoldSince: null,
+    status: "idle",
+    paneId: null,
+    launchMode: "runner",
+    nameWord: word,
+    createdAt: at(0),
+    updatedAt: at(0),
+  };
+}
+
+function talk(
+  author: string | null,
+  to: string[],
+  text: string,
+  minute: number,
+  kind: Talk["kind"] = "say",
+): Talk {
+  seq += 1;
+  return {
+    id: `00000000-0000-4000-8000-${String(seq).padStart(12, "0")}`,
+    projectId: PROJECT,
+    roomId: ROOM,
+    authorAgentSessionId: author,
+    to,
+    kind,
+    text,
+    opensFrom: null,
+    createdAt: at(minute),
+  };
+}
+
+function room(overrides: Partial<RoomView> = {}): RoomView {
+  return {
+    room: {
+      id: ROOM,
+      projectId: PROJECT,
+      title: null,
+      stage: null,
+      workerLimit: 3,
+      limitAsk: null,
+      stoppedAt: null,
+      createdAt: at(38),
+    },
+    goal: {
+      id: ROOM,
+      verbatim: "Pi에 TURN 서버 붙여 줘. 폰끼리 P2P가 자꾸 끊겨.\n자세히는…",
+      createdAt: at(38),
+    } as Instruction,
+    completedAt: null,
+    stage: "talk",
+    members: [
+      { agentSessionId: BIRCH, calledBy: null, joinedAt: at(38) },
+      { agentSessionId: FLINT, calledBy: BIRCH, joinedAt: at(41) },
+    ],
+    agents: [
+      agent(BIRCH, "birch"),
+      agent(FLINT, "flint"),
+      agent(CABIN, "cabin", "project-orchestrator"),
+    ],
+    watcherAgentSessionIds: [CABIN],
+    talk: [],
+    earlier: false,
+    tasks: [],
+    documents: [],
+    mergeRequests: [],
+    handoffs: [],
+    exchanges: 0,
+    ...overrides,
+  };
+}
+
+const nameOf = (id: string) => (id === BIRCH ? "birch" : id === FLINT ? "flint" : "cabin");
+const idle = () => false;
+
+describe("the stream (AP-D092)", () => {
+  it("names a room by its worker's title, else the first line of the person's words", () => {
+    expect(roomName(room())).toBe("Pi에 TURN 서버 붙여 줘. 폰끼리 P2P가 자꾸 끊겨.");
+    expect(roomName(room({ room: { ...room().room, title: "coturn 붙이기" } }))).toBe(
+      "coturn 붙이기",
+    );
+  });
+
+  it("makes a room the person's turn when its agents rest after words to the person", () => {
+    const report = talk(FLINT, ["person"], "적용 직전이에요.", 54);
+    const view = room({ talk: [talk(null, [BIRCH], "Pi에 TURN", 38), report] });
+    const turn = roomTurn(view, idle)!;
+    expect(turn.turn.kind).toBe("report");
+    expect(turn.speaker).toBe(FLINT);
+    expect(turn.here).toBe(true);
+    // Not while an agent of the room still works, nor after the person answered.
+    expect(roomTurn(view, (id) => id === BIRCH)).toBeNull();
+    expect(roomTurn(room({ talk: [report, talk(null, [FLINT], "응", 55)] }), idle)).toBeNull();
+    // Answering the worker's request after its words counts as the person's answer too.
+    const answered = {
+      id: "h0",
+      kind: "terminal-control",
+      status: "resolved",
+      requestedBy: { kind: "agent", agentSessionId: FLINT },
+      createdAt: at(54),
+      resolvedAt: at(56),
+      resolution: { decision: "터미널을 돌려줬어요.", chosenOption: null },
+      payload: { reason: "sudo", options: [], recommendation: "", attachments: [] },
+    } as unknown as Handoff;
+    const after = room({ talk: [report], handoffs: [answered] });
+    expect(roomTurn(after, idle)).toBeNull();
+    expect(foldedRooms([after], new Map([[ROOM, null]]), 0)[0]).toMatchObject({
+      to: [FLINT],
+      text: "터미널을 돌려줬어요.",
+    });
+    // Words between agents are not the person's turn.
+    expect(roomTurn(room({ talk: [talk(BIRCH, [FLINT], "포트는?", 42)] }), idle)).toBeNull();
+  });
+
+  it("puts open requests first, and a terminal request is done in the room", () => {
+    const handoff = {
+      id: "h1",
+      kind: "terminal-control",
+      status: "open",
+      requestedBy: { kind: "agent", agentSessionId: FLINT },
+      createdAt: at(54),
+      payload: { reason: "sudo 비밀번호", options: [], recommendation: "", attachments: [] },
+    } as unknown as Handoff;
+    const view = room({ handoffs: [handoff], talk: [talk(FLINT, ["person"], "다 됐어요", 50)] });
+    const turn = roomTurn(view, idle)!;
+    expect(turn.turn.kind).toBe("request");
+    expect(turn.here).toBe(false);
+    expect(handTag(handoff)).toBe("사람 손 · 터미널");
+    // A person-only step elsewhere ends on the card.
+    const rollback = { ...handoff, kind: "security-or-external" } as Handoff;
+    expect(roomTurn(room({ handoffs: [rollback] }), idle)!.here).toBe(true);
+    expect(handTag(rollback)).toBe("사람 손");
+  });
+
+  it("asks the person about a merge, more workers and agents stopped at their limit", () => {
+    const merge = {
+      id: "m1",
+      taskId: "t1",
+      roomId: ROOM,
+      requestedBy: BIRCH,
+      headCommit: "abc1234",
+      note: "쿠키 만료 30일",
+      person: null,
+      personAt: null,
+      lead: null,
+      leadBy: null,
+      leadNote: null,
+      leadAt: null,
+      status: "open" as const,
+      createdAt: at(50),
+      closedAt: null,
+    };
+    expect(roomTurn(room({ mergeRequests: [merge] }), idle)!.turn.kind).toBe("merge");
+    expect(roomTurn(room({ mergeRequests: [{ ...merge, person: "approved" }] }), idle)).toBeNull();
+    const limit = roomTurn(
+      room({ room: { ...room().room, limitAsk: { by: BIRCH, why: "PDF", at: at(51) } } }),
+      idle,
+    )!;
+    expect(limit.turn.kind).toBe("limit");
+    expect(limit.speaker).toBe(BIRCH);
+    expect(roomTurn(room({ exchanges: ROOM_LIMITS.exchanges }), idle)!.turn.kind).toBe("exchanges");
+    // A stopped or completed room is nobody's turn.
+    expect(roomTurn(room({ mergeRequests: [merge], completedAt: at(59) }), idle)).toBeNull();
+  });
+
+  it("folds a room the person just answered to one line", () => {
+    const view = room({
+      talk: [talk(FLINT, ["person"], "포트?", 42), talk(null, [FLINT], "5349로", 43)],
+    });
+    const rows = foldedRooms([view], new Map([[ROOM, null]]), 0);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.to).toEqual([FLINT]);
+    expect(foldedRooms([view], new Map([[ROOM, null]]), Date.parse(at(50)))).toHaveLength(0);
+  });
+
+  it("says who spoke to whom: words to the person bright, between agents dim", () => {
+    expect(talkHeader(talk(BIRCH, ["person"], "받았어요", 39), nameOf)).toEqual({
+      from: "birch",
+      to: "나",
+      toMe: true,
+      mine: false,
+    });
+    expect(talkHeader(talk(BIRCH, [FLINT], "flint, Pi에", 41), nameOf).toMe).toBe(false);
+    expect(talkHeader(talk(null, ["all"], "계속해", 44), nameOf)).toMatchObject({
+      from: "나",
+      to: "모두",
+      mine: true,
+    });
+  });
+
+  it("shows the stage, a skipped document dim", () => {
+    expect(stageSteps("build", 0).map((step) => [step.label, step.state])).toEqual([
+      ["이야기 ✓", "done"],
+      ["문서 생략", "skip"],
+      ["만들기", "now"],
+    ]);
+    expect(stageSteps("doc", 1)[1]).toEqual({ label: "문서", state: "now" });
+    expect(stageSteps("talk", 0)[0]).toEqual({ label: "이야기", state: "now" });
+  });
+
+  it("reads Naru's notes for the person", () => {
+    const view = room();
+    expect(noteText(talk(null, ["all"], "stopped", 50, "note"), view, nameOf)).toBe(
+      "사람이 이 방을 멈췄어요",
+    );
+    expect(noteText(talk(BIRCH, ["person"], "PDF 썸네일", 51, "note"), view, nameOf)).toBe(
+      "birch가 작업자를 하나 더 부르려 해요 · PDF 썸네일",
+    );
+  });
+
+  it("speaks first to the agent that last spoke to the person", () => {
+    expect(defaultRecipient(room())).toBe(BIRCH);
+    expect(defaultRecipient(room({ talk: [talk(FLINT, ["person"], "필요해요", 54)] }))).toBe(FLINT);
+    expect(defaultRecipient(room({ talk: [talk(CABIN, ["person"], "끼어듦", 51)] }))).toBe(BIRCH);
+  });
+});

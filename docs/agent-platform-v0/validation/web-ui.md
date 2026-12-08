@@ -1081,3 +1081,67 @@ sandbox(stand-in Claude SDK와 stand-in Claude TUI)에서 `.local/ap-t22/agent-p
 | 키보드: 끼어들기에 focus ring, Enter로 잡고 커서가 터미널에, Shift+Tab으로 놓기까지 가서 Enter로 돌려줌        | sandbox 1440                        | **PASS** |
 | 768·360px 머리줄, 가로 넘침 0, page error 0                                                                    | sandbox                             | **PASS** |
 | 남은 것: 화면 제어를 막 넘겨받은 기기의 소유 표시는 다음 board 읽기(3초 안)까지 "에이전트"로 남음              | sandbox 스크린샷                    | 알려 둠  |
+
+# AP-T36 검증: 방과 줄기 (D, AP-D087~D092)
+
+- 날짜: 2026-12-08. 브랜치 `upgrade/replan-ui`(커밋 전). 기준은 D 시안 캔버스의 1~7번 화면이다.
+- 인수 시험(2단계): 오늘 생긴 일을 `agent-rooms.test.ts`에 썼다. 가짜 runtime 없이 Core·도구·깨우기를 직접 부른다. 실제
+  모델 인수는 아래 "실제 모델 인수"에 따로 적었다(2026-12-09).
+- sandbox: 실제 DurableSession Host 위의 UI sandbox, 연결한 프로젝트 둘(production, transfer). stand-in 작업자에 방 장면
+  (`CALL`, `TERM`, `ROLLBACK`, `DOC`, `MERGE`)과 stand-in 총괄의 프로젝트 자리 답·합치기 허락을 더했다
+  (`ui-sandbox-sdk.mjs`). Chrome headless로 1440·768·360px을 찍고 눌러 봤다.
+
+| 항목                                                                                                                           | 근거                      | 상태     |
+| ------------------------------------------------------------------------------------------------------------------------------ | ------------------------- | -------- |
+| 방의 목표는 그 방의 작업자에게 가고 총괄의 할 일이 되지 않음, 옛 일은 전처럼 총괄에게                                          | `agent-rooms.test.ts`     | **PASS** |
+| 사람이 방에서 다른 프로젝트 작업자에게 바로 말함(12-08: production에게 한 말이 cabin을 거침), 그 작업자만 깸, 총괄 둘이 지켜봄 | `agent-rooms.test.ts`     | **PASS** |
+| 카드·방의 답은 고른 작업자에게만, 방 밖 이름은 거절(12-08: PWA에 할 말을 coturn에 씀)                                          | `agent-rooms.test.ts`     | **PASS** |
+| 사람 손 요청이 방에 붙고 방 보기에 보임(12-08: 롤백 부탁이 일의 말에만 있었음)                                                 | `agent-rooms.test.ts`     | **PASS** |
+| 작업자끼리 말은 12번에서 멈추고 사람에게는 말할 수 있음, 사람이 말하면 다시 셈                                                 | `agent-rooms.test.ts`     | **PASS** |
+| 총괄은 방에서 끼어든 말(`watch`)로만, 프로젝트 자리에서 답하고 [새 일로 열기]는 사람의 말을 그대로 옮김                        | `agent-rooms.test.ts`     | **PASS** |
+| 총괄은 읽기 전용(12-08: castle이 직접 고침): Claude는 Edit·Write·MultiEdit·NotebookEdit·Bash 거부, Codex는 read-only·never     | `agent-rooms.test.ts`     | **PASS** |
+| 방의 작업자만 작업·worktree·부르기·합치기, 한도(3명) 넘으면 사람에게 묻고 허락하면 하나 더                                     | `agent-rooms.test.ts`     | **PASS** |
+| 합치기: 사람 승인과 총괄 허락이 있어야 열리고, 승인한 커밋만 합침, 거절은 닫힘, 다시 부탁하면 처음부터                         | `agent-rooms.test.ts`     | **PASS** |
+| 방·프로젝트 전체 멈추기, 사람의 다음 말이 방을 다시 움직임                                                                     | `agent-rooms.test.ts`     | **PASS** |
+| 총괄 깨우기: 방의 일만 있으면 90초 묶음, 총괄에게 온 말은 바로, 기다린 것도 함께                                               | `agent-rooms.test.ts`     | **PASS** |
+| 줄기의 차례 규칙: 요청·합치기·한도·주고받기·쉬는 뒤 보고, 답한 요청과 합치기 결정은 사람의 마지막 답, 접힌 한 줄               | `stream-model.test.ts`    | **PASS** |
+| 줄기(1번): 카드 넷(터미널은 "방에서 해야 해요", 롤백·계획·합치기는 "카드에서 끝나요"), 위 입력칸으로 방을 엶                   | sandbox 1440 스크린샷     | **PASS** |
+| 방(2번): 줄기 칸, "누가 → 누구" 머리줄, 작업자끼리 말은 어둡게, 들어옴 알약, 회색 도구 줄, 단계, "총괄 N 지켜봄"               | sandbox 1440, `CALL TERM` | **PASS** |
+| 다른 프로젝트 작업자 부르기: "ginger(transfer 작업자)가 들어왔어요", river ↔ ginger 말이 방에 보임                             | sandbox `CALL`            | **PASS** |
+| 계획(4번): 단계 "이야기 ✓ › 문서 › 만들기", 문서 탭에 `docs/plans/file-preview.md`와 [이대로 시작][문서만 남기고 멈추기]       | sandbox `DOC`             | **PASS** |
+| 터미널: 방 오른쪽 칸에서 끼어들기 → 입력 → 놓기, 놓으면 요청이 닫히고 작업자가 이어 감("적용했습니다")                         | sandbox `TERM`            | **PASS** |
+| 카드에서 [롤백했어요]·[합쳐도 돼요]로 끝나고 "ladder에게 보냈어요: 롤백했어요" 한 줄로 접힘                                    | sandbox                   | **PASS** |
+| 프로젝트 자리(3번): 총괄 대화, [새 일로 열기], 문서·일(내 차례·쉬는 중)·끼어든 기록                                            | sandbox 1440              | **PASS** |
+| 휴대폰(5·7번): 줄기 첫 화면, 방 위 "다른 일에 내 차례" 한 줄, 받는 쪽(모두 없음), 768은 작업 칸 버튼                           | sandbox 768·360           | **PASS** |
+| 가로 넘침 0(1440·768·360), page error 0(로그인 전 세션 확인의 401 하나는 그대로)                                               | sandbox                   | **PASS** |
+| 키보드: Tab이 접힌 줄·카드 제목·칩·입력칸·새 일·레일을 차례로 가고 모두 focus 표시, 카드 제목 Enter로 방, 작업 칸 탭 Enter     | sandbox 1440              | **PASS** |
+| 남은 것: 실기기(휴대폰) 확인, 휴대폰 시안 시트(6번)는 시안이 있는 요청에서만 확인 가능                                         | -                         | 남음     |
+
+## AP-T36 실제 모델 인수 (`acceptance-rooms.ts`)
+
+- 날짜: 2026-12-09. 빌드한 서버와 격리 Host에 사용자가 설치한 Claude Agent SDK·Claude Code·Codex와 그 로그인을 썼다.
+  fixture 저장소(alpha, beta)는 owner-only 실험 폴더에 두었고, 결과는 metadata만 남겼다(대화 원문은 출력하지 않았다).
+- 사람 쪽은 대본이다. [새 일] 버튼으로 방을 열고, 질문에는 추천대로 답하고, 읽기·편집·git만 허락하고, 합치기 카드는
+  승인하고, 작업자 한도를 물으면 허락한다. 총괄 대신 허락하는 일은 하지 않는다.
+- 목표: "alpha README.md에 '## 사용법' 절을 짧게 써 줘. beta README.md에도 alpha를 가리키는 한 줄이 필요해. beta 쪽은
+  beta 작업자를 불러서 맡기고, 다 되면 둘 다 합쳐 줘." 가짜 runtime(stand-in의 `CALL MERGE`)으로도 같은 시험을 돈다.
+
+| 단계                                                                         | 가짜     | 실제 Claude                     | 실제 Codex(모든 에이전트)       |
+| ---------------------------------------------------------------------------- | -------- | ------------------------------- | ------------------------------- |
+| D1 방: 작업자가 방에서 사람에게 답하고 방 이름을 붙임                        | **PASS** | **PASS** 26초 안(기동 포함)     | **PASS** 버튼 뒤 30초           |
+| D2 부르기: 작업자가 beta 작업자를 방에 부르고 할 일을 말함, 총괄 둘이 지켜봄 | **PASS** | **PASS**                        | **PASS**                        |
+| D3 합치기: 두 작업자의 부탁, 사람 승인, 총괄 스스로 허락, 리뷰 둘, 합침      | 부탁까지 | **PASS** 부탁 뒤 16초 안에 합침 | **PASS** 부탁 뒤 37·58초에 합침 |
+| D4 읽기 전용: 총괄에게 직접 고치라고 해도 파일 그대로, 자리에서 답           | **PASS** | **PASS** 16초, 새 방을 권함     | **PASS** 35초, 새 방을 권함     |
+| D5 멈추기: 방의 에이전트가 멈추고 방에 멈춤이 남음, 지켜보는 총괄은 그대로   | **PASS** | **PASS** 4명                    | **PASS** 4명                    |
+
+- 처음 Codex 실행에서 D3가 실패했다. Codex 총괄의 Naru 도구 호출이 모두 "MCP tool call requires approval, but approval
+  policy is never"로 거절되어, 총괄이 합치기 부탁에 깨어나고도 `read_room`·`answer_merge`·`say`를 쓰지 못했다. 작업자는
+  사람 설정의 자동 리뷰어가 승인해 동작했다. 총괄 thread의 Naru MCP 서버에만 `default_tools_approval_mode = "approve"`를
+  주게 고쳤다(AP-D089, `roleMcpServer`, `agent-rooms.test.ts`). 다시 돌린 Codex 실행이 위 표다.
+- 실제 실행의 참여: 작업자 둘(alpha, beta), 리뷰어 둘, 총괄 둘. 방의 말 Claude 17·Codex 22, 총괄이 방에서 한 말 Claude
+  2·Codex 4(모두 합치기 허락), 실패한 Naru 도구 호출 0, 사람이 거절한 도구 0. 멈추기까지 Claude 약 2분 30초(러너
+  시작부터, 기동 포함), Codex 버튼 뒤 약 7분 40초. Claude 실행 뒤 시간을 버튼부터 재게 고쳤다.
+- 읽기 전용의 실제 차단: 두 총괄 모두 지침대로 쓰기를 시도하지 않았다. 같은 Codex 설정(`sandbox_mode="read-only"`,
+  `approval_policy="never"`)에 파일을 쓰게 시킨 별도 확인에서는 파일이 생기지 않고 실패로 답했다.
+- 못 본 것: 방이 여럿일 때 총괄이 순서를 정하는 것(겹치는 두 방의 합치기), 작업자끼리 12번 한도, 터미널·사람 손 요청의
+  실제 모델 흐름. 실제 사용(5단계)에서 본다.

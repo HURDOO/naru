@@ -876,7 +876,7 @@ function isManaged(agent: AgentSession): boolean {
 }
 
 /** Runtime refusals become the agent error contract the browser already understands. */
-function runtimeCall<T>(call: () => T): T {
+export function runtimeCall<T>(call: () => T): T {
   try {
     const result = call();
     if (result instanceof Promise) {

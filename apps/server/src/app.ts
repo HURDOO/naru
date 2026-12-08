@@ -77,6 +77,11 @@ import { GitMetadataAdapter } from "./git-metadata.js";
 import { LeaseManager, type LeaseOwner } from "./lease.js";
 import { AgentPlatformError, type AgentPlatformCore } from "./agent-platform/core.js";
 import {
+  registerRoomRoutes,
+  type RoomRuntime,
+  type RoomWorkspace,
+} from "./agent-platform/room-routes.js";
+import {
   registerAgentPlatformRoutes,
   type AgentRuntimeControl,
   type SharedProcessControl,
@@ -176,6 +181,10 @@ export interface AppDependencies {
   workPreviews?: WorkPreviewControl;
   /** Work places' drafts' pictures (AP-D078). */
   workDrafts?: WorkDraftPictures;
+  /** Calling agents into rooms (AP-D089). */
+  roomRuntime?: RoomRuntime;
+  /** Rooms' changes and documents (AP-D092). */
+  roomWorkspace?: RoomWorkspace;
   /** Which Panes a person's controller device should control; agent-run Panes wait for a hold. */
   paneControlPolicy?: PaneControlPolicy;
   /** IPv4 addresses of this computer, for deciding what a browser Pane may show (AP-D054). */
@@ -756,6 +765,28 @@ export async function buildApp(
       }),
       dependencies.workPreviews,
       dependencies.workDrafts,
+    );
+    registerRoomRoutes(
+      app,
+      dependencies.agentPlatform,
+      {
+        requireSession: (request) => {
+          requireSession(request, sessions);
+        },
+        requireUnsafeRequest: (request) => {
+          requireUnsafeRequest(request, config, sessions);
+        },
+        requireSurfaceController: (request) => requireSurfaceController(request, leases),
+      },
+      {
+        ...(dependencies.roomRuntime === undefined ? {} : { runtime: dependencies.roomRuntime }),
+        ...(dependencies.sharedProcesses === undefined
+          ? {}
+          : { processes: dependencies.sharedProcesses }),
+        ...(dependencies.roomWorkspace === undefined
+          ? {}
+          : { workspace: dependencies.roomWorkspace }),
+      },
     );
   }
 

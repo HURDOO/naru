@@ -6,6 +6,7 @@ import type {
   Artifact,
   HandoffAttachment,
 } from "@naru/contracts/naru-agent/v1";
+import type { MergeRequest, RoomChangesView } from "@naru/contracts/naru-agent/v1/room";
 import {
   AgentPlatformError,
   type AgentPlatformCore,
@@ -39,7 +40,23 @@ export interface AgentWorkspaceOptions {
     kind: "files" | "docs",
     relativePath: string,
   ) => Promise<void>;
+  /**
+   * A file's text inside a project, under the person's file policy (no symlinks, no protected or
+   * sensitive paths): a room's shared document and a new file's diff (AP-D088, AP-D092).
+   */
+  readonly readText?: (projectPath: string, relativePath: string) => Promise<string>;
 }
+
+/** A room's work place as its changes are read (AP-D092). */
+export interface RoomWorkPlace {
+  readonly taskId: string;
+  readonly workProjectId: string;
+  /** The project the task merges into. */
+  readonly parentProjectId: string;
+}
+
+/** Characters of one file's diff the room's screen gets. */
+const DIFF_CHARACTERS = 200_000;
 
 /**
  * Workspace and merge tools (AP-D004 L5/L6, AP-D016, AP-D019). Core decides who may act; this class
@@ -48,9 +65,130 @@ export interface AgentWorkspaceOptions {
  */
 export class AgentWorkspace {
   readonly #options: AgentWorkspaceOptions;
+  /** One merge at a time per project (AP-D090): a later one waits for the one before. */
+  readonly #mergeLines = new Map<string, Promise<unknown>>();
 
   constructor(options: AgentWorkspaceOptions) {
     this.#options = options;
+  }
+
+  /**
+   * A room's worker asks to merge its task (AP-D090): Naru keeps the branch's commit now, which the
+   * person approves and the merge later must still be at.
+   */
+  async requestMerge(
+    context: CommandContext,
+    input: { readonly taskId: string; readonly note: string },
+  ): Promise<MergeRequest> {
+    const { core } = this.#options;
+    const { task, branch } = core.taskBranch(context.actor, input.taskId);
+    const project = this.#project(task.projectId);
+    const root = this.#approvedRoot(project.path);
+    const head = await this.#branchHead(project.path, root, branch);
+    return core.requestMerge(context, { taskId: task.id, note: input.note, headCommit: head });
+  }
+
+  /**
+   * What each of a room's work places changed against where it left its project (AP-D092): the
+   * branch's and the uncommitted changes since the merge base with the project's HEAD, and new
+   * files.
+   */
+  async roomChanges(places: readonly RoomWorkPlace[]): Promise<RoomChangesView["places"]> {
+    const result: RoomChangesView["places"][number][] = [];
+    for (const place of places) {
+      const project = this.#options.repository.getProject(place.workProjectId);
+      const name = project?.name ?? place.workProjectId;
+      try {
+        const work = this.#project(place.workProjectId);
+        const parent = this.#project(place.parentProjectId);
+        const root = this.#approvedRoot(work.path);
+        const base = await this.#mergeBase(work.path, parent.path, root);
+        const branch = await this.#git(work.path, root, [
+          "symbolic-ref",
+          "--quiet",
+          "--short",
+          "HEAD",
+        ]).then(
+          (value) => value.trim(),
+          () => null,
+        );
+        const files = parseNumstat(await this.#git(work.path, root, ["diff", "--numstat", base]));
+        const known = new Set(files.map((file) => file.path));
+        const untracked = (
+          await this.#git(work.path, root, ["ls-files", "--others", "--exclude-standard"])
+        )
+          .split("\n")
+          .filter((path) => path !== "" && !known.has(path))
+          .map((path) => ({ path, added: null, removed: null }));
+        result.push({
+          taskId: place.taskId,
+          workProjectId: place.workProjectId,
+          name,
+          branch,
+          base: base.slice(0, 12),
+          files: [...files, ...untracked].slice(0, 500),
+          error: null,
+        });
+      } catch (error) {
+        result.push({
+          taskId: place.taskId,
+          workProjectId: place.workProjectId,
+          name,
+          branch: null,
+          base: null,
+          files: [],
+          error: error instanceof Error ? error.message : "git failed",
+        });
+      }
+    }
+    return result;
+  }
+
+  /** One file's diff in a room's work place (AP-D092); a new file shows as all added. */
+  async roomFileDiff(place: RoomWorkPlace, path: string): Promise<string> {
+    const relative = path.trim();
+    if (relative === "" || relative.startsWith("/") || relative.split(/[\\/]/u).includes("..")) {
+      throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Give a path inside the work place.");
+    }
+    const work = this.#project(place.workProjectId);
+    const parent = this.#project(place.parentProjectId);
+    const root = this.#approvedRoot(work.path);
+    const base = await this.#mergeBase(work.path, parent.path, root);
+    const diff = await this.#git(work.path, root, ["diff", base, "--", relative]);
+    if (diff.trim() !== "") return diff.slice(0, DIFF_CHARACTERS);
+    const read = this.#options.readText;
+    if (read === undefined) return "";
+    const text = await translate(() => read(work.path, relative));
+    return [
+      `+++ ${relative} (new)`,
+      ...text
+        .slice(0, DIFF_CHARACTERS)
+        .split("\n")
+        .map((line) => `+${line}`),
+    ].join("\n");
+  }
+
+  /** A document a room's worker shared, read where it is (AP-D088). */
+  async readRoomDocument(workProjectId: string, path: string): Promise<string> {
+    const read = this.#options.readText;
+    if (read === undefined) {
+      throw new AgentPlatformError("AGENT_RUNTIME_UNAVAILABLE", "Documents cannot be read here.");
+    }
+    const project = this.#project(workProjectId);
+    this.#approvedRoot(project.path);
+    return translate(() => read(project.path, path));
+  }
+
+  async #mergeBase(workPath: string, parentPath: string, root: string): Promise<string> {
+    const parentHead = (await this.#git(parentPath, root, ["rev-parse", "HEAD"])).trim();
+    return (await this.#git(workPath, root, ["merge-base", "HEAD", parentHead])).trim();
+  }
+
+  async #branchHead(cwd: string, root: string, branch: string): Promise<string> {
+    if (!/^[A-Za-z0-9._/-]+$/u.test(branch) || branch.startsWith("-") || branch.includes("..")) {
+      throw new AgentPlatformError("AGENT_INVALID_STATE", "The task branch name is not usable.");
+    }
+    return (await this.#git(cwd, root, ["rev-parse", `refs/heads/${branch}`])).trim();
   }
 
   /**
@@ -100,12 +238,28 @@ export class AgentWorkspace {
    */
   async merge(context: CommandContext, input: { readonly taskId: string }): Promise<Artifact> {
     const { core } = this.#options;
-    const { task, branch } = core.authorizeMerge(context.actor, input.taskId);
+    // Refused at once when the gate is closed; otherwise it takes its place in the project's line,
+    // where the gate is checked again (AP-D090).
+    const { task } = core.authorizeMerge(context.actor, input.taskId);
+    const line = this.#mergeLines.get(task.projectId) ?? Promise.resolve();
+    const run = line.then(() => this.#merge(context, input.taskId));
+    this.#mergeLines.set(
+      task.projectId,
+      run.catch(() => undefined),
+    );
+    return run;
+  }
+
+  async #merge(context: CommandContext, taskId: string): Promise<Artifact> {
+    const { core } = this.#options;
+    const { task, branch } = core.authorizeMerge(context.actor, taskId);
     const project = this.#project(task.projectId);
     const root = this.#approvedRoot(project.path);
     if (!/^[A-Za-z0-9._/-]+$/u.test(branch) || branch.startsWith("-") || branch.includes("..")) {
       throw new AgentPlatformError("AGENT_INVALID_STATE", "The task branch name is not usable.");
     }
+    // A room's task merges only the commit the person approved (AP-D090).
+    core.assertMergeHead(task.id, await this.#branchHead(project.path, root, branch));
     const target = (
       await this.#git(project.path, root, ["symbolic-ref", "--quiet", "--short", "HEAD"], {
         refusal: "The project has no branch checked out (detached HEAD).",
@@ -432,6 +586,21 @@ export function worktreeSlug(label: string): string {
     .slice(0, 32)
     .replace(/-+$/u, "");
   return slug === "" ? "task" : slug;
+}
+
+/** `git diff --numstat` lines: added, removed (`-` for binary) and path. */
+export function parseNumstat(
+  output: string,
+): { readonly path: string; readonly added: number | null; readonly removed: number | null }[] {
+  return output
+    .split("\n")
+    .map((line) => /^(\d+|-)\t(\d+|-)\t(.+)$/u.exec(line))
+    .filter((match): match is RegExpExecArray => match !== null)
+    .map((match) => ({
+      path: match[3]!,
+      added: match[1] === "-" ? null : Number(match[1]),
+      removed: match[2] === "-" ? null : Number(match[2]),
+    }));
 }
 
 async function exists(path: string): Promise<boolean> {

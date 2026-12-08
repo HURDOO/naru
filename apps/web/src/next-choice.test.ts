@@ -32,6 +32,14 @@ describe("screen choice", () => {
     expect(readScreenChoice("", storage)).toBe("old");
   });
 
+  it("chooses the stream and rooms (시안 D) the same way", () => {
+    const storage = memory();
+    expect(readScreenChoice("?ui=d", storage)).toBe("d");
+    expect(readScreenChoice("", storage)).toBe("d");
+    expect(readScreenChoice("?ui=other", storage)).toBe("d");
+    expect(readScreenChoice("?ui=old", storage)).toBe("old");
+  });
+
   it("works without storage", () => {
     const broken = {
       getItem: () => {

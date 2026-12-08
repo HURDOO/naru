@@ -252,6 +252,9 @@ const agentWorkspace =
           if (kind === "docs") await new ProjectDocumentReader().read(projectPath, relativePath);
           else await new ProjectFileService().read(projectPath, relativePath, true);
         },
+        // A room's documents and new files read under the person's file policy (AP-D088).
+        readText: async (projectPath, relativePath) =>
+          (await new ProjectFileService().read(projectPath, relativePath)).source,
       });
 // Each work place's preview on its own fixed port (AP-D073).
 const workPreviews =
@@ -302,6 +305,7 @@ agentSocket?.useRuntime({
           spawn: (context, input) => managedAgents.spawn(context, input),
           interrupt: (actor, agentSessionId) =>
             managedAgents.interruptByAgent(actor, agentSessionId),
+          call: (context, input) => managedAgents.callIntoRoom(context, input),
         },
       }),
   ...(agentWorkspace === undefined ? {} : { workspace: agentWorkspace }),
@@ -471,8 +475,12 @@ try {
     pathPolicy,
     supervisor,
     ...(agentPlatform === undefined ? {} : { agentPlatform }),
-    ...(managedAgents === undefined ? {} : { agentRuntime: managedAgents }),
-    ...(agentWorkspace === undefined ? {} : { agentWorktrees: agentWorkspace }),
+    ...(managedAgents === undefined
+      ? {}
+      : { agentRuntime: managedAgents, roomRuntime: managedAgents }),
+    ...(agentWorkspace === undefined
+      ? {}
+      : { agentWorktrees: agentWorkspace, roomWorkspace: agentWorkspace }),
     ...(workPreviews === undefined ? {} : { workPreviews }),
     ...(workDrafts === undefined ? {} : { workDrafts }),
     ...(sharedProcesses === undefined

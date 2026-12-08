@@ -44,8 +44,96 @@ import {
   type PaneConversation,
   type PaneMessage,
 } from "@naru/contracts/naru-agent/v1";
+import {
+  ROOM_LIMITS,
+  TALK_ALL,
+  TALK_PERSON,
+  type MergeRequest,
+  type ProjectPlaceView,
+  type Room,
+  type RoomDocument,
+  type RoomStage,
+  type RoomView,
+  type StopResult,
+  type Talk,
+  type TalkKind,
+} from "@naru/contracts/naru-agent/v1/room";
 import { agentNameWordOf } from "./agent-names.js";
 import type { AgentPlatformStore, JobState } from "./store.js";
+
+/** A room as its agents read it with `read_room` (AP-D088): names, not ids. */
+export interface RoomRead {
+  readonly room: {
+    readonly id: string;
+    readonly title: string;
+    readonly project: string;
+    readonly projectId: string;
+    readonly stage: RoomStage;
+    readonly stopped: boolean;
+    readonly completed: boolean;
+  };
+  readonly goal: string;
+  readonly members: readonly {
+    readonly name: string;
+    readonly role: AgentRole;
+    readonly project: string | null;
+    readonly status: AgentSession["status"];
+    readonly roleLine: string | null;
+  }[];
+  readonly watchers: readonly string[];
+  readonly talk: readonly {
+    readonly id: string;
+    readonly from: string;
+    readonly to: readonly string[];
+    readonly kind: TalkKind;
+    readonly text: string;
+    readonly at: string;
+  }[];
+  readonly earlier: boolean;
+  readonly tasks: readonly {
+    readonly id: string;
+    readonly title: string;
+    readonly status: AgentTaskStatus;
+    readonly assignee: string | null;
+    readonly workProjectId: string | null;
+  }[];
+  readonly documents: readonly {
+    readonly id: string;
+    readonly title: string;
+    readonly path: string;
+    readonly workProjectId: string;
+  }[];
+  readonly mergeRequests: readonly {
+    readonly id: string;
+    readonly taskId: string;
+    readonly headCommit: string;
+    readonly person: MergeRequest["person"];
+    readonly lead: MergeRequest["lead"];
+  }[];
+  readonly exchanges: number;
+  readonly limits: { readonly exchanges: number; readonly workers: number };
+}
+
+/** What a room's worker may do besides its role's commands, in its own room (AP-D089). */
+const ROOM_WORKER_COMMANDS: ReadonlySet<AgentCommandName> = new Set<AgentCommandName>([
+  "task.create",
+  "task.update",
+  "workspace.worktree",
+  "task.merge",
+  "agent.spawn",
+]);
+
+function isOrchestratorRole(role: AgentRole): boolean {
+  return role === "project-orchestrator" || role === "main-orchestrator";
+}
+
+/** A room's name: what its worker called it, else the first line of the person's words. */
+export function roomTitle(room: Room, goal: Instruction | null): string {
+  if (room.title !== null && room.title !== "") return room.title;
+  const line = (goal?.verbatim ?? "").split("\n").find((each) => each.trim() !== "") ?? "";
+  const trimmed = line.trim();
+  return trimmed.length > 40 ? `${trimmed.slice(0, 39)}…` : trimmed || "새 일";
+}
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
@@ -770,7 +858,10 @@ export class AgentPlatformCore {
       readonly dependsOn?: readonly string[];
     },
   ): AgentTask {
-    this.#authorize(context.actor, "task.create", input.projectId);
+    const agent = this.#authorize(context.actor, "task.create", input.projectId);
+    // A room's worker from another project makes its piece in its own project, serving the room
+    // (AP-D089); it is the task's own unless it names someone else.
+    const room = agent === null ? null : this.#roomOfOrigin(input.originInstructionId, agent.id);
     return this.#command(
       context,
       "task.create",
@@ -779,7 +870,8 @@ export class AgentPlatformCore {
       (events) => {
         this.#requireProject(input.projectId);
         if (input.planId !== undefined) this.#requirePlanInProject(input.planId, input.projectId);
-        this.#requireOriginForProject(input.originInstructionId, input.projectId);
+        if (room === null)
+          this.#requireOriginForProject(input.originInstructionId, input.projectId);
         const dependsOn = [...new Set(input.dependsOn ?? [])];
         for (const dependency of dependsOn) this.#requireTaskInProject(dependency, input.projectId);
         if (input.assigneeAgentSessionId !== undefined) {
@@ -795,7 +887,8 @@ export class AgentPlatformCore {
           completionCriteria: [...input.completionCriteria],
           status: dependsOn.length === 0 ? "ready" : "pending",
           priority: input.priority ?? 500,
-          assigneeAgentSessionId: input.assigneeAgentSessionId ?? null,
+          assigneeAgentSessionId:
+            input.assigneeAgentSessionId ?? (room === null ? null : (agent?.id ?? null)),
           originInstructionId: input.originInstructionId,
           intentContractId: this.#store.getApprovedIntentContract(input.projectId)?.id ?? null,
           dependsOn,
@@ -1905,12 +1998,16 @@ export class AgentPlatformCore {
     readonly agents: number;
     readonly hasOrchestrator: boolean;
   }[] {
-    // A project orchestrator reads the other projects' names to ask them (AP-D077), not their work.
+    // A project orchestrator reads the other projects' names to ask them (AP-D077), not their work;
+    // a room's worker does, to call another project's worker into its room (AP-D089).
     const agent = actor.kind === "agent" ? this.#store.getAgentSession(actor.agentSessionId) : null;
     this.#authorize(
       actor,
       "state.read",
-      agent?.role === "project-orchestrator" ? agent.projectId : null,
+      agent !== null &&
+        (agent.role === "project-orchestrator" || this.#openRoomOf(agent.id) !== null)
+        ? agent.projectId
+        : null,
     );
     // Naru's worktrees are a project's work places, not projects to ask.
     const projects = this.#store
@@ -2174,7 +2271,7 @@ export class AgentPlatformCore {
   jobCompletionPlan(actor: Actor, goalId: string): JobCompletionPlan {
     this.#requireHuman(actor);
     const { goal, tasks, delegations } = this.#jobWork(goalId);
-    const linked = this.#jobAgentIds(tasks, delegations);
+    const linked = this.#jobAgentIds(tasks, delegations, goal.id);
     const ownTaskIds = new Set(tasks.map((task) => task.id));
     const agents: JobCompletionPlan["agents"][number][] = [];
     for (const id of linked) {
@@ -2314,7 +2411,7 @@ export class AgentPlatformCore {
         const cleanedByJobs = new Set(this.#store.listJobRetiredAgentIds());
         const linked = new Set([
           ...state.retiredAgentSessionIds,
-          ...this.#jobAgentIds(tasks, delegations),
+          ...this.#jobAgentIds(tasks, delegations, goal.id),
         ]);
         const followUp = this.#instruction({
           scope: goal.scope,
@@ -2756,6 +2853,12 @@ export class AgentPlatformCore {
       "job_message",
       (events) => {
         const { goal, tasks, delegations } = this.#jobWork(this.#jobGoalOf(input.goalId));
+        if (this.#store.rooms.isRoom(goal.id)) {
+          throw new AgentPlatformError(
+            "AGENT_INVALID_STATE",
+            "This job is a room (AP-D088): use `say` with `to` (person, all or names).",
+          );
+        }
         // The orchestrator speaks for the whole job; a worker, reviewer or specialist for its own
         // piece, so only in a job it works on (AP-D057).
         const orchestrator =
@@ -2946,7 +3049,7 @@ export class AgentPlatformCore {
       .filter((agent): agent is AgentSession => agent !== null && !agent.retiredAt)
       .map((agent) => agent.id);
     // Everyone its work went to, reviewers too, though they rarely speak in it (AP-D085).
-    const members = [...this.#jobAgentIds(tasks, delegations)];
+    const members = [...this.#jobAgentIds(tasks, delegations, goal.id)];
     const agentIds = new Set([
       ...recipients,
       ...joined,
@@ -3071,8 +3174,16 @@ export class AgentPlatformCore {
    * Who worked on a job (AP-D036, AP-D049): its tasks' assignees and reviewers, the agents its
    * delegations went to, and the agents started for its tasks. Callers leave out orchestrators.
    */
-  #jobAgentIds(tasks: readonly AgentTask[], delegations: readonly Instruction[]): Set<string> {
+  #jobAgentIds(
+    tasks: readonly AgentTask[],
+    delegations: readonly Instruction[],
+    /** The job, so a room's members count even before they have a task (AP-D087). */
+    goalId: string | null = null,
+  ): Set<string> {
     const linked = new Set<string>();
+    if (goalId !== null) {
+      for (const member of this.#store.rooms.listMembers(goalId)) linked.add(member.agentSessionId);
+    }
     for (const task of tasks) {
       if (task.assigneeAgentSessionId !== null) linked.add(task.assigneeAgentSessionId);
       for (const review of this.#store.listReviews(task.id)) {
@@ -3121,7 +3232,7 @@ export class AgentPlatformCore {
       const delegations = work.delegations
         .filter((item) => item.goalId === goal.id)
         .map((item) => item.instruction);
-      const linked = this.#jobAgentIds(tasks, delegations);
+      const linked = this.#jobAgentIds(tasks, delegations, goal.id);
       const own = agents.filter((agent) => linked.has(agent.id));
       const ownIds = new Set(own.map((agent) => agent.id));
       const taskIds = new Set(tasks.map((task) => task.id));
@@ -4330,6 +4441,9 @@ export class AgentPlatformCore {
     const blocking = blockingTaskIds[0];
     if (blocking !== undefined) return this.#goalOfTask(blocking);
     if (agent === null || agent.role === "main-orchestrator") return null;
+    // A room's worker asks in its room (AP-D087).
+    const room = this.#openRoomOf(agent.id);
+    if (room !== null) return room;
     // An orchestrator runs many jobs and names the one it asks for; with only one open job in its
     // project, the request is that job's (AP-D074), so it shows in that job's conversation.
     if (agent.role === "project-orchestrator") {
@@ -4491,6 +4605,17 @@ export class AgentPlatformCore {
       .listOpenHandoffs(task.projectId)
       .filter((handoff) => handoff.payload.blockingTaskIds.includes(task.id));
     for (const handoff of blocking) reasons.push(`open-handoff-${handoff.kind}`);
+    // A room's task also needs the person's approval and its orchestrator's OK (AP-D090).
+    if (this.roomOfTask(task.id) !== null) {
+      const request = this.#store.rooms.openMergeRequest(task.id);
+      if (request === null) reasons.push("no-merge-request");
+      else {
+        if (request.person === null) reasons.push("missing-person-approval");
+        else if (request.person === "declined") reasons.push("person-declined");
+        if (request.lead === null) reasons.push("missing-lead-ok");
+        else if (request.lead === "wait") reasons.push("lead-wait");
+      }
+    }
     return { open: reasons.length === 0, reasons };
   }
 
@@ -4588,6 +4713,23 @@ export class AgentPlatformCore {
     return { task, branch };
   }
 
+  /** A task's latest branch, for asking to merge it (AP-D090). */
+  taskBranch(actor: Actor, taskId: string): { readonly task: AgentTask; readonly branch: string } {
+    const task = this.#requireTask(taskId);
+    this.#authorize(actor, "task.merge", task.projectId);
+    const branch = this.#store
+      .listArtifacts(task.id)
+      .filter((artifact) => artifact.kind === "branch")
+      .at(-1)?.reference;
+    if (branch === undefined) {
+      throw new AgentPlatformError(
+        "AGENT_INVALID_STATE",
+        "The task has no branch yet; create_worktree first and commit there.",
+      );
+    }
+    return { task, branch };
+  }
+
   /** Records the commit a merge produced as the task's artifact. */
   recordMerge(
     context: CommandContext,
@@ -4619,6 +4761,24 @@ export class AgentPlatformCore {
           correlationId: task.id,
           data: { kind: artifact.kind, exitCode: null },
         });
+        // A room's merge ask is settled; its room sees the merge (AP-D090).
+        const request = this.#store.rooms.openMergeRequest(task.id);
+        if (request !== null) {
+          this.#store.rooms.updateMergeRequest({
+            ...request,
+            status: "merged",
+            closedAt: artifact.createdAt,
+          });
+          const room = this.#requireRoom(request.roomId);
+          this.#addTalk(events, {
+            projectId: room.projectId,
+            room,
+            author: context.actor.kind === "agent" ? context.actor.agentSessionId : null,
+            to: [TALK_ALL],
+            kind: "note",
+            text: `merged:${artifact.id}`,
+          });
+        }
         // Integrated work is done (AP-D084): the job counts it finished without another step.
         this.#moveTask(
           task.id,
@@ -4713,6 +4873,1228 @@ export class AgentPlatformCore {
     );
   }
 
+  // Rooms (AP-D087~D091) -------------------------------------------------------------------------
+
+  /** Whether a job is a room the person opened with a button (AP-D087). */
+  isRoom(goalId: string): boolean {
+    return this.#store.rooms.isRoom(goalId);
+  }
+
+  /** Whether the actor is an orchestrator, which speaks in its place and watches rooms. */
+  isOrchestrator(actor: Actor): boolean {
+    if (actor.kind !== "agent") return false;
+    const agent = this.#store.getAgentSession(actor.agentSessionId);
+    return agent !== null && isOrchestratorRole(agent.role);
+  }
+
+  /** A room's tasks that have a worktree, with the project each merges into (AP-D092). */
+  roomWorkPlaces(roomId: string): {
+    readonly taskId: string;
+    readonly workProjectId: string;
+    readonly parentProjectId: string;
+  }[] {
+    const { tasks } = this.#jobWork(this.#requireRoom(roomId).id);
+    return this.#store.listTaskWorktrees(tasks.map((task) => task.id)).flatMap((worktree) =>
+      worktree.taskId === null
+        ? []
+        : [
+            {
+              taskId: worktree.taskId,
+              workProjectId: worktree.projectId,
+              parentProjectId: worktree.parentProjectId,
+            },
+          ],
+    );
+  }
+
+  /** The open room an agent is in (the newest); null outside rooms. */
+  agentRoom(actor: Actor): string | null {
+    return actor.kind === "agent" ? this.#openRoomOf(actor.agentSessionId) : null;
+  }
+
+  #openRoomOf(agentSessionId: string): string | null {
+    for (const roomId of this.#store.rooms.roomsOfAgent(agentSessionId)) {
+      if (!this.#store.getJobState(roomId)?.completedAt) return roomId;
+    }
+    return null;
+  }
+
+  /** The room an origin instruction serves when the agent is in it; null otherwise. */
+  #roomOfOrigin(originInstructionId: string, agentSessionId: string): string | null {
+    if (this.#store.getInstruction(originInstructionId) === null) return null;
+    const goal = this.#jobGoalOf(originInstructionId);
+    if (!this.#store.rooms.isRoom(goal)) return null;
+    return this.#store.rooms
+      .listMembers(goal)
+      .some((member) => member.agentSessionId === agentSessionId)
+      ? goal
+      : null;
+  }
+
+  /** The room a task serves, when its job is one. */
+  roomOfTask(taskId: string): string | null {
+    if (this.#store.getTask(taskId) === null) return null;
+    const goal = this.#goalOfTask(taskId);
+    return goal !== null && this.#store.rooms.isRoom(goal) ? goal : null;
+  }
+
+  /** What a room is about for wakeups (AP-D091): the room an event belongs to, if any. */
+  eventRoom(event: AgentEvent): string | null {
+    switch (event.type) {
+      case "job.message":
+        return typeof event.data.room === "string" ? event.data.room : null;
+      case "instruction.created":
+        return this.#store.rooms.isRoom(event.subjectId) ? event.subjectId : null;
+      case "task.created":
+      case "task.updated":
+        return this.roomOfTask(event.subjectId);
+      case "review.submitted":
+      case "artifact.published":
+        return event.correlationId === null ? null : this.roomOfTask(event.correlationId);
+      case "handoff.requested":
+      case "handoff.updated":
+      case "handoff.resolved":
+      case "handoff.cancelled": {
+        const goal = this.#store.getHandoff(event.subjectId)?.jobGoalId ?? null;
+        return goal !== null && this.#store.rooms.isRoom(goal) ? goal : null;
+      }
+      default:
+        return null;
+    }
+  }
+
+  /**
+   * The person opens a room with a button (AP-D087): their words become the job's goal. Naru then
+   * calls the first worker in (`callRoomAgent`). From the project place, an orchestrator's
+   * suggestion carries the person's words over unchanged.
+   */
+  openRoom(
+    context: CommandContext,
+    input: { readonly projectId: string; readonly verbatim: string; readonly fromTalkId?: string },
+  ): Room {
+    this.#requireHuman(context.actor);
+    return this.#command(
+      context,
+      "room.open",
+      input,
+      "room",
+      (events) => {
+        this.#requireProject(input.projectId);
+        let verbatim = input.verbatim;
+        if (input.fromTalkId !== undefined) {
+          const word = this.#store.rooms.getTalk(input.fromTalkId);
+          if (
+            word === null ||
+            word.roomId !== null ||
+            word.authorAgentSessionId !== null ||
+            word.projectId !== input.projectId
+          ) {
+            throw notFound("words in this project's place");
+          }
+          verbatim = word.text;
+        }
+        const goal = this.#instruction({
+          scope: { kind: "project", projectId: input.projectId },
+          author: { kind: "human" },
+          channel: "naru-ui",
+          originUserInstructionId: null,
+          supersedesId: null,
+          verbatim,
+        });
+        this.#store.rooms.insertRoom({
+          id: goal.id,
+          projectId: input.projectId,
+          title: null,
+          stage: null,
+          workerLimit: ROOM_LIMITS.workers,
+          limitAsk: null,
+          stoppedAt: null,
+          createdAt: goal.createdAt,
+        });
+        events.push(instructionCreated(goal));
+        return goal.id;
+      },
+      (id) => this.#requireRoom(id),
+    );
+  }
+
+  /**
+   * Calls an agent into a room (AP-D089): the person's first worker, or one a room's worker calls,
+   * in its own project or another. Workers and specialists past the room's limit are refused and
+   * the ask waits for the person (AP-D091); reviewers do not count.
+   */
+  callRoomAgent(
+    context: CommandContext,
+    input: {
+      readonly roomId?: string;
+      readonly projectId: string;
+      readonly role: "worker" | "reviewer" | "specialist";
+      readonly runtime: "claude" | "codex";
+      readonly taskId?: string;
+      readonly roleLine?: string;
+      readonly why?: string;
+    },
+  ): AgentSession {
+    const caller = this.#roomActor(context.actor);
+    const roomId = input.roomId ?? (caller === null ? null : this.#openRoomOf(caller.id));
+    if (roomId === null) {
+      throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Name the room (its job id).");
+    }
+    const room = this.#requireRoom(roomId);
+    this.#requireOpenRoom(room);
+    if (caller !== null) {
+      this.#requireMember(room, caller);
+      this.#authorize(context.actor, "agent.spawn", caller.projectId);
+    }
+    if (input.role !== "reviewer" && !this.commandRecorded(context.actor, context.idempotencyKey)) {
+      const workers = this.#roomWorkers(room).length;
+      if (workers >= room.workerLimit) {
+        if (caller !== null) this.#askForWorker(context, room, caller, input.why ?? input.roleLine);
+        throw new AgentPlatformError(
+          "AGENT_INVALID_STATE",
+          `This room already has ${workers} workers, its limit. Naru asked the person for one ` +
+            "more; you wake when they answer. Until then, go on with the workers here.",
+        );
+      }
+    }
+    return this.#command(
+      context,
+      "room.call",
+      input,
+      "agent_session",
+      (events) => {
+        const place = this.#workPlace(input.projectId, input.role, input.taskId);
+        const now = this.#timestamp();
+        const id = this.#newId();
+        const session: AgentSession = {
+          id,
+          projectId: place.projectId,
+          role: input.role,
+          runtime: input.runtime,
+          runtimeSessionRef: null,
+          parentAgentSessionId: caller?.id ?? null,
+          native: false,
+          observation: "transcript",
+          conversationWriter: "orchestrator",
+          humanHoldSince: null,
+          status: "starting",
+          paneId: null,
+          launchMode: "runner",
+          taskId: place.taskId,
+          workProjectId: place.workProjectId,
+          nameWord: this.#store.freeNameWord(id),
+          ...(input.roleLine === undefined ? {} : { roleLine: input.roleLine }),
+          createdAt: now,
+          updatedAt: now,
+        };
+        this.#store.insertAgentSession(session);
+        events.push({
+          type: "agent_session.registered",
+          projectId: session.projectId,
+          subjectId: session.id,
+          data: { role: session.role, runtime: session.runtime, observation: session.observation },
+        });
+        this.#store.rooms.insertMember(room.id, {
+          agentSessionId: id,
+          calledBy: caller?.id ?? null,
+          joinedAt: now,
+        });
+        this.#addTalk(events, {
+          projectId: room.projectId,
+          room,
+          author: id,
+          to: [TALK_ALL],
+          kind: "joined",
+          text: (input.roleLine ?? input.why ?? "").trim(),
+        });
+        return id;
+      },
+      (id) => this.#requireAgentSession(id),
+    );
+  }
+
+  /** Records a worker's ask past the room's limit for the person (AP-D091). */
+  #askForWorker(
+    context: CommandContext,
+    room: Room,
+    caller: AgentSession,
+    why: string | undefined,
+  ): void {
+    this.#command(
+      { actor: context.actor, idempotencyKey: `${context.idempotencyKey}:limit` },
+      "room.limit_ask",
+      { roomId: room.id },
+      "room",
+      (events) => {
+        const current = this.#requireRoom(room.id);
+        const ask = { by: caller.id, why: (why ?? "").trim(), at: this.#timestamp() };
+        this.#store.rooms.updateRoom({ ...current, limitAsk: ask });
+        this.#addTalk(events, {
+          projectId: room.projectId,
+          room: current,
+          author: caller.id,
+          to: [TALK_PERSON],
+          kind: "note",
+          text: ask.why,
+        });
+        return room.id;
+      },
+      (id) => this.#requireRoom(id),
+    );
+  }
+
+  /** The person answers a worker's ask for one more worker (AP-D091). */
+  answerWorkerLimit(
+    context: CommandContext,
+    input: { readonly roomId: string; readonly allow: boolean },
+  ): Room {
+    this.#requireHuman(context.actor);
+    return this.#command(
+      context,
+      "room.limit_answer",
+      input,
+      "room",
+      (events) => {
+        const room = this.#requireRoom(input.roomId);
+        const ask = room.limitAsk;
+        if (ask === null) throw new AgentPlatformError("AGENT_INVALID_STATE", "Nobody asked.");
+        const next: Room = {
+          ...room,
+          limitAsk: null,
+          workerLimit: input.allow ? room.workerLimit + 1 : room.workerLimit,
+        };
+        this.#store.rooms.updateRoom(next);
+        this.#addTalk(events, {
+          projectId: room.projectId,
+          room: next,
+          author: null,
+          to: [ask.by],
+          kind: "note",
+          text: input.allow
+            ? "The person allowed one more worker in this room. Call it again."
+            : "The person said not to call another worker. Go on with the workers here.",
+        });
+        return room.id;
+      },
+      (id) => this.#requireRoom(id),
+    );
+  }
+
+  /**
+   * Words in a room or a project place (AP-D088), verbatim. They wake whom they are for: agents
+   * named, or everyone in the room for `all`. In a room the project orchestrator's words are its
+   * stepping in (`watch`); in the place it answers the person. Agents' words to agents stop at the
+   * room's limit until the person speaks again (AP-D091).
+   */
+  say(
+    context: CommandContext,
+    input: {
+      readonly roomId: string | null;
+      /** The project place when there is no room: the person names it, an agent's is its own. */
+      readonly projectId?: string;
+      readonly to: readonly string[];
+      readonly text: string;
+      /** An orchestrator suggesting a room for the person's words in the place (AP-D087). */
+      readonly opensFrom?: string;
+    },
+  ): Talk {
+    if (context.actor.kind === "system") {
+      throw new AgentPlatformError("AGENT_ROLE_DENIED", "Naru does not speak in rooms.");
+    }
+    const agent = this.#roomActor(context.actor);
+    if (agent !== null) this.#authorize(context.actor, "job.message", agent.projectId);
+    const text = input.text.trim();
+    if (text === "") throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Words need text.");
+    const lead = agent !== null && isOrchestratorRole(agent.role);
+    if (input.roomId === null) {
+      return this.#sayInPlace(
+        context,
+        agent,
+        input.projectId ?? agent?.projectId ?? null,
+        text,
+        input.opensFrom,
+      );
+    }
+    const room = this.#requireRoom(input.roomId);
+    return this.#command(
+      context,
+      "room.say",
+      input,
+      "talk",
+      (events) => {
+        this.#requireOpenRoom(room);
+        const members = this.#store.rooms
+          .listMembers(room.id)
+          .map((member) => member.agentSessionId);
+        const watchers = this.#roomWatchers(room, members);
+        if (
+          agent !== null &&
+          !members.includes(agent.id) &&
+          !(lead && watchers.includes(agent.id))
+        ) {
+          throw new AgentPlatformError("AGENT_SCOPE_DENIED", "You are not in this room.");
+        }
+        const to = this.#roomRecipients(input.to, [...members, ...watchers], agent === null);
+        if (
+          agent !== null &&
+          !lead &&
+          !to.includes(TALK_PERSON) &&
+          this.#store.rooms.countExchanges(room.id) >= ROOM_LIMITS.exchanges
+        ) {
+          throw new AgentPlatformError(
+            "AGENT_INVALID_STATE",
+            `Agents said ${ROOM_LIMITS.exchanges} things to each other here since the person last ` +
+              "spoke, the room's limit. Tell the person where it stands (to: person) and wait.",
+          );
+        }
+        if (agent === null && room.stoppedAt !== null) {
+          this.#store.rooms.updateRoom({ ...room, stoppedAt: null });
+        }
+        return this.#addTalk(events, {
+          projectId: room.projectId,
+          room,
+          author: agent?.id ?? null,
+          to,
+          kind: lead ? "watch" : "say",
+          text,
+        }).id;
+      },
+      (id) => this.#store.rooms.getTalk(id)!,
+    );
+  }
+
+  #sayInPlace(
+    context: CommandContext,
+    agent: AgentSession | null,
+    projectId: string | null,
+    text: string,
+    opensFrom: string | undefined,
+  ): Talk {
+    if (projectId === null) {
+      throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Name the room or the project.");
+    }
+    if (agent !== null && agent.role !== "project-orchestrator") {
+      throw new AgentPlatformError(
+        "AGENT_ROLE_DENIED",
+        "Only the project orchestrator answers in the project place; say it in your room.",
+      );
+    }
+    return this.#command(
+      context,
+      "place.say",
+      { projectId, text, opensFrom },
+      "talk",
+      (events) => {
+        this.#requireProject(projectId);
+        if (opensFrom !== undefined) {
+          const word = this.#store.rooms.getTalk(opensFrom);
+          if (
+            word === null ||
+            word.roomId !== null ||
+            word.authorAgentSessionId !== null ||
+            word.projectId !== projectId
+          ) {
+            throw notFound("the person's words in this place");
+          }
+        }
+        if (agent !== null) {
+          return this.#addTalk(events, {
+            projectId,
+            room: null,
+            author: agent.id,
+            to: [TALK_PERSON],
+            kind: "say",
+            text,
+            opensFrom: opensFrom ?? null,
+          }).id;
+        }
+        const lead = this.leadProjectOrchestrator(projectId);
+        if (lead === null || lead.retiredAt) {
+          throw new AgentPlatformError("AGENT_INVALID_STATE", "The project has no orchestrator.");
+        }
+        return this.#addTalk(events, {
+          projectId,
+          room: null,
+          author: null,
+          to: [lead.id],
+          kind: "say",
+          text,
+        }).id;
+      },
+      (id) => this.#store.rooms.getTalk(id)!,
+    );
+  }
+
+  /**
+   * A worker names its room in a few words and says which stage it is in (AP-D087, AP-D088):
+   * talking, writing the document, or building. Without a stage Naru reads it from the record.
+   */
+  setRoomTitle(
+    context: CommandContext,
+    input: { readonly roomId?: string; readonly title?: string; readonly stage?: RoomStage },
+  ): Room {
+    const agent = this.#roomActor(context.actor);
+    const roomId = input.roomId ?? (agent === null ? null : this.#openRoomOf(agent.id));
+    if (roomId === null) throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Name the room.");
+    const room = this.#requireRoom(roomId);
+    if (agent !== null) this.#requireMember(room, agent);
+    const title =
+      input.title === undefined
+        ? undefined
+        : input.title.replace(/\s+/gu, " ").trim().slice(0, ROOM_LIMITS.titleCharacters);
+    if (title === "" || (title === undefined && input.stage === undefined)) {
+      throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Give a title or a stage.");
+    }
+    return this.#command(
+      context,
+      "room.title",
+      input,
+      "room",
+      () => {
+        const current = this.#requireRoom(room.id);
+        this.#store.rooms.updateRoom({
+          ...current,
+          ...(title === undefined ? {} : { title }),
+          ...(input.stage === undefined ? {} : { stage: input.stage }),
+        });
+        return room.id;
+      },
+      (id) => this.#requireRoom(id),
+    );
+  }
+
+  /**
+   * A worker shares a document it wrote with its room (AP-D088): a path inside its work place (its
+   * worktree, else its project). The screen reads the file where it is; sharing the same path again
+   * marks it changed.
+   */
+  shareRoomDocument(
+    context: CommandContext,
+    input: {
+      readonly roomId?: string;
+      readonly workProjectId?: string;
+      readonly path: string;
+      readonly title: string;
+    },
+  ): RoomDocument {
+    const agent = this.#roomActor(context.actor);
+    if (agent === null) {
+      throw new AgentPlatformError("AGENT_ROLE_DENIED", "Workers share their documents.");
+    }
+    const roomId = input.roomId ?? this.#openRoomOf(agent.id);
+    if (roomId === null) throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Name the room.");
+    const room = this.#requireRoom(roomId);
+    this.#requireMember(room, agent);
+    const workProjectId = input.workProjectId ?? agent.workProjectId ?? agent.projectId;
+    if (workProjectId === null || !this.#inAgentProject(agent, workProjectId)) {
+      throw new AgentPlatformError(
+        "AGENT_SCOPE_DENIED",
+        "Share a document from your own work place.",
+      );
+    }
+    const path = input.path.trim().replace(/^\.\/+/u, "");
+    if (path === "" || path.startsWith("/") || path.split(/[\\/]/u).includes("..")) {
+      throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Give a path inside the work place.");
+    }
+    return this.#command(
+      context,
+      "room.document",
+      { ...input, roomId: room.id, workProjectId, path },
+      "room_document",
+      (events) => {
+        this.#requireProject(workProjectId);
+        const now = this.#timestamp();
+        const document = this.#store.rooms.upsertDocument({
+          id: this.#newId(),
+          roomId: room.id,
+          workProjectId,
+          path,
+          title: input.title.trim().slice(0, NARU_AGENT_LIMITS.titleCharacters) || path,
+          byAgentSessionId: agent.id,
+          createdAt: now,
+          updatedAt: now,
+        });
+        this.#addTalk(events, {
+          projectId: room.projectId,
+          room,
+          author: agent.id,
+          to: [TALK_ALL],
+          kind: "note",
+          text: `document:${document.id}`,
+        });
+        return document.id;
+      },
+      (id) => this.#store.rooms.getDocument(id)!,
+    );
+  }
+
+  /**
+   * A worker asks to integrate its task (AP-D090): Naru keeps the commit it asks for. The person
+   * approves on their stream card, the orchestrator of the task's project gives its OK, and the
+   * merge then integrates only that commit. A newer ask replaces an open one.
+   */
+  requestMerge(
+    context: CommandContext,
+    input: { readonly taskId: string; readonly note: string; readonly headCommit: string },
+  ): MergeRequest {
+    const task = this.#requireTask(input.taskId);
+    const agent = this.#authorize(context.actor, "task.merge", task.projectId);
+    const roomId = this.roomOfTask(task.id);
+    if (roomId === null) {
+      throw new AgentPlatformError(
+        "AGENT_INVALID_STATE",
+        "Only a room's tasks ask to merge; outside rooms the orchestrator merges when the gate opens.",
+      );
+    }
+    const room = this.#requireRoom(roomId);
+    if (agent !== null) this.#requireMember(room, agent);
+    if (!/^[0-9a-f]{7,64}$/u.test(input.headCommit)) {
+      throw new AgentPlatformError(
+        "AGENT_INVALID_STATE",
+        "The task branch has no commit to merge.",
+      );
+    }
+    return this.#command(
+      context,
+      "room.merge_request",
+      input,
+      "merge_request",
+      (events) => {
+        this.#requireOpenRoom(room);
+        const now = this.#timestamp();
+        const open = this.#store.rooms.openMergeRequest(task.id);
+        if (open !== null) {
+          this.#store.rooms.updateMergeRequest({ ...open, status: "closed", closedAt: now });
+        }
+        const request: MergeRequest = {
+          id: this.#newId(),
+          taskId: task.id,
+          roomId: room.id,
+          requestedBy: agent?.id ?? "person",
+          headCommit: input.headCommit,
+          note: input.note.trim(),
+          person: null,
+          personAt: null,
+          lead: null,
+          leadBy: null,
+          leadNote: null,
+          leadAt: null,
+          status: "open",
+          createdAt: now,
+          closedAt: null,
+        };
+        this.#store.rooms.insertMergeRequest(request);
+        const lead = this.leadProjectOrchestrator(task.projectId);
+        this.#addTalk(events, {
+          projectId: room.projectId,
+          room,
+          author: agent?.id ?? null,
+          to: [TALK_PERSON, ...(lead === null || lead.retiredAt ? [] : [lead.id])],
+          kind: "note",
+          text: `merge:${request.id}`,
+        });
+        return request.id;
+      },
+      (id) => this.#store.rooms.getMergeRequest(id)!,
+    );
+  }
+
+  /**
+   * An answer to a merge ask (AP-D090): the person's approval, or the orchestrator's OK, given by
+   * the orchestrator of the task's project or by the person in its place. Wakes the worker that
+   * asked.
+   */
+  answerMerge(
+    context: CommandContext,
+    input: {
+      readonly requestId: string;
+      readonly as: "person" | "lead";
+      readonly approve: boolean;
+      readonly note?: string;
+    },
+  ): MergeRequest {
+    const request = this.#store.rooms.getMergeRequest(input.requestId);
+    if (request === null) throw notFound("merge request");
+    const task = this.#requireTask(request.taskId);
+    const agent = this.#roomActor(context.actor);
+    if (agent === null) {
+      this.#requireHuman(context.actor);
+    } else {
+      const lead = this.leadProjectOrchestrator(task.projectId);
+      if (input.as !== "lead" || lead?.id !== agent.id) {
+        throw new AgentPlatformError(
+          "AGENT_ROLE_DENIED",
+          "The orchestrator of the task's project answers a merge ask; the person approves it.",
+        );
+      }
+    }
+    return this.#command(
+      context,
+      "room.merge_answer",
+      input,
+      "merge_request",
+      (events) => {
+        const current = this.#store.rooms.getMergeRequest(request.id)!;
+        if (current.status !== "open") {
+          throw new AgentPlatformError("AGENT_INVALID_STATE", "This merge ask is no longer open.");
+        }
+        const now = this.#timestamp();
+        const next: MergeRequest =
+          input.as === "person"
+            ? { ...current, person: input.approve ? "approved" : "declined", personAt: now }
+            : {
+                ...current,
+                lead: input.approve ? "ok" : "wait",
+                leadBy: agent?.id ?? "person",
+                leadNote: input.note?.trim() || null,
+                leadAt: now,
+              };
+        this.#store.rooms.updateMergeRequest(next);
+        const room = this.#requireRoom(current.roomId);
+        this.#addTalk(events, {
+          projectId: room.projectId,
+          room,
+          author: agent?.id ?? null,
+          to: current.requestedBy === "person" ? [TALK_ALL] : [current.requestedBy],
+          kind: agent === null ? "note" : "watch",
+          text:
+            input.note?.trim() || `merge-${input.as}:${input.approve ? "yes" : "no"}:${current.id}`,
+        });
+        return current.id;
+      },
+      (id) => this.#store.rooms.getMergeRequest(id)!,
+    );
+  }
+
+  /** The commit a room's task may merge must be the one the person approved (AP-D090). */
+  assertMergeHead(taskId: string, headCommit: string): void {
+    if (this.roomOfTask(taskId) === null) return;
+    const request = this.#store.rooms.openMergeRequest(taskId);
+    if (request === null || request.headCommit !== headCommit) {
+      throw new AgentPlatformError(
+        "AGENT_INVALID_STATE",
+        `The task branch is at ${headCommit.slice(0, 12)}, not the commit the person approved. ` +
+          "Ask again with request_merge.",
+      );
+    }
+  }
+
+  /**
+   * The person stops a whole room (AP-D091): what Naru must stop now, and a note in the room. The
+   * runtime stops the agents and their processes; words to an agent start it again.
+   */
+  stopRoom(context: CommandContext, input: { readonly roomId: string }): StopResult {
+    this.#requireHuman(context.actor);
+    const room = this.#requireRoom(input.roomId);
+    const { tasks, delegations } = this.#jobWork(room.id);
+    const agentIds = [...this.#jobAgentIds(tasks, delegations, room.id)];
+    const result = this.#stopTargets(agentIds);
+    this.#command(
+      context,
+      "room.stop",
+      input,
+      "room",
+      (events) => {
+        this.#store.rooms.updateRoom({
+          ...this.#requireRoom(room.id),
+          stoppedAt: this.#timestamp(),
+        });
+        this.#addTalk(events, {
+          projectId: room.projectId,
+          room,
+          author: null,
+          to: [TALK_ALL],
+          kind: "note",
+          text: "stopped",
+        });
+        return room.id;
+      },
+      (id) => this.#requireRoom(id),
+    );
+    return result;
+  }
+
+  /** The person stops a whole project: every agent of it, its orchestrator too (AP-D091). */
+  stopProject(context: CommandContext, input: { readonly projectId: string }): StopResult {
+    this.#requireHuman(context.actor);
+    this.#requireProject(input.projectId);
+    const agentIds = this.#store
+      .listAgentSessions(input.projectId)
+      .filter((agent) => !agent.native)
+      .map((agent) => agent.id);
+    const result = this.#stopTargets(agentIds);
+    this.#command(
+      context,
+      "project.stop",
+      input,
+      "talk",
+      (events) => {
+        for (const room of this.#store.rooms.listRooms(input.projectId)) {
+          if (
+            room.projectId === input.projectId &&
+            room.stoppedAt === null &&
+            !this.#store.getJobState(room.id)?.completedAt
+          ) {
+            this.#store.rooms.updateRoom({ ...room, stoppedAt: this.#timestamp() });
+          }
+        }
+        return this.#addTalk(events, {
+          projectId: input.projectId,
+          room: null,
+          author: null,
+          to: [TALK_ALL],
+          kind: "note",
+          text: "stopped",
+        }).id;
+      },
+      (id) => this.#store.rooms.getTalk(id)!,
+    );
+    return result;
+  }
+
+  #stopTargets(agentIds: readonly string[]): StopResult {
+    const agents = agentIds
+      .map((id) => this.#store.getAgentSession(id))
+      .filter(
+        (agent): agent is AgentSession =>
+          agent !== null &&
+          !agent.retiredAt &&
+          !agent.native &&
+          !RETIRABLE_AGENT_STATUSES.has(agent.status),
+      );
+    const ids = new Set(agents.map((agent) => agent.id));
+    const processes = this.#store
+      .listSharedProcesses({})
+      .filter(
+        (process) =>
+          process.agentSessionId !== null &&
+          ids.has(process.agentSessionId) &&
+          !RETIRABLE_PROCESS_STATUSES.has(process.status) &&
+          !this.isNaruProcess(process.id),
+      );
+    return {
+      agentSessionIds: agents.map((agent) => agent.id),
+      processIds: processes.map((process) => process.id),
+    };
+  }
+
+  /** A room as its agents read it (`read_room`): names instead of ids, the last words verbatim. */
+  readRoom(actor: Actor, roomId: string | null, limit = 60): RoomRead {
+    const agent = this.#roomActor(actor);
+    const id = roomId ?? (agent === null ? null : this.#openRoomOf(agent.id));
+    if (id === null) throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Name the room.");
+    const view = this.getRoomView(HUMAN_ACTOR, id, limit);
+    if (agent !== null) {
+      const inRoom =
+        view.members.some((member) => member.agentSessionId === agent.id) ||
+        view.watcherAgentSessionIds.includes(agent.id);
+      if (!inRoom) throw new AgentPlatformError("AGENT_SCOPE_DENIED", "You are not in this room.");
+    }
+    const names = new Map(view.agents.map((each) => [each.id, this.#agentName(each)]));
+    const name = (who: string) =>
+      who === TALK_PERSON || who === TALK_ALL ? who : (names.get(who) ?? who);
+    return {
+      room: {
+        id: view.room.id,
+        title: roomTitle(view.room, view.goal),
+        project: this.#projectName(view.room.projectId),
+        projectId: view.room.projectId,
+        stage: view.stage,
+        stopped: view.room.stoppedAt !== null,
+        completed: view.completedAt !== null,
+      },
+      goal: view.goal.verbatim ?? "",
+      members: view.members.map((member) => {
+        const each = view.agents.find((item) => item.id === member.agentSessionId);
+        return {
+          name: name(member.agentSessionId),
+          role: each?.role ?? "worker",
+          project: each?.projectId == null ? null : this.#projectName(each.projectId),
+          status: each?.status ?? "unknown",
+          roleLine: each?.roleLine ?? null,
+        };
+      }),
+      watchers: view.watcherAgentSessionIds.map(name),
+      talk: view.talk.map((talk) => ({
+        id: talk.id,
+        from: talk.authorAgentSessionId === null ? TALK_PERSON : name(talk.authorAgentSessionId),
+        to: talk.to.map(name),
+        kind: talk.kind,
+        text: talk.text,
+        at: talk.createdAt,
+      })),
+      earlier: view.earlier,
+      tasks: view.tasks.map((item) => ({
+        id: item.task.id,
+        title: item.task.title,
+        status: item.task.status,
+        assignee:
+          item.task.assigneeAgentSessionId === null ? null : name(item.task.assigneeAgentSessionId),
+        workProjectId: item.workProjectId,
+      })),
+      documents: view.documents.map((document) => ({
+        id: document.id,
+        title: document.title,
+        path: document.path,
+        workProjectId: document.workProjectId,
+      })),
+      mergeRequests: view.mergeRequests
+        .filter((request) => request.status === "open")
+        .map((request) => ({
+          id: request.id,
+          taskId: request.taskId,
+          headCommit: request.headCommit,
+          person: request.person,
+          lead: request.lead,
+        })),
+      exchanges: view.exchanges,
+      limits: {
+        exchanges: ROOM_LIMITS.exchanges,
+        workers: view.room.workerLimit,
+      },
+    };
+  }
+
+  /** One room with what its screen and its stream card need (AP-D092). */
+  getRoomView(actor: Actor, roomId: string, talkLimit?: number): RoomView {
+    this.#requireHuman(actor);
+    const room = this.#requireRoom(roomId);
+    const { goal, tasks, delegations } = this.#jobWork(room.id);
+    const members = this.#store.rooms.listMembers(room.id);
+    const memberIds = members.map((member) => member.agentSessionId);
+    const watchers = this.#roomWatchers(room, memberIds);
+    const agentIds = new Set([
+      ...memberIds,
+      ...this.#jobAgentIds(tasks, delegations, room.id),
+      ...watchers,
+    ]);
+    const { talk, earlier } = this.#store.rooms.listRoomTalk(room.id, talkLimit);
+    for (const each of talk) {
+      if (each.authorAgentSessionId !== null) agentIds.add(each.authorAgentSessionId);
+    }
+    const worktrees = this.#store.listTaskWorktrees(tasks.map((task) => task.id));
+    const documents = this.#store.rooms.listDocuments([room.id]);
+    return {
+      room,
+      goal,
+      completedAt: this.#store.getJobState(room.id)?.completedAt ?? null,
+      // What its worker said, else the record: a worktree is building, a document is planning.
+      stage: room.stage ?? (worktrees.length > 0 ? "build" : documents.length > 0 ? "doc" : "talk"),
+      members,
+      agents: [...agentIds]
+        .map((id) => this.#store.getAgentSession(id))
+        .filter((agent): agent is AgentSession => agent !== null),
+      watcherAgentSessionIds: watchers,
+      talk,
+      earlier,
+      tasks: tasks.map((task) => ({
+        task,
+        workProjectId:
+          worktrees.filter((worktree) => worktree.taskId === task.id).at(-1)?.projectId ?? null,
+      })),
+      documents,
+      mergeRequests: this.#store.rooms.listMergeRequests(room.id),
+      handoffs: this.#store.listJobHandoffs(room.id),
+      exchanges: this.#store.rooms.countExchanges(room.id),
+    };
+  }
+
+  /** Open rooms (and those completed in the last day) for the stream, each with its last words. */
+  listRoomViews(actor: Actor, talkLimit = 40): RoomView[] {
+    this.#requireHuman(actor);
+    const dayAgo = new Date(this.#now().getTime() - 86_400_000).toISOString();
+    return this.#store.rooms
+      .listRooms(null)
+      .filter((room) => {
+        const completedAt = this.#store.getJobState(room.id)?.completedAt;
+        return !completedAt || completedAt >= dayAgo;
+      })
+      .map((room) => this.getRoomView(actor, room.id, talkLimit));
+  }
+
+  /** A project's place (AP-D092): talk with its orchestrator, its rooms, documents and steps in. */
+  getProjectPlace(actor: Actor, projectId: string): ProjectPlaceView {
+    this.#requireHuman(actor);
+    this.#requireProject(projectId);
+    const lead = this.leadProjectOrchestrator(projectId);
+    const rooms = this.#store.rooms.listRooms(projectId);
+    const orchestrators = this.#store
+      .listAgentSessions(projectId)
+      .filter((agent) => agent.role === "project-orchestrator")
+      .map((agent) => agent.id);
+    return {
+      projectId,
+      lead,
+      talk: this.#store.rooms.listPlaceTalk(projectId, 100),
+      rooms: rooms.map((room) => ({
+        id: room.id,
+        projectId: room.projectId,
+        title: roomTitle(room, this.#store.getInstruction(room.id)),
+        completedAt: this.#store.getJobState(room.id)?.completedAt ?? null,
+        stoppedAt: room.stoppedAt,
+      })),
+      documents: this.#store.rooms.listDocuments(rooms.map((room) => room.id)),
+      interventions: this.#store.rooms.listInterventions(orchestrators, 20),
+    };
+  }
+
+  /**
+   * The words a wakeup carries for an agent (AP-D088): room words addressed to it, verbatim, and
+   * the person's first words of a room it was called into. References stay in the event lines.
+   */
+  roomWakeLines(actor: Actor, agentSessionId: string, events: readonly AgentEvent[]): string[] {
+    if (actor.kind !== "system") return [];
+    const lines: string[] = [];
+    let left: number = ROOM_LIMITS.wakeCharacters;
+    const push = (line: string) => {
+      if (left <= 0) return;
+      const kept = line.length > left ? `${line.slice(0, left)}… (read_room for the rest)` : line;
+      left -= line.length;
+      lines.push(kept);
+    };
+    const seen = new Set<string>();
+    for (const event of events) {
+      if (event.type === "instruction.created" && this.#store.rooms.isRoom(event.subjectId)) {
+        const room = this.#store.rooms.getRoom(event.subjectId)!;
+        if (
+          !this.#store.rooms
+            .listMembers(room.id)
+            .some((member) => member.agentSessionId === agentSessionId)
+        ) {
+          continue;
+        }
+        const goal = this.#store.getInstruction(room.id);
+        push(
+          `The person opened room "${roomTitle(room, goal)}" (job ${room.id}) and you are its ` +
+            `worker. Their words:\n${goal?.verbatim ?? ""}`,
+        );
+        continue;
+      }
+      if (event.type !== "job.message" || typeof event.data.talk !== "string") continue;
+      if (seen.has(event.data.talk)) continue;
+      seen.add(event.data.talk);
+      const talk = this.#store.rooms.getTalk(event.data.talk);
+      if (talk === null || !this.#talkWakes(talk, agentSessionId)) continue;
+      const room = talk.roomId === null ? null : this.#store.rooms.getRoom(talk.roomId);
+      const from =
+        talk.authorAgentSessionId === null
+          ? "The person"
+          : this.#agentNameById(talk.authorAgentSessionId);
+      const to = talk.to
+        .map((who) => (who === TALK_PERSON || who === TALK_ALL ? who : this.#agentNameById(who)))
+        .join(", ");
+      const where =
+        room === null
+          ? "your project's place"
+          : `room "${roomTitle(room, this.#store.getInstruction(room.id))}" (job ${room.id})`;
+      push(`${from} → ${to} in ${where}:\n${this.#talkText(talk)}`);
+    }
+    return lines;
+  }
+
+  /** Whether a room's or place's words wake an agent: named in them, or in the room for `all`. */
+  #talkWakes(talk: Talk, agentSessionId: string): boolean {
+    if (talk.kind === "joined" || talk.authorAgentSessionId === agentSessionId) return false;
+    if (talk.to.includes(agentSessionId)) return true;
+    return (
+      talk.to.includes(TALK_ALL) &&
+      talk.kind === "say" &&
+      talk.roomId !== null &&
+      this.#store.rooms
+        .listMembers(talk.roomId)
+        .some((member) => member.agentSessionId === agentSessionId)
+    );
+  }
+
+  /** What Naru's notes mean, for an agent that wakes to one. */
+  #talkText(talk: Talk): string {
+    if (talk.kind !== "note") return talk.text;
+    const merge = /^merge:(.+)$/u.exec(talk.text);
+    if (merge !== null) {
+      const request = this.#store.rooms.getMergeRequest(merge[1]!);
+      return request === null
+        ? "A merge was asked."
+        : `Asks to merge task ${request.taskId} at ${request.headCommit.slice(0, 12)}: ${request.note}\n` +
+            "As the orchestrator, check overlaps and order with other rooms, then answer_merge.";
+    }
+    const answer = /^merge-(person|lead):(yes|no):(.+)$/u.exec(talk.text);
+    if (answer !== null) {
+      const who =
+        answer[1] === "person" ? "The person" : "The orchestrator (answered by the person)";
+      return `${who} ${answer[2] === "yes" ? "said yes to" : "held back"} your merge ask ${answer[3]}.`;
+    }
+    return talk.text;
+  }
+
+  #agentName(agent: AgentSession): string {
+    return agent.nameWord ?? agent.id.slice(0, 8);
+  }
+
+  #agentNameById(agentSessionId: string): string {
+    const agent = this.#store.getAgentSession(agentSessionId);
+    return agent === null ? agentSessionId.slice(0, 8) : this.#agentName(agent);
+  }
+
+  #projectName(projectId: string): string {
+    return (
+      this.#store.listProjects().find((project) => project.id === projectId)?.name ?? projectId
+    );
+  }
+
+  /**
+   * Who words in a room go to (AP-D088): `person`, `all`, or agents in it (members and the
+   * orchestrators watching) by id, word or `project-word`. The person cannot address themselves.
+   */
+  #roomRecipients(refs: readonly string[], inRoom: readonly string[], byPerson: boolean): string[] {
+    const agents = [...new Set(inRoom)]
+      .map((id) => this.#store.getAgentSession(id))
+      .filter((agent): agent is AgentSession => agent !== null && !agent.retiredAt);
+    const to: string[] = [];
+    for (const raw of refs) {
+      const ref = raw.trim();
+      const lower = ref.toLowerCase();
+      if (lower === TALK_PERSON || lower === "사람" || lower === "나") {
+        if (byPerson)
+          throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Name whom the words are for.");
+        to.push(TALK_PERSON);
+        continue;
+      }
+      if (lower === TALK_ALL || lower === "모두") {
+        to.push(TALK_ALL);
+        continue;
+      }
+      const word = agentNameWordOf(ref).toLowerCase();
+      const agent = agents.find(
+        (each) => each.id === ref || (each.nameWord ?? "").toLowerCase() === word,
+      );
+      if (agent === undefined) {
+        throw new AgentPlatformError(
+          "AGENT_INVALID_REFERENCE",
+          `Not in this room: ${ref}. In it: ${agents.map((each) => this.#agentName(each)).join(", ") || "nobody"}.`,
+        );
+      }
+      to.push(agent.id);
+    }
+    return [...new Set(to)];
+  }
+
+  /** The orchestrators that watch a room: its project's lead and every member project's lead. */
+  #roomWatchers(room: Room, memberIds: readonly string[]): string[] {
+    const projects = new Set([room.projectId]);
+    for (const id of memberIds) {
+      const projectId = this.#store.getAgentSession(id)?.projectId;
+      if (projectId) projects.add(projectId);
+    }
+    return [...projects]
+      .map((projectId) => this.leadProjectOrchestrator(projectId))
+      .filter((lead): lead is AgentSession => lead !== null && !lead.retiredAt)
+      .map((lead) => lead.id);
+  }
+
+  /** Workers and specialists in a room now (reviewers do not count, AP-D091). */
+  #roomWorkers(room: Room): AgentSession[] {
+    return this.#store.rooms
+      .listMembers(room.id)
+      .map((member) => this.#store.getAgentSession(member.agentSessionId))
+      .filter(
+        (agent): agent is AgentSession =>
+          agent !== null &&
+          !agent.retiredAt &&
+          (agent.role === "worker" || agent.role === "specialist"),
+      );
+  }
+
+  /** Adds a line of talk and its event, one per project that has someone in it (AP-D088). */
+  #addTalk(
+    events: EventDraft[],
+    input: {
+      readonly projectId: string;
+      readonly room: Room | null;
+      readonly author: string | null;
+      readonly to: readonly string[];
+      readonly kind: TalkKind;
+      readonly text: string;
+      readonly opensFrom?: string | null;
+    },
+  ): Talk {
+    const talk: Talk = {
+      id: this.#newId(),
+      projectId: input.projectId,
+      roomId: input.room?.id ?? null,
+      authorAgentSessionId: input.author,
+      to: [...input.to],
+      kind: input.kind,
+      text: input.text,
+      opensFrom: input.opensFrom ?? null,
+      createdAt: this.#timestamp(),
+    };
+    this.#store.rooms.insertTalk(talk);
+    // Agents read only their own project's events, so a room with another project's worker leaves
+    // the event in both; each project's orchestrator watches its own copy.
+    const projects = new Set([input.projectId]);
+    const people = [
+      ...(input.room === null
+        ? []
+        : this.#store.rooms.listMembers(input.room.id).map((member) => member.agentSessionId)),
+      ...(input.author === null ? [] : [input.author]),
+      ...input.to,
+    ];
+    for (const id of people) {
+      if (id === TALK_PERSON || id === TALK_ALL) continue;
+      const projectId = this.#store.getAgentSession(id)?.projectId;
+      if (projectId) projects.add(projectId);
+    }
+    for (const projectId of projects) {
+      events.push({
+        type: "job.message",
+        projectId,
+        subjectId: input.room?.id ?? talk.id,
+        correlationId: talk.id,
+        data: { room: input.room?.id ?? null, talk: talk.id, kind: talk.kind },
+      });
+    }
+    return talk;
+  }
+
+  #requireRoom(roomId: string): Room {
+    const room = this.#store.rooms.getRoom(roomId);
+    if (room === null) throw notFound("room");
+    return room;
+  }
+
+  #requireOpenRoom(room: Room): void {
+    if (this.#store.getJobState(room.id)?.completedAt) {
+      throw new AgentPlatformError("AGENT_INVALID_STATE", "The person completed this room.");
+    }
+  }
+
+  #requireMember(room: Room, agent: AgentSession): void {
+    if (
+      !this.#store.rooms.listMembers(room.id).some((member) => member.agentSessionId === agent.id)
+    ) {
+      throw new AgentPlatformError("AGENT_SCOPE_DENIED", "You are not in this room.");
+    }
+  }
+
+  /** The acting agent, or null for the person (and Naru). */
+  #roomActor(actor: Actor): AgentSession | null {
+    if (actor.kind !== "agent") return null;
+    const agent = this.#requireAgentSession(actor.agentSessionId);
+    if (agent.status === "stopped" || agent.status === "failed" || agent.retiredAt) {
+      throw new AgentPlatformError("AGENT_SCOPE_DENIED", "The agent session is no longer active.");
+    }
+    return agent;
+  }
+
+  /** What a room's worker may do besides its role's commands, in its own room (AP-D089). */
+  #roomGrants(agent: AgentSession, command: AgentCommandName): boolean {
+    return (
+      (agent.role === "worker" || agent.role === "specialist") &&
+      ROOM_WORKER_COMMANDS.has(command) &&
+      this.#openRoomOf(agent.id) !== null
+    );
+  }
+
   // Events ---------------------------------------------------------------------------------------
 
   /**
@@ -4728,8 +6110,14 @@ export class AgentPlatformCore {
         const scope = this.#store.getInstruction(event.subjectId)?.scope;
         if (scope?.kind === "agent") return scope.agentSessionId === agentSessionId;
         if (scope?.kind === "task") return assignedTo(scope.taskId);
-        // A project's instructions go to its orchestrator, global ones to the main orchestrator.
+        // A project's instructions go to its orchestrator, global ones to the main orchestrator. A
+        // room's goal goes to its workers (AP-D088).
         if (scope?.kind === "project") {
+          if (this.#store.rooms.isRoom(event.subjectId)) {
+            return this.#store.rooms
+              .listMembers(event.subjectId)
+              .some((member) => member.agentSessionId === agentSessionId);
+          }
           return this.leadProjectOrchestrator(scope.projectId)?.id === agentSessionId;
         }
         const agent = this.#store.getAgentSession(agentSessionId);
@@ -4746,6 +6134,12 @@ export class AgentPlatformCore {
       case "handoff.cancelled": {
         const requester = this.#store.getHandoff(event.subjectId)?.requestedBy;
         return requester?.kind === "agent" && requester.agentSessionId === agentSessionId;
+      }
+      // Words in a room or a project place wake whom they are for (AP-D088).
+      case "job.message": {
+        if (typeof event.data.talk !== "string") return false;
+        const talk = this.#store.rooms.getTalk(event.data.talk);
+        return talk !== null && this.#talkWakes(talk, agentSessionId);
       }
       case "agent_session.hold_released":
         return event.subjectId === agentSessionId;
@@ -4897,7 +6291,7 @@ export class AgentPlatformCore {
     if (agent.status === "stopped" || agent.status === "failed") {
       throw new AgentPlatformError("AGENT_SCOPE_DENIED", "The agent session is no longer active.");
     }
-    if (!AGENT_ROLE_COMMANDS[agent.role].includes(command)) {
+    if (!AGENT_ROLE_COMMANDS[agent.role].includes(command) && !this.#roomGrants(agent, command)) {
       throw new AgentPlatformError("AGENT_ROLE_DENIED", `Role ${agent.role} cannot ${command}.`);
     }
     // The main orchestrator is global; every other role is confined to its own project.
@@ -4981,7 +6375,10 @@ export class AgentPlatformCore {
   ): AgentSession | null {
     if (actor.kind !== "agent") return null;
     const agent = this.#requireAgentSession(actor.agentSessionId);
-    if (AGENT_ROLE_COMMANDS[agent.role].includes("task.update")) {
+    if (
+      AGENT_ROLE_COMMANDS[agent.role].includes("task.update") ||
+      this.#roomGrants(agent, "task.update")
+    ) {
       return this.#authorize(actor, "task.update", task.projectId);
     }
     this.#authorize(actor, "task.update_own_status", task.projectId);

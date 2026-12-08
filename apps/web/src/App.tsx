@@ -115,6 +115,8 @@ const WorkspaceScreen = lazy(async () => {
 
 /** The new screen (시안 C), chosen per device while it is tried out; it loads only when chosen. */
 const NextApp = lazy(() => import("./NextApp"));
+/** The stream and rooms (시안 D, AP-D092), chosen the same way. */
+const StreamApp = lazy(() => import("./StreamApp"));
 
 type SidebarFocusTarget = "close" | "project-form" | "selected-action";
 
@@ -1280,6 +1282,38 @@ export default function App(): React.JSX.Element {
     return <LoginScreen api={api} notice={signedOutNotice} onSignedIn={signedIn} />;
   }
 
+  if (screenChoice === "d" && agentsAvailable && selectedProject) {
+    return (
+      <div
+        className="app-shell"
+        data-connection-state={connectionStatus.state}
+        data-surface-role={connectionStatus.surfaceRole ?? "none"}
+      >
+        <Suspense
+          fallback={
+            <div className="inline-loading">
+              <span /> 줄기를 여는 중…
+            </div>
+          }
+        >
+          <StreamApp
+            api={api}
+            projects={projects}
+            currentProjectId={selectedProject.id}
+            mutationAllowed={mutationAllowed}
+            onTakeControl={() => connection?.takeControl(workspace?.activePaneId ?? undefined)}
+            terminal={{ connection, connectionStatus, screenReaderMode }}
+            onOpenPane={(paneId, projectId) => {
+              setScreenChoice("old");
+              void openAgentPane(paneId, projectId);
+            }}
+            onLeave={() => setScreenChoice("old")}
+            onOpenNext={() => setScreenChoice("next")}
+          />
+        </Suspense>
+      </div>
+    );
+  }
   if (screenChoice === "next" && agentsAvailable && selectedProject) {
     return (
       <div
@@ -1367,6 +1401,16 @@ export default function App(): React.JSX.Element {
               onClick={() => setScreenChoice("next")}
             >
               새 화면
+            </button>
+          )}
+          {newWorkspaceUi && selectedProject && (
+            <button
+              className="quiet-button next-screen-button"
+              type="button"
+              title="줄기와 방 화면(시안 D)으로 바꿉니다. 왼쪽 아래에서 언제든 돌아올 수 있습니다."
+              onClick={() => setScreenChoice("d")}
+            >
+              줄기 화면
             </button>
           )}
           <ConnectionBadge snapshot={connectionStatus} />

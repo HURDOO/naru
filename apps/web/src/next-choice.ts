@@ -1,7 +1,10 @@
 import type { SeenWords } from "./next-model";
 
-/** Which screen this device uses: the old one, or the new screen (시안 C) while it is tried out. */
-export type ScreenChoice = "old" | "next";
+/**
+ * Which screen this device uses: the old one, the new screen (시안 C), or the stream and rooms
+ * (시안 D, AP-D092) while they are tried out.
+ */
+export type ScreenChoice = "old" | "next" | "d";
 
 export const SCREEN_CHOICE_KEY = "naru.screen";
 
@@ -15,7 +18,7 @@ export function readScreenChoice(
   storage: Pick<Storage, "getItem" | "setItem"> | null,
 ): ScreenChoice {
   const asked = new URLSearchParams(search).get("ui");
-  if (asked === "next" || asked === "old") {
+  if (asked === "next" || asked === "old" || asked === "d") {
     try {
       storage?.setItem(SCREEN_CHOICE_KEY, asked);
     } catch {
@@ -24,7 +27,8 @@ export function readScreenChoice(
     return asked;
   }
   try {
-    return storage?.getItem(SCREEN_CHOICE_KEY) === "next" ? "next" : "old";
+    const stored = storage?.getItem(SCREEN_CHOICE_KEY);
+    return stored === "next" || stored === "d" ? stored : "old";
   } catch {
     return "old";
   }

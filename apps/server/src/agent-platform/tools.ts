@@ -29,6 +29,8 @@ import {
   type WorkPreview,
   type WorkDraft,
 } from "@naru/contracts/naru-agent/v1";
+import { TALK_ALL, TALK_PERSON } from "@naru/contracts/naru-agent/v1/room";
+import type { RoomWorkPlace } from "../agent-runtime/workspace.js";
 import {
   AgentPlatformError,
   type AgentPlatformCore,
@@ -67,6 +69,11 @@ export interface AgentToolRuntime {
       },
     ): Promise<AgentSession>;
     interrupt(actor: Actor, agentSessionId: string): AgentRuntimeState;
+    /** Calls an agent into the caller's room and starts it (AP-D089). */
+    call?(
+      context: CommandContext,
+      input: Parameters<AgentPlatformCore["callRoomAgent"]>[1],
+    ): Promise<AgentSession>;
   };
   /** Worktrees, view Panes and merge (AP-D004 L5/L6, AP-D016). */
   readonly workspace?: {
@@ -89,6 +96,13 @@ export interface AgentToolRuntime {
       projectId: string | null,
       attachments: readonly HandoffAttachment[],
     ): Promise<void>;
+    /** A room's merge ask at the branch's commit now (AP-D090). */
+    requestMerge?(
+      context: CommandContext,
+      input: { readonly taskId: string; readonly note: string },
+    ): Promise<unknown>;
+    /** What a room's work places changed (AP-D092). */
+    roomChanges?(places: readonly RoomWorkPlace[]): Promise<unknown>;
   };
   /** Work places' drafts (AP-D078, AP-D079): a request's version and named alternatives. */
   readonly drafts?: {
@@ -1144,14 +1158,185 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
           "person and other agents see it beside its name.",
       ),
     }),
-    (core, context, input, runtime) =>
-      requireRuntime(runtime, "agents").spawn(context, {
+    (core, context, input, runtime) => {
+      // A room's worker calls its peers into its room instead (AP-D089).
+      const agents = requireRuntime(runtime, "agents");
+      if (input.role !== "project-orchestrator" && core.agentRoom(context.actor) !== null) {
+        if (agents.call === undefined) throw runtimeUnavailable();
+        return agents.call(context, {
+          projectId: input.project_id ?? ownProject(core, context.actor, undefined),
+          role: input.role,
+          runtime: input.runtime,
+          ...(input.task_id === undefined ? {} : { taskId: input.task_id }),
+          ...(input.role_line === undefined ? {} : { roleLine: input.role_line }),
+        });
+      }
+      return agents.spawn(context, {
         projectId: ownProject(core, context.actor, input.project_id),
         role: input.role,
         runtime: input.runtime,
         ...(input.task_id === undefined ? {} : { taskId: input.task_id }),
         ...(input.role_line === undefined ? {} : { roleLine: input.role_line }),
+      });
+    },
+  ),
+  // Rooms (AP-D087~D091) ------------------------------------------------------------------------
+  writeTool(
+    "say",
+    "Say something in your room (the job the person opened with you), or, as a project " +
+      "orchestrator, answer the person in your project's place (leave room_id out). Name whom it " +
+      "is for in `to`: `person`, `all` (everyone in the room) or agents by name word. Words wake " +
+      "only whom they are for, and everyone in the room sees them, the person too. Write to the " +
+      "person as in a direct conversation, in their language: first paragraph the point. Words " +
+      "between agents stop after a limit until the person speaks; then tell the person.",
+    z.strictObject({
+      room_id: Id.optional().describe("The room (its job id). Leave out for your project's place."),
+      to: z
+        .array(z.string().trim().min(1).max(80))
+        .min(1)
+        .max(12)
+        .describe(`Whom it is for: "${TALK_PERSON}", "${TALK_ALL}" or agents' name words.`),
+      text: Text(NARU_AGENT_LIMITS.instructionCharacters),
+      opens_room_from: Id.optional().describe(
+        "Orchestrator only, in the place: the id of the person's words that belong in a room of " +
+          "their own (a new feature or a plan). The person gets a button to open it with them.",
+      ),
+    }),
+    (core, context, input) =>
+      core.say(context, {
+        roomId:
+          input.room_id ??
+          (core.isOrchestrator(context.actor) ? null : core.agentRoom(context.actor)),
+        to: input.to,
+        text: input.text,
+        ...(input.opens_room_from === undefined ? {} : { opensFrom: input.opens_room_from }),
       }),
+  ),
+  readTool(
+    "read_room",
+    "Read a room: the person's first words, who is in it (members and the orchestrators " +
+      "watching), the last words verbatim with who said them to whom, its tasks, shared " +
+      "documents, open merge asks and how many words agents exchanged since the person last spoke.",
+    z.strictObject({
+      room_id: Id.optional().describe("The room (its job id); yours when left out."),
+    }),
+    (core, actor, input) => core.readRoom(actor, input.room_id ?? null),
+  ),
+  writeTool(
+    "call_worker",
+    "Call another agent into your room: a worker for a piece of the work, a worker of another " +
+      "project for its part there (it works in that project's own worktree), or a reviewer for a " +
+      "task. Then tell it what to do with `say`. A room calls up to its limit of workers itself; " +
+      "past it Naru asks the person. Split rooms only when the person asks.",
+    z.strictObject({
+      project_id: Id.optional().describe("The project it works in; yours when left out."),
+      role: z.enum(["worker", "reviewer", "specialist"]),
+      runtime: z.enum(["claude", "codex"]).default("claude"),
+      task_id: Id.optional().describe("The task it works on or reviews."),
+      role_line: RoleLineSchema.describe(
+        "What it is for, in one short line in the person's language (e.g. 'Pi에 coturn 올리기').",
+      ),
+      why: Text(NARU_AGENT_LIMITS.listItemCharacters)
+        .optional()
+        .describe("Why the room needs it, for the person if Naru has to ask them."),
+    }),
+    (core, context, input, runtime) => {
+      const agents = requireRuntime(runtime, "agents");
+      if (agents.call === undefined) throw runtimeUnavailable();
+      return agents.call(context, {
+        projectId: input.project_id ?? ownProject(core, context.actor, undefined),
+        role: input.role,
+        runtime: input.runtime,
+        roleLine: input.role_line,
+        ...(input.task_id === undefined ? {} : { taskId: input.task_id }),
+        ...(input.why === undefined ? {} : { why: input.why }),
+      });
+    },
+  ),
+  writeTool(
+    "name_room",
+    "Give your room a short name the person sees in their stream (e.g. 'coturn 붙이기'), once " +
+      "you understand the work, and say which stage it is in when that changes: `talk` (still " +
+      "understanding), `doc` (writing the plan document), `build` (making it).",
+    z.strictObject({
+      room_id: Id.optional(),
+      title: Text(80).optional(),
+      stage: z.enum(["talk", "doc", "build"]).optional(),
+    }),
+    (core, context, input) =>
+      core.setRoomTitle(context, {
+        ...(input.title === undefined ? {} : { title: input.title }),
+        ...(input.stage === undefined ? {} : { stage: input.stage }),
+        ...(input.room_id === undefined ? {} : { roomId: input.room_id }),
+      }),
+  ),
+  writeTool(
+    "share_document",
+    "Share a document you wrote with your room, e.g. the plan in docs/plans/<name>.md of your " +
+      "worktree. The person reads it beside the conversation; share the same path again after " +
+      "changing it.",
+    z.strictObject({
+      room_id: Id.optional(),
+      path: Text(1_024).describe("Path relative to your work place (your worktree, else project)."),
+      title: Text(NARU_AGENT_LIMITS.titleCharacters),
+      work_project_id: Id.optional().describe("Another of your work places, if not your own."),
+    }),
+    (core, context, input) =>
+      core.shareRoomDocument(context, {
+        path: input.path,
+        title: input.title,
+        ...(input.room_id === undefined ? {} : { roomId: input.room_id }),
+        ...(input.work_project_id === undefined ? {} : { workProjectId: input.work_project_id }),
+      }),
+  ),
+  writeTool(
+    "request_merge",
+    "Ask to merge your room's task once it is done, reviewed and committed in its worktree. " +
+      "First tell the person in the room what changed, how you got there and what you checked. " +
+      "Naru keeps the branch's commit now. The person approves on their stream, your project's " +
+      "orchestrator gives its OK, and you wake for each answer; then call merge_task. A new " +
+      "commit needs a new ask.",
+    z.strictObject({
+      task_id: Id,
+      note: Text(NARU_AGENT_LIMITS.listItemCharacters).describe(
+        "One or two lines for the person and the orchestrator: what merging brings in.",
+      ),
+    }),
+    (_core, context, input, runtime) => {
+      const workspace = requireRuntime(runtime, "workspace");
+      if (workspace.requestMerge === undefined) throw runtimeUnavailable();
+      return workspace.requestMerge(context, { taskId: input.task_id, note: input.note });
+    },
+  ),
+  writeTool(
+    "answer_merge",
+    "As the project orchestrator, answer a room's merge ask: look at what other rooms change and " +
+      "run now (get_changes, list_tasks), then say OK, or say to wait and why (the order, an " +
+      "overlap, a shared resource). Several asks at once: answer in the order to merge.",
+    z.strictObject({
+      request_id: Id,
+      ok: z.boolean(),
+      note: Text(NARU_AGENT_LIMITS.listItemCharacters).optional(),
+    }),
+    (core, context, input) =>
+      core.answerMerge(context, {
+        requestId: input.request_id,
+        as: "lead",
+        approve: input.ok,
+        ...(input.note === undefined ? {} : { note: input.note }),
+      }),
+  ),
+  readTool(
+    "get_changes",
+    "What a room's work places changed against their project: files with added and removed " +
+      "lines, per task worktree. An orchestrator uses it to see overlaps between rooms.",
+    z.strictObject({ room_id: Id.optional() }),
+    (core, actor, input, runtime) => {
+      const workspace = requireRuntime(runtime, "workspace");
+      if (workspace.roomChanges === undefined) throw runtimeUnavailable();
+      const read = core.readRoom(actor, input.room_id ?? null);
+      return workspace.roomChanges(core.roomWorkPlaces(read.room.id));
+    },
   ),
   readTool(
     "list_conversations",
@@ -1312,6 +1497,13 @@ function ownProjectOrNull(
   actor: Actor & { kind: "agent" },
 ): string | null {
   return core.getAgentSession(actor, actor.agentSessionId).projectId;
+}
+
+function runtimeUnavailable(): AgentPlatformError {
+  return new AgentPlatformError(
+    "AGENT_RUNTIME_UNAVAILABLE",
+    "Naru runs without managed runtimes here.",
+  );
 }
 
 function invalid(field: string): AgentPlatformError {

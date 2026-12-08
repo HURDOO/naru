@@ -28,6 +28,15 @@ import {
   type Workspace,
 } from "@naru/contracts";
 import type { AgentHistoryWindow } from "@naru/contracts/naru-agent/v1/history";
+import type {
+  MergeRequest,
+  ProjectPlaceView,
+  RoomChangesView,
+  RoomDocument,
+  RoomView,
+  StopResult,
+  Talk,
+} from "@naru/contracts/naru-agent/v1/room";
 import type { OpenPreviewResult } from "@naru/contracts/previews/v1";
 import {
   GatewayPreviewTicketResponseV1Schema,
@@ -1098,6 +1107,88 @@ export class NaruApi {
 
   stopProcess(processId: string): Promise<SharedProcess> {
     return this.#agentWrite(`/api/agent/processes/${processId}/stop`, {});
+  }
+
+  // Rooms (AP-D087~D092) ------------------------------------------------------------------------
+
+  /** Open rooms and those completed in the last day, each with its last words. */
+  rooms(): Promise<{ rooms: RoomView[] }> {
+    return this.#request(`/api/agent/rooms`);
+  }
+
+  room(roomId: string): Promise<RoomView> {
+    return this.#request(`/api/agent/rooms/${roomId}`);
+  }
+
+  /** The person opens a room: their words and the project's worker (AP-D087). */
+  openRoom(projectId: string, verbatim: string, fromTalkId?: string): Promise<RoomView> {
+    return this.#agentWrite(`/api/agent/rooms`, {
+      projectId,
+      verbatim,
+      ...(fromTalkId === undefined ? {} : { fromTalkId }),
+      idempotencyKey: key(),
+    });
+  }
+
+  /** Words in a room for whom the person chose (AP-D088). */
+  sayInRoom(roomId: string, to: readonly string[], text: string): Promise<Talk> {
+    return this.#agentWrite(`/api/agent/rooms/${roomId}/say`, {
+      to,
+      text,
+      idempotencyKey: key(),
+    });
+  }
+
+  projectPlace(projectId: string): Promise<ProjectPlaceView> {
+    return this.#request(`/api/agent/projects/${projectId}/place`);
+  }
+
+  /** The person asks a project's orchestrator about now (AP-D087). */
+  sayInPlace(projectId: string, text: string): Promise<Talk> {
+    return this.#agentWrite(`/api/agent/projects/${projectId}/say`, {
+      text,
+      idempotencyKey: key(),
+    });
+  }
+
+  stopRoom(roomId: string): Promise<StopResult> {
+    return this.#agentWrite(`/api/agent/rooms/${roomId}/stop`, { idempotencyKey: key() });
+  }
+
+  stopProject(projectId: string): Promise<StopResult> {
+    return this.#agentWrite(`/api/agent/projects/${projectId}/stop`, { idempotencyKey: key() });
+  }
+
+  /** The person's approval of a merge ask, or their answer for the orchestrator (AP-D090). */
+  answerMerge(requestId: string, as: "person" | "lead", approve: boolean): Promise<MergeRequest> {
+    return this.#agentWrite(`/api/agent/merge-requests/${requestId}/answer`, {
+      as,
+      approve,
+      idempotencyKey: key(),
+    });
+  }
+
+  answerWorkerLimit(roomId: string, allow: boolean): Promise<unknown> {
+    return this.#agentWrite(`/api/agent/rooms/${roomId}/worker-limit`, {
+      allow,
+      idempotencyKey: key(),
+    });
+  }
+
+  roomChanges(roomId: string): Promise<RoomChangesView> {
+    return this.#request(`/api/agent/rooms/${roomId}/changes`);
+  }
+
+  roomDiff(roomId: string, taskId: string, path: string): Promise<{ diff: string }> {
+    const query = new URLSearchParams({ taskId, path });
+    return this.#request(`/api/agent/rooms/${roomId}/diff?${query.toString()}`);
+  }
+
+  roomDocument(
+    roomId: string,
+    documentId: string,
+  ): Promise<{ document: RoomDocument; text: string }> {
+    return this.#request(`/api/agent/rooms/${roomId}/documents/${documentId}`);
   }
 
   #agentWrite<T>(path: string, body: unknown): Promise<T> {
