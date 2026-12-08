@@ -34,6 +34,7 @@ for (const projectPath of [
   join(publicProjectRoot, "claude-fixture"),
   join(publicProjectRoot, "claude-scroll-fixture"),
   join(publicProjectRoot, "claude-resume-fixture"),
+  join(publicProjectRoot, "antigravity-resume-fixture"),
 ]) {
   mkdirSync(projectPath, { recursive: true });
 }
@@ -70,6 +71,9 @@ writeFileSync(join(filesProjectRoot, ".env"), "TOKEN=fake-e2e-value\n");
 process.env.NARU_E2E_FILES_PROJECT = filesProjectRoot;
 const fakeCodexPath = fileURLToPath(new URL("./tests/fixtures/fake-codex.mjs", import.meta.url));
 const fakeClaudePath = fileURLToPath(new URL("./tests/fixtures/fake-claude.mjs", import.meta.url));
+const fakeAntigravityPath = fileURLToPath(
+  new URL("./tests/fixtures/fake-agy.mjs", import.meta.url),
+);
 const apiPort = readPort("NARU_E2E_API_PORT", 4990);
 const productionApiPort = readPort("NARU_E2E_PRODUCTION_API_PORT", 4992);
 const webPort = readPort("NARU_E2E_WEB_PORT", 4991);
@@ -107,6 +111,7 @@ export default defineConfig({
         NARU_DATA_DIR: dataDir,
         NARU_CODEX_PATH: fakeCodexPath,
         NARU_CLAUDE_PATH: fakeClaudePath,
+        NARU_ANTIGRAVITY_PATH: fakeAntigravityPath,
       },
     },
     {

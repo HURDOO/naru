@@ -295,6 +295,7 @@ function PaneSurface(props: WorkspaceLayoutProps & { pane: Pane }): React.JSX.El
       {cover === null &&
         (props.pane.kind === "codex" ||
           props.pane.kind === "claude" ||
+          props.pane.kind === "antigravity" ||
           props.pane.activity.state === "failed") && (
           <ActivityStatus
             state={props.pane.activity.state}
@@ -509,6 +510,12 @@ function PaneSplitMenu({
         </button>
         <button type="button" onClick={(event) => split(event, "claude", "vertical")}>
           <span aria-hidden="true">▤</span> 아래에 Claude Code
+        </button>
+        <button type="button" onClick={(event) => split(event, "antigravity", "horizontal")}>
+          <span aria-hidden="true">▥</span> 오른쪽에 Antigravity
+        </button>
+        <button type="button" onClick={(event) => split(event, "antigravity", "vertical")}>
+          <span aria-hidden="true">▤</span> 아래에 Antigravity
         </button>
         <button type="button" onClick={(event) => split(event, "files", "horizontal")}>
           <span aria-hidden="true">▥</span> 오른쪽에 Files

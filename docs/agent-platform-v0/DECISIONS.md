@@ -2412,3 +2412,22 @@ job`)에 들어가고, 머리줄에 작업 브랜치를 보인다.
   기록.
 - 계약: 새 module `@naru/contracts/naru-agent/v1/room`(추가형)이다. 기존 v1 index는 바꾸지 않는다(AP-D085의 이유).
   DB는 v35(`agent_rooms`, `agent_room_members`, `agent_talk`, `agent_room_documents`, `agent_merge_requests`, 새 표뿐).
+
+## AP-D093. main의 Antigravity Pane을 이 줄기에 합치고, 그 migration은 v36이다
+
+- 상태: proposed (2026-12-09). 사용자 "안티그래비티 왜 통합 안되어있음?"
+- 배경: 재기획 줄기(`upgrade/replan`, `upgrade/replan-ui`)는 main에서 2026-10-15(`4eb5433`)에 갈라졌다. main에는 그 뒤
+  Antigravity Pane(T76, D026), Node 24.22.1 고정, Gateway 미리보기 출입구가 들어갔고, 재기획 줄기로 합친 적이 없어
+  naru-v2·naru-v2-ui에 Antigravity Pane이 없었다. 미리보기 출입구는 이 줄기에도 이미 있다(코드 차이는 시험 한 줄).
+- 결정: main을 `upgrade/replan-ui`에 merge한다.
+  - DB: main의 v20(panes 다시 만들기: `antigravity` 종류, `antigravity_session_id`)은 이 줄기에서 Agent Platform
+    v20과 번호가 겹친다. 이 줄기에서는 같은 변경을 v36(`ANTIGRAVITY_PANE_MIGRATION`)으로 둔다. `browser` 종류와
+    `custom_title`을 그대로 두고, Pane을 가리키는 표(`pane_session_links`, `agent_pane_*` 넷)의 줄은 v27처럼 따로
+    두었다가 되돌린다. 에이전트 세션과 공유 프로세스의 Pane도 다시 잇는다.
+  - 화면: 작업 화면의 새 Pane 목록과 view Pane 요청에도 Antigravity를 넣는다. 옛 화면의 나누기 메뉴는 main 그대로다.
+  - 충돌한 문서(PI-D021, WV0-D016·D017)는 이 줄기의 내용(미리보기 계약은 별도 module)에 main의 운영 반영 날짜만 더한다.
+- 남는 문제: 운영 DB(main, v20 = Antigravity)를 이 줄기 build로 옮기면 v20이 이미 있다고 보고 Agent Platform v20을
+  건너뛴다. 운영을 재기획 줄기로 옮기기 전에 번호 갈림을 푸는 migration을 따로 정한다(그때의 결정). naru-v2·naru-v2-ui
+  DB는 처음부터 이 줄기라 문제가 없다.
+- Antigravity를 실제로 띄우려면 instance intent에 `antigravityExecutable`이 있어야 하고(`docs/DECISIONS.md` D026), 그
+  변경은 Host 재시작이다. 대화 재개용 전역 agy plugin은 primary 때 이미 설치되어 있다. intent에 없으면 Pane을 만들 때 `ANTIGRAVITY_EXECUTABLE_MISSING`으로 거절한다.

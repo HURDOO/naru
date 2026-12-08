@@ -698,6 +698,15 @@ export class NaruApi {
     return this.#request<Pane>(`/api/panes/${paneId}/new-claude`, { method: "POST" }, true, true);
   }
 
+  startNewAntigravity(paneId: string): Promise<Pane> {
+    return this.#request<Pane>(
+      `/api/panes/${paneId}/new-antigravity`,
+      { method: "POST" },
+      true,
+      true,
+    );
+  }
+
   /** Whether this Naru can show a server on its computer inside the page (AP-D054). */
   browserPreviewAvailable(): boolean {
     return this.#browserPreview;

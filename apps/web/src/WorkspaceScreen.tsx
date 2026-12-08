@@ -141,6 +141,7 @@ const NEW_PANES: readonly { kind: PaneKind; label: string; launchProfile?: strin
   { kind: "terminal", label: "터미널" },
   { kind: "claude", label: "Claude Code", launchProfile: "claude-code" },
   { kind: "codex", label: "Codex", launchProfile: "codex-main" },
+  { kind: "antigravity", label: "Antigravity", launchProfile: "antigravity" },
   { kind: "files", label: "Files" },
   { kind: "docs", label: "Docs" },
   { kind: "tasks", label: "Tasks" },
@@ -560,6 +561,8 @@ function kindName(kind: PaneKind): string {
       return "Claude Code";
     case "codex":
       return "Codex";
+    case "antigravity":
+      return "Antigravity";
     case "terminal":
       return "터미널";
     case "files":

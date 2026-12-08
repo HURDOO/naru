@@ -18,7 +18,7 @@ import { DurableHostSessionFacade } from "./durable-session-facade.js";
 import { UdsDurableSessionLifecycleClient } from "./durable-session-host-client.js";
 import { UdsDurableSessionStreamPort } from "./durable-session-stream-port.js";
 import { NaruCodexIntegration } from "./integrations/codex/port.js";
-import { NaruClaudeIntegration } from "./integrations/claude/port.js";
+import { NaruAntigravityIntegration, NaruClaudeIntegration } from "./integrations/claude/port.js";
 import { CodexIntegrationServer } from "./integrations/codex/server.js";
 import { AgentPlatformCore } from "./agent-platform/core.js";
 import {
@@ -121,6 +121,9 @@ if (sessionRuntime.owner === "durable-host") {
   const launchProfiles = new LaunchProfileRegistry({
     ...(config.codexExecutable === undefined ? {} : { codexExecutable: config.codexExecutable }),
     ...(config.claudeExecutable === undefined ? {} : { claudeExecutable: config.claudeExecutable }),
+    ...(config.antigravityExecutable === undefined
+      ? {}
+      : { antigravityExecutable: config.antigravityExecutable }),
     codexSessionHookCommand: CODEX_SESSION_HOOK_COMMAND,
     claudeActivityHookCommand: CLAUDE_ACTIVITY_HOOK_COMMAND,
     ...(agentPanes === undefined ? {} : { agentPanes }),
@@ -151,11 +154,16 @@ if (sessionRuntime.owner === "durable-host") {
     config.claudeExecutable === undefined
       ? undefined
       : new NaruClaudeIntegration(repository, sessionRuntime, launchProfiles);
+  const antigravityIntegration =
+    config.antigravityExecutable === undefined
+      ? undefined
+      : new NaruAntigravityIntegration(repository, sessionRuntime, launchProfiles);
   const codexIntegrationServer = new CodexIntegrationServer(config.dataDir, codexIntegration, {
     ...(config.codexIntegrationSocketPath === undefined
       ? {}
       : { socketPath: config.codexIntegrationSocketPath }),
     ...(claudeIntegration === undefined ? {} : { claudeIntegration }),
+    ...(antigravityIntegration === undefined ? {} : { antigravityIntegration }),
   });
   await codexIntegrationServer.start();
   const durableSupervisor = new DurableHostSessionFacade(
@@ -167,6 +175,7 @@ if (sessionRuntime.owner === "durable-host") {
     codexIntegration,
     codexIntegrationServer,
     claudeIntegration,
+    antigravityIntegration,
   );
   try {
     await durableSupervisor.reconcile();
@@ -191,11 +200,18 @@ if (sessionRuntime.owner === "durable-host") {
       config.environment === "production"
         ? fileURLToPath(new URL("./claude-activity-hook-cli.js", import.meta.url))
         : fileURLToPath(new URL("../src/claude-activity-hook-cli.ts", import.meta.url)),
+    antigravityEntrypoint:
+      config.environment === "production"
+        ? fileURLToPath(new URL("./antigravity-hook-cli.js", import.meta.url))
+        : fileURLToPath(new URL("../src/antigravity-hook-cli.ts", import.meta.url)),
   });
   await hookServer.start();
   const launchProfiles = new LaunchProfileRegistry({
     ...(config.codexExecutable === undefined ? {} : { codexExecutable: config.codexExecutable }),
     ...(config.claudeExecutable === undefined ? {} : { claudeExecutable: config.claudeExecutable }),
+    ...(config.antigravityExecutable === undefined
+      ? {}
+      : { antigravityExecutable: config.antigravityExecutable }),
     codexSessionHookCommand: CODEX_SESSION_HOOK_COMMAND,
     claudeActivityHookCommand: CLAUDE_ACTIVITY_HOOK_COMMAND,
   });

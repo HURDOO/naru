@@ -145,6 +145,7 @@ export class DurableHostSessionFacade implements NaruSessionFacade {
   readonly #removeIntegrationActivityListener: (() => void) | null;
   readonly #removeIntegrationEventListener: (() => void) | null;
   readonly #removeClaudeActivityListener: (() => void) | null;
+  readonly #removeAntigravityActivityListener: (() => void) | null;
 
   constructor(
     private readonly repository: NaruRepository,
@@ -155,6 +156,7 @@ export class DurableHostSessionFacade implements NaruSessionFacade {
     private readonly codexIntegration?: NaruCodexIntegrationPort,
     private readonly integrationTransport?: { close(): Promise<void> },
     private readonly claudeIntegration?: NaruClaudeIntegrationPort,
+    private readonly antigravityIntegration?: NaruClaudeIntegrationPort,
   ) {
     this.#removeIntegrationActivityListener =
       codexIntegration?.onActivity((change) => this.#emitActivity(change)) ?? null;
@@ -173,6 +175,8 @@ export class DurableHostSessionFacade implements NaruSessionFacade {
       }) ?? null;
     this.#removeClaudeActivityListener =
       claudeIntegration?.onActivity((change) => this.#emitActivity(change)) ?? null;
+    this.#removeAntigravityActivityListener =
+      antigravityIntegration?.onActivity((change) => this.#emitActivity(change)) ?? null;
   }
 
   async reconcile(): Promise<void> {
@@ -410,6 +414,24 @@ export class DurableHostSessionFacade implements NaruSessionFacade {
     });
   }
 
+  startNewAntigravity(paneId: string): Promise<void> {
+    return this.#enqueue(paneId, async () => {
+      await this.#requireStartReady();
+      const context = this.repository.getPaneContext(paneId);
+      if (!context) throw new AppError("PANE_MISSING", 404, "Pane을 찾을 수 없습니다.");
+      if (context.pane.kind !== "antigravity") {
+        throw new AppError(
+          "REQUEST_INVALID",
+          400,
+          "Antigravity Pane에서만 새 대화를 시작할 수 있습니다.",
+        );
+      }
+      await this.#remove(paneId);
+      this.repository.clearAntigravitySession(paneId);
+      await this.#create(paneId, DEFAULT_COLUMNS, DEFAULT_ROWS);
+    });
+  }
+
   stop(paneId: string): Promise<void> {
     return this.#enqueue(paneId, () => this.#stop(paneId));
   }
@@ -423,6 +445,7 @@ export class DurableHostSessionFacade implements NaruSessionFacade {
     this.#removeIntegrationActivityListener?.();
     this.#removeIntegrationEventListener?.();
     this.#removeClaudeActivityListener?.();
+    this.#removeAntigravityActivityListener?.();
     for (const observer of this.#integrationObservers.values()) observer.dispose();
     this.#integrationObservers.clear();
     await this.integrationTransport?.close();
@@ -439,7 +462,9 @@ export class DurableHostSessionFacade implements NaruSessionFacade {
         ? this.codexIntegration
         : context.pane.kind === "claude"
           ? this.claudeIntegration
-          : undefined;
+          : context.pane.kind === "antigravity"
+            ? this.antigravityIntegration
+            : undefined;
     if (integration !== undefined) {
       try {
         integration.preflight(paneId);
@@ -520,7 +545,10 @@ export class DurableHostSessionFacade implements NaruSessionFacade {
       return;
     }
     const context = this.repository.getPaneContext(paneId);
-    if (context?.pane.kind === "claude" && this.claudeIntegration !== undefined) {
+    if (
+      (context?.pane.kind === "claude" && this.claudeIntegration !== undefined) ||
+      (context?.pane.kind === "antigravity" && this.antigravityIntegration !== undefined)
+    ) {
       await this.#remove(paneId);
       await this.#create(paneId, columns, rows);
       return;
@@ -586,6 +614,7 @@ export class DurableHostSessionFacade implements NaruSessionFacade {
     const runtimeId = requireViewRuntimeId(session);
     this.codexIntegration?.markStopping(paneId, runtimeId);
     this.claudeIntegration?.markStopping(paneId, runtimeId);
+    this.antigravityIntegration?.markStopping(paneId, runtimeId);
     const revision = session.sessionRevision;
     const pending = this.repository.preparePaneSessionOperation(paneId, "stop", {
       sessionRevision: revision,
@@ -608,6 +637,7 @@ export class DurableHostSessionFacade implements NaruSessionFacade {
       if (error instanceof DurableSessionHostOperationError) {
         this.codexIntegration?.cancelStopping(paneId, runtimeId);
         this.claudeIntegration?.cancelStopping(paneId, runtimeId);
+        this.antigravityIntegration?.cancelStopping(paneId, runtimeId);
       }
       this.#recordOperationFailure(paneId, "stop", operationKey, error);
       throw toAppError(error);
@@ -763,6 +793,7 @@ export class DurableHostSessionFacade implements NaruSessionFacade {
       this.#disposeIntegrationObserver(binding.paneId, binding.runtimeId);
       this.codexIntegration?.disposeRuntime(binding.paneId, binding.runtimeId);
       this.claudeIntegration?.disposeRuntime(binding.paneId, binding.runtimeId);
+      this.antigravityIntegration?.disposeRuntime(binding.paneId, binding.runtimeId);
 
       if (reason === "SESSION_NOT_FOUND") {
         this.#markRuntimeServerStopped(binding);
@@ -888,12 +919,21 @@ export class DurableHostSessionFacade implements NaruSessionFacade {
         "Claude Host 통합이 설정되지 않았습니다.",
       );
     }
+    if (profileId === "antigravity" && this.antigravityIntegration === undefined) {
+      throw new AppError(
+        "ANTIGRAVITY_EXECUTABLE_MISSING",
+        503,
+        "Antigravity Host 통합이 설정되지 않았습니다.",
+      );
+    }
     const integration =
       integrationBindingId === null
         ? undefined
         : profileId === "claude-code"
           ? this.claudeIntegration?.descriptor(integrationBindingId)
-          : this.codexIntegration?.descriptor(integrationBindingId);
+          : profileId === "antigravity"
+            ? this.antigravityIntegration?.descriptor(integrationBindingId)
+            : this.codexIntegration?.descriptor(integrationBindingId);
     return {
       kind: "profile",
       profileId,
@@ -910,6 +950,8 @@ export class DurableHostSessionFacade implements NaruSessionFacade {
       this.codexIntegration.bindRuntime(paneId, session);
     } else if (pane.kind === "claude" && this.claudeIntegration !== undefined) {
       this.claudeIntegration.bindRuntime(paneId, session);
+    } else if (pane.kind === "antigravity" && this.antigravityIntegration !== undefined) {
+      this.antigravityIntegration.bindRuntime(paneId, session);
     } else {
       return;
     }
@@ -944,8 +986,10 @@ export class DurableHostSessionFacade implements NaruSessionFacade {
         if (frame.type === "terminal.exit") {
           this.codexIntegration?.observeExit(paneId, runtimeId, frame.exitCode);
           this.claudeIntegration?.observeExit(paneId, runtimeId, frame.exitCode);
+          this.antigravityIntegration?.observeExit(paneId, runtimeId, frame.exitCode);
           this.codexIntegration?.disposeRuntime(paneId, runtimeId);
           this.claudeIntegration?.disposeRuntime(paneId, runtimeId);
+          this.antigravityIntegration?.disposeRuntime(paneId, runtimeId);
           const current = this.#integrationObservers.get(paneId);
           if (current?.runtimeId === runtimeId) {
             current.dispose();

@@ -882,7 +882,11 @@ export default function App(): React.JSX.Element {
     if (!(await flushWorkspace())) return;
     try {
       updatePane(
-        await (pane.kind === "claude" ? api.startNewClaude(pane.id) : api.startNewCodex(pane.id)),
+        await (pane.kind === "claude"
+          ? api.startNewClaude(pane.id)
+          : pane.kind === "antigravity"
+            ? api.startNewAntigravity(pane.id)
+            : api.startNewCodex(pane.id)),
       );
       await loadWorkspace(selectedProjectId);
       focusPaneSoon(pane.id);
@@ -3515,6 +3519,7 @@ function PaneTabs({
               {pane.title}
               {(pane.kind === "codex" ||
                 pane.kind === "claude" ||
+                pane.kind === "antigravity" ||
                 pane.activity.state === "failed") && (
                 <ActivityStatus state={pane.activity.state} context={`${pane.title} 작업 상태`} />
               )}
@@ -3555,6 +3560,8 @@ function paneKindIcon(kind: PaneKind): string {
       return "✦";
     case "claude":
       return "◆";
+    case "antigravity":
+      return "▲";
     case "terminal":
       return ">_";
     case "files":
@@ -3786,6 +3793,8 @@ function createPaneRequest(
     case "codex":
       return { kind, ...base };
     case "claude":
+      return { kind, ...base };
+    case "antigravity":
       return { kind, ...base };
     case "files":
       return { kind, ...base, ...(selectedDocumentPath ? { selectedDocumentPath } : {}) };

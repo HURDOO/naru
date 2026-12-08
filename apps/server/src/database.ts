@@ -27,6 +27,7 @@ import type {
   WorkspaceViewLayoutNode,
 } from "@naru/contracts";
 import {
+  AntigravitySessionIdSchema,
   ClaudeSessionIdSchema,
   CodexSessionIdSchema,
   PUSH_CLEAR_MAX_ALERT_EVENT_IDS,
@@ -73,6 +74,7 @@ import {
 import { AgentPlatformStore } from "./agent-platform/store.js";
 import type { JobWorkspaceMembers } from "./agent-platform/core.js";
 import { CLAUDE_AGENT_LAUNCH_PROFILE, CODEX_AGENT_LAUNCH_PROFILE } from "./launch-profiles.js";
+import { ANTIGRAVITY_PANE_MIGRATION } from "./antigravity-pane-migration.js";
 import { BROWSER_PANE_MIGRATION } from "./browser-pane-migration.js";
 import { WORKSPACE_VIEWS_MIGRATION, WorkspaceViewStore } from "./workspace-views.js";
 
@@ -129,6 +131,7 @@ interface PaneRow {
   codex_session_id: string | null;
   codex_session_resumable: 0 | 1;
   claude_session_id: string | null;
+  antigravity_session_id: string | null;
   last_error_code: ErrorCode | null;
   last_exited_at: string | null;
   activity_state: PaneActivityState;
@@ -793,6 +796,7 @@ export const DATABASE_MIGRATIONS: readonly DatabaseMigration[] = [
   AGENT_DRAFT_VERSIONS_MIGRATION,
   AGENT_CONVERSATION_MAP_MIGRATION,
   AGENT_ROOMS_MIGRATION,
+  ANTIGRAVITY_PANE_MIGRATION,
 ];
 
 export function runDatabaseMigrations(
@@ -2017,7 +2021,8 @@ export class NaruRepository {
         if (
           context.pane.kind !== "terminal" &&
           context.pane.kind !== "codex" &&
-          context.pane.kind !== "claude"
+          context.pane.kind !== "claude" &&
+          context.pane.kind !== "antigravity"
         ) {
           throw new AppError("REQUEST_INVALID", 400, "이 Pane은 Session을 소유하지 않습니다.");
         }
@@ -2357,6 +2362,37 @@ export class NaruRepository {
       )
       .run(sessionId, timestampAfter(context.pane.updatedAt), paneId, runtimeId);
     return result.changes === 1;
+  }
+
+  /** Remember the latest Antigravity conversation reported by the Pane's current runtime. */
+  setAntigravitySessionForRuntime(paneId: string, runtimeId: string, sessionId: string): boolean {
+    if (!AntigravitySessionIdSchema.safeParse(sessionId).success) return false;
+    const context = this.getPaneContext(paneId);
+    if (context?.pane.kind !== "antigravity" || context.pane.antigravitySessionId === sessionId) {
+      return false;
+    }
+    const result = this.#database
+      .prepare(
+        `UPDATE panes SET antigravity_session_id = ?, updated_at = ?
+         WHERE id = ? AND kind = 'antigravity' AND activity_runtime_id = ?`,
+      )
+      .run(sessionId, timestampAfter(context.pane.updatedAt), paneId, runtimeId);
+    return result.changes === 1;
+  }
+
+  clearAntigravitySession(paneId: string): void {
+    const context = this.getPaneContext(paneId);
+    if (!context) throw new AppError("PANE_MISSING", 404, "Pane을 찾을 수 없습니다.");
+    if (context.pane.kind !== "antigravity") {
+      throw new AppError(
+        "REQUEST_INVALID",
+        400,
+        "Antigravity Pane에서만 새 대화를 시작할 수 있습니다.",
+      );
+    }
+    this.#database
+      .prepare("UPDATE panes SET antigravity_session_id = NULL, updated_at = ? WHERE id = ?")
+      .run(timestampAfter(context.pane.updatedAt), paneId);
   }
 
   clearClaudeSession(paneId: string): void {
@@ -2758,6 +2794,7 @@ function mapPane(row: PaneRow): Pane {
     codexSessionId: row.codex_session_id,
     codexSessionResumable: row.codex_session_resumable === 1,
     claudeSessionId: row.claude_session_id,
+    antigravitySessionId: row.antigravity_session_id,
     customTitle: row.custom_title,
     lastErrorCode: row.last_error_code,
     lastExitedAt: row.last_exited_at,
@@ -2915,6 +2952,8 @@ function defaultPaneTitle(kind: PaneKind, paneNumber: number): string {
       return `Codex ${paneNumber}`;
     case "claude":
       return `Claude Code ${paneNumber}`;
+    case "antigravity":
+      return `Antigravity ${paneNumber}`;
     case "terminal":
       return `Terminal ${paneNumber}`;
     case "files":
@@ -2934,6 +2973,8 @@ function paneLaunchProfile(input: CreatePaneRequest | CreateWorkspaceViewPaneReq
       return input.launchProfile ?? "codex-main";
     case "claude":
       return input.launchProfile ?? "claude-code";
+    case "antigravity":
+      return input.launchProfile ?? "antigravity";
     case "terminal":
       return input.launchProfile ?? "shell";
     case "files":

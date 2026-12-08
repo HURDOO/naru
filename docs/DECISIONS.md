@@ -335,3 +335,34 @@
 - 기존 profile ID·wire schema·DB는 바꾸지 않으므로 consumer migration은 없다. 새 application artifact
   적용 뒤 새로 시작·재개하는 runtime부터 적용하며 이미 실행 중인 runtime에는 영향을 주지 않는다.
   운영 적용은 별도 승인된 distribution plan을 따른다.
+
+## D026. Antigravity Pane은 전역 Naru plugin hook으로 대화 ID를 받아 재개한다
+
+- 상태: T76 구현·로컬 검증(2026-12-04). 운영 배포와 실제 agy 인수는 남아 있다.
+- `antigravity` Pane 종류와 `antigravity` launch profile을 추가한다. Pane은 `agy`를 인수 없이 시작하고,
+  저장된 UUID 대화가 있으면 `--conversation <id>`만 붙인다. 인증·모델·권한 모드는 agy 설정을 따른다.
+  인증 사전 확인은 하지 않는다(agy에 network 없는 상태 명령이 없다).
+- agy 1.4.12의 `--settings`는 hooks를 거부하고 hook은 커스터마이징 디렉터리에서만 읽는다. 사용자
+  프로젝트에 파일을 쓰지 않도록 전역 `~/.gemini/config/plugins/naru/`에 정적 plugin을 둔다. 다른
+  도구의 `~/.gemini/config/hooks.json`은 읽거나 바꾸지 않는다. handler는 Naru runtime capability가
+  없으면 no-op이고 항상 `{}`를 출력해 agy의 도구·중단 결정에 영향을 주지 않는다. 설치·제거는
+  `pnpm workstation:antigravity:plugin <check|install|remove>`이며 사용자 승인 경계다. plugin이 없으면
+  Pane은 동작하지만 재개 ID와 activity가 기록되지 않는다.
+- 사용하는 hook은 `SessionStart`·`PreInvocation`·`PostToolUse`·`Stop`이다. `--conversation` 재개는
+  `SessionStart`를 내지 않으므로 Antigravity Pane은 수용된 어떤 이벤트의 대화 ID든 현재 대화로 삼아
+  저장한다(TUI 안 `/resume` 전환 포함). `PreInvocation`의 `invocationNum = 0`을 turn 시작으로,
+  `Stop.terminationReason`을 완료(`NO_TOOL_CALL` 등)·취소(`USER_CANCELED`)·실패(`ERROR`·`MAX_*`)로
+  해석한다. 권한 요청 hook이 없어 입력 필요 상태는 제공하지 않는다. prompt·tool 인수·transcript 경로는
+  전달·저장하지 않는다.
+- 같은 capability를 상속한 하위 agy 프로세스도 보고할 수 있으나 Pane/runtime·cwd fence를 통과해야
+  한다. 같은 cwd의 하위 대화는 저장 ID를 바꿀 수 있으며 이는 허용한 한계다.
+- DB v20은 `panes`를 다시 만들어 kind CHECK에 `antigravity`를 더하고 nullable
+  `antigravity_session_id`를 추가한다. 기존 행·Host session link·Claude 대화 ID는 보존하며 migration 전
+  backup 계약을 따른다. Pane REST는 선택 필드 `antigravitySessionId`와
+  `POST /api/panes/:id/new-antigravity`, 오류 코드 `ANTIGRAVITY_EXECUTABLE_MISSING`를 더한다. 구 web은
+  `antigravity` 종류를 해석하지 못하므로 web과 server는 같은 artifact로 함께 배포한다. WebSocket frame과
+  DurableSession Core 계약은 바꾸지 않으며 Host integration kind `antigravity`는 기존 bounded identifier다.
+- distribution intent의 선택 필드 `antigravityExecutable`(`--antigravity`)이 있을 때만 Host profile
+  `antigravity`, policy `naru-antigravity-v0`, `NARU_ANTIGRAVITY_HOOK_RUNNER/ENTRY`와 Naru
+  `NARU_ANTIGRAVITY_PATH`를 생성한다. 미설정 intent의 configuration digest는 그대로지만 layout에 새
+  entrypoint가 생겨 plan digest는 달라지므로 배포 때 새 plan 승인이 필요하다.

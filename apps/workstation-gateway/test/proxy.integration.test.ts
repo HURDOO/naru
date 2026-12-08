@@ -599,6 +599,7 @@ class GatewayNaruSessionFacade implements NaruSessionFacade {
   restart(): void {}
   startNewCodex(): void {}
   startNewClaude(): void {}
+  startNewAntigravity(): void {}
   stop(): void {}
   remove(): void {}
   async shutdown(): Promise<void> {}

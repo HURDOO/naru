@@ -11,6 +11,8 @@ export default defineConfig({
     "src/claude-integration-hook-cli.ts",
     "src/claude-integration-launcher.ts",
     "src/codex-integration-launcher.ts",
+    "src/antigravity-hook-cli.ts",
+    "src/antigravity-integration-launcher.ts",
     "src/agent-mcp-cli.ts",
     "src/agent-hook-cli.ts",
     "src/claude-agent-runner.ts",

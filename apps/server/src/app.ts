@@ -822,7 +822,7 @@ export async function buildApp(
     const project = await projectCatalog.connect(id, validated.realPath);
     const workspace = dependencies.repository.getWorkspace(project.id);
     for (const pane of workspace.panes) {
-      if (pane.kind === "codex" || pane.kind === "claude") {
+      if (pane.kind === "codex" || pane.kind === "claude" || pane.kind === "antigravity") {
         await startPaneWithPersistedFailure(dependencies.supervisor, pane.id, observability);
       }
     }
@@ -840,7 +840,7 @@ export async function buildApp(
     );
     const workspace = dependencies.repository.getWorkspace(project.id);
     for (const pane of workspace.panes) {
-      if (pane.kind === "codex" || pane.kind === "claude") {
+      if (pane.kind === "codex" || pane.kind === "claude" || pane.kind === "antigravity") {
         await startPaneWithPersistedFailure(dependencies.supervisor, pane.id, observability);
       }
     }
@@ -963,6 +963,13 @@ export async function buildApp(
         "Claude Code 실행 파일이 Host에 설정되지 않았습니다.",
       );
     }
+    if (
+      input.kind === "antigravity" &&
+      config.sessionRuntime?.owner === "durable-host" &&
+      config.antigravityExecutable === undefined
+    ) {
+      throw antigravityExecutableMissing();
+    }
   };
 
   app.post("/api/projects/:id/panes", async (request, reply) => {
@@ -973,7 +980,12 @@ export async function buildApp(
     const input = CreatePaneRequestSchema.parse(request.body);
     await assertNewPaneUsable(project, input);
     const pane = dependencies.repository.createPane(id, input);
-    if (pane.kind === "terminal" || pane.kind === "codex" || pane.kind === "claude") {
+    if (
+      pane.kind === "terminal" ||
+      pane.kind === "codex" ||
+      pane.kind === "claude" ||
+      pane.kind === "antigravity"
+    ) {
       await startPaneWithPersistedFailure(dependencies.supervisor, pane.id, observability);
     }
     return reply.code(201).send(dependencies.repository.getWorkspace(id));
@@ -1015,7 +1027,12 @@ export async function buildApp(
     const input = CreateWorkspaceViewPaneRequestSchema.parse(request.body);
     await assertNewPaneUsable(project, input);
     const pane = dependencies.repository.createWorkspaceViewPane(id, viewId, input);
-    if (pane.kind === "terminal" || pane.kind === "codex" || pane.kind === "claude") {
+    if (
+      pane.kind === "terminal" ||
+      pane.kind === "codex" ||
+      pane.kind === "claude" ||
+      pane.kind === "antigravity"
+    ) {
       await startPaneWithPersistedFailure(dependencies.supervisor, pane.id, observability);
     }
     return reply.code(201).send(dependencies.repository.getWorkspace(id));
@@ -1057,6 +1074,13 @@ export async function buildApp(
         "Claude Code 실행 파일이 Host에 설정되지 않았습니다.",
       );
     }
+    if (
+      pane.kind === "antigravity" &&
+      config.sessionRuntime?.owner === "durable-host" &&
+      config.antigravityExecutable === undefined
+    ) {
+      throw antigravityExecutableMissing();
+    }
     await requireUsableProject(pane.projectId, dependencies);
     await dependencies.supervisor.restart(id);
     return dependencies.repository.getPaneContext(id)?.pane;
@@ -1094,6 +1118,30 @@ export async function buildApp(
     }
     await requireUsableProject(pane.projectId, dependencies);
     await dependencies.supervisor.startNewClaude(id);
+    return dependencies.repository.getPaneContext(id)?.pane;
+  });
+
+  app.post("/api/panes/:id/new-antigravity", async (request) => {
+    requireUnsafeRequest(request, config, sessions);
+    requireSurfaceController(request, leases);
+    const { id } = IdParamsSchema.parse(request.params);
+    const pane = dependencies.repository.getPaneContext(id)?.pane;
+    if (!pane) throw new AppError("PANE_MISSING", 404, "Pane을 찾을 수 없습니다.");
+    if (pane.kind !== "antigravity") {
+      throw new AppError(
+        "REQUEST_INVALID",
+        400,
+        "Antigravity Pane에서만 새 대화를 시작할 수 있습니다.",
+      );
+    }
+    if (
+      config.sessionRuntime?.owner === "durable-host" &&
+      config.antigravityExecutable === undefined
+    ) {
+      throw antigravityExecutableMissing();
+    }
+    await requireUsableProject(pane.projectId, dependencies);
+    await dependencies.supervisor.startNewAntigravity(id);
     return dependencies.repository.getPaneContext(id)?.pane;
   });
 
@@ -2219,3 +2267,11 @@ const AGENT_ERROR_STATUS: Record<AgentPlatformError["code"], number> = {
   AGENT_RUNTIME_UNAVAILABLE: 503,
   AGENT_WRITER_REQUIRED: 409,
 };
+
+function antigravityExecutableMissing(): AppError {
+  return new AppError(
+    "ANTIGRAVITY_EXECUTABLE_MISSING",
+    503,
+    "Antigravity 실행 파일이 Host에 설정되지 않았습니다.",
+  );
+}

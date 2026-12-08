@@ -985,6 +985,7 @@ describe("database migrations", () => {
         { version: 33 },
         { version: 34 },
         { version: 35 },
+        { version: 36 },
       ]);
       expect(database.prepare("SELECT * FROM project_groups").get()).toMatchObject({
         id: "11111111-1111-4111-8111-111111111111",
@@ -1009,6 +1010,7 @@ describe("database migrations", () => {
           "codex_session_id",
           "codex_session_resumable",
           "claude_session_id",
+          "antigravity_session_id",
           "last_error_code",
           "last_exited_at",
           "activity_state",
@@ -1040,6 +1042,110 @@ describe("database migrations", () => {
           .all()
           .map((row) => (row as { name: string }).name),
       ).not.toEqual(expect.arrayContaining(["runtime_id", "session_revision", "host_lifecycle"]));
+    } finally {
+      database.close();
+    }
+  });
+
+  it("adds Antigravity panes keeping Host links and stored conversations (v20)", () => {
+    const database = new Database(":memory:");
+    database.pragma("foreign_keys = ON");
+    try {
+      runDatabaseMigrations(database, DATABASE_MIGRATIONS.slice(0, 19));
+      const projectId = "11111111-1111-4111-8111-111111111111";
+      const claudePaneId = "22222222-2222-4222-8222-222222222222";
+      const sessionId = "33333333-3333-4333-8333-333333333333";
+      const claudeConversation = "55555555-5555-4555-8555-555555555555";
+      const timestamp = "2026-12-04T00:00:00.000Z";
+      database
+        .prepare(
+          `INSERT INTO project_groups
+        (id, name, kind, created_at, updated_at) VALUES (?, 'fixture', 'standalone', ?, ?)`,
+        )
+        .run(projectId, timestamp, timestamp);
+      database
+        .prepare(
+          `INSERT INTO projects
+        (id, name, real_path, group_id, created_at, updated_at)
+        VALUES (?, 'fixture', '/tmp/fixture', ?, ?, ?)`,
+        )
+        .run(projectId, projectId, timestamp, timestamp);
+      database
+        .prepare(
+          `INSERT INTO workspaces
+        (project_id, schema_version, version, updated_at) VALUES (?, ?, 0, ?)`,
+        )
+        .run(projectId, LAYOUT_SCHEMA_VERSION, timestamp);
+      database
+        .prepare(
+          `INSERT INTO panes
+        (id, project_id, kind, title, launch_profile, status, activity_updated_at,
+         created_at, updated_at, activity_runtime_id, activity_revision, claude_session_id)
+         VALUES (?, ?, 'claude', 'Claude Code 1', 'claude-code', 'running', ?, ?, ?,
+         'runtime-1', 7, ?)`,
+        )
+        .run(claudePaneId, projectId, timestamp, timestamp, timestamp, claudeConversation);
+      database
+        .prepare(
+          `INSERT INTO pane_session_links
+        (pane_id, session_id, state, created_at, updated_at, integration_binding_id)
+        VALUES (?, ?, 'linked', ?, ?, 'binding-1')`,
+        )
+        .run(claudePaneId, sessionId, timestamp, timestamp);
+      expect(() =>
+        database
+          .prepare(
+            `INSERT INTO panes
+        (id, project_id, kind, title, launch_profile, status, activity_updated_at,
+         created_at, updated_at) VALUES (?, ?, 'antigravity', 'Antigravity 1', 'antigravity',
+         'stopped', ?, ?, ?)`,
+          )
+          .run("44444444-4444-4444-8444-444444444444", projectId, timestamp, timestamp, timestamp),
+      ).toThrow(/CHECK/);
+
+      runDatabaseMigrations(database);
+
+      expect(database.prepare("SELECT * FROM pragma_foreign_key_check").all()).toEqual([]);
+      expect(
+        database
+          .prepare(
+            "SELECT pane_id, session_id, state, integration_binding_id FROM pane_session_links",
+          )
+          .get(),
+      ).toEqual({
+        pane_id: claudePaneId,
+        session_id: sessionId,
+        state: "linked",
+        integration_binding_id: "binding-1",
+      });
+      expect(
+        database
+          .prepare(
+            `SELECT kind, status, activity_runtime_id, activity_revision, claude_session_id,
+               antigravity_session_id FROM panes WHERE id = ?`,
+          )
+          .get(claudePaneId),
+      ).toEqual({
+        kind: "claude",
+        status: "running",
+        activity_runtime_id: "runtime-1",
+        activity_revision: 7,
+        claude_session_id: claudeConversation,
+        antigravity_session_id: null,
+      });
+      database
+        .prepare(
+          `INSERT INTO panes
+        (id, project_id, kind, title, launch_profile, status, activity_updated_at,
+         created_at, updated_at) VALUES (?, ?, 'antigravity', 'Antigravity 1', 'antigravity',
+         'stopped', ?, ?, ?)`,
+        )
+        .run("44444444-4444-4444-8444-444444444444", projectId, timestamp, timestamp, timestamp);
+      expect(
+        database
+          .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'panes'")
+          .all(),
+      ).toEqual(expect.arrayContaining([{ name: "panes_project_id" }]));
     } finally {
       database.close();
     }
