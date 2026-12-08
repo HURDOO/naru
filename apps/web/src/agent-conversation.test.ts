@@ -64,6 +64,39 @@ describe("agent conversation", () => {
     ]);
   });
 
+  it("folds the person's words an agent passes on, never the person's own next words (AP-D085)", () => {
+    // The person writes again in the job: the reply points at the job's first words, but nothing
+    // else went with it.
+    const reply: Instruction = {
+      ...goal,
+      id: "90000000-0000-4000-8000-000000000009",
+      scope: { kind: "project", projectId: "a0000000-0000-4000-8000-00000000000a" },
+      originUserInstructionId: goal.id,
+      verbatim: "목록도 같이 바꿔 줘.",
+      createdAt: "2026-10-16T02:50:00.000Z",
+    };
+    const blocks = conversationBlocks(
+      [
+        {
+          type: "user",
+          message: {
+            role: "user",
+            content: [
+              "[Naru] New events since your last turn.",
+              `- #9 instruction.created subject=${reply.id} actor=human`,
+              `- #10 instruction.created subject=${delegation.id} actor=agent`,
+            ].join("\n"),
+          },
+        },
+      ],
+      { instructions: [reply, delegation], origins: [goal] },
+    );
+    expect(blocks).toMatchObject([
+      { kind: "request", source: { kind: "me" }, text: "목록도 같이 바꿔 줘.", origin: null },
+      { kind: "request", source: { kind: "agent" }, origin: { id: goal.id } },
+    ]);
+  });
+
   it("shows the person's decisions on what this agent asked as their words (AP-D035)", () => {
     const asked = "70000000-0000-4000-8000-000000000007";
     const chose = "70000000-0000-4000-8000-000000000008";
@@ -272,6 +305,74 @@ describe("agent conversation", () => {
       ["pnpm test", undefined],
     ]);
     expect(toolSummary(tools.calls)).toBe("명령 2개 실행");
+  });
+
+  it("shows what an agent said in a job's conversation as its words, not a folded call (AP-D085)", () => {
+    const said = "급해요: 새 버전이 정적 파일에 500을 내요.\n\n대시보드에서 롤백해 주세요.";
+    const claude = conversationBlocks(
+      [
+        {
+          type: "assistant",
+          message: {
+            content: [
+              { type: "tool_use", id: "r1", name: "Read", input: { file_path: "a.log" } },
+              {
+                type: "tool_use",
+                id: "m1",
+                name: "mcp__naru__post_job_message",
+                input: { job_id: goal.id, text: said },
+              },
+              {
+                type: "tool_use",
+                id: "m2",
+                name: "mcp__naru__post_job_message",
+                input: { job_id: goal.id, text: "두 번째 말" },
+              },
+            ],
+          },
+        },
+        {
+          type: "user",
+          message: {
+            content: [
+              { type: "tool_result", tool_use_id: "m1", content: "{}" },
+              {
+                type: "tool_result",
+                tool_use_id: "m2",
+                content: "AGENT_NOT_FOUND",
+                is_error: true,
+              },
+            ],
+          },
+        },
+      ],
+      { instructions: [], origins: [] },
+    );
+    expect(claude).toMatchObject([
+      { kind: "tools", calls: [{ kind: "read" }] },
+      { kind: "said", text: said, failed: false },
+      { kind: "said", text: "두 번째 말", failed: true },
+    ]);
+
+    const codex = conversationBlocks(
+      [
+        {
+          id: "turn-2",
+          items: [
+            {
+              type: "mcpToolCall",
+              id: "x1",
+              server: "naru",
+              tool: "post_job_message",
+              arguments: { job_id: goal.id, text: said },
+              status: "completed",
+            },
+          ],
+        },
+      ],
+      { instructions: [], origins: [] },
+    );
+    expect(codex).toMatchObject([{ kind: "said", text: said, failed: false }]);
   });
 
   it("reads Codex turns with commands, file changes and read-only shell actions", () => {

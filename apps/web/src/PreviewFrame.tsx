@@ -21,7 +21,12 @@ type PreviewState =
   /** This address cannot be shown here; a new tab can still open it. */
   | { readonly kind: "refused"; readonly message: string }
   /** Something that may pass: every slot busy, the network, an expired login. */
-  | { readonly kind: "failed"; readonly message: string };
+  | { readonly kind: "failed"; readonly message: string }
+  /** The server keeps itself out of frames; its slot opens in a new tab instead (AP-D085). */
+  | { readonly kind: "unframable"; readonly preview: OpenPreviewResponse };
+
+const UNFRAMABLE =
+  "이 서버는 다른 화면 안에 넣지 못하게 막아 두었습니다(Content-Security-Policy frame-ancestors). 새 탭에서는 열립니다.";
 
 export interface PreviewFrameProps {
   readonly api: PreviewApi;
@@ -84,6 +89,12 @@ function PreviewSession(
       setState({ kind: permanent ? "refused" : "failed", message });
     };
     const enter = async (preview: OpenPreviewResponse): Promise<void> => {
+      // A frame would only show the browser's "blocked" page; the slot stays for a new tab.
+      if (preview.framing === "refused") {
+        current = preview;
+        setState({ kind: "unframable", preview });
+        return;
+      }
       const entry = await api.previewEntryUrl(preview);
       if (stopped) return;
       current = preview;
@@ -93,14 +104,22 @@ function PreviewSession(
     void api.openPreview(url).then(enter).catch(refuse);
 
     // The slot is kept while the page shows it. If it went to another address meanwhile, or
-    // Naru restarted, the answer names a new slot or binding and the frame enters again.
+    // Naru restarted, the answer names a new slot or binding and the frame enters again; so it
+    // does when the server starts or stops refusing frames.
     const renew = (): void => {
       if (stopped || current === null || document.visibilityState !== "visible") return;
       const held = current;
       api
         .openPreview(url)
         .then((next) => {
-          if (stopped || (next.origin === held.origin && next.binding === held.binding)) return;
+          if (
+            stopped ||
+            (next.origin === held.origin &&
+              next.binding === held.binding &&
+              next.framing === held.framing)
+          ) {
+            return;
+          }
           return enter(next);
         })
         .catch((failure: unknown) => {
@@ -145,6 +164,17 @@ function PreviewSession(
     };
   }, [entry]);
 
+  if (state.kind === "unframable") {
+    const preview = state.preview;
+    return (
+      <PreviewNotice
+        kind="refused"
+        message={UNFRAMABLE}
+        url={url}
+        onOpenTab={() => openPreviewTab(api, preview)}
+      />
+    );
+  }
   if (state.kind === "refused" || state.kind === "failed") {
     return (
       <PreviewNotice
@@ -167,31 +197,68 @@ function PreviewSession(
   );
 }
 
+/**
+ * Opens a preview's slot in a new tab through the same Gateway entrance as the frame (AP-D085):
+ * a fresh one-time ticket, and a tab cut off from this page before it loads anything. False when
+ * the browser kept the tab from opening or no ticket came.
+ */
+async function openPreviewTab(api: PreviewApi, preview: OpenPreviewResponse): Promise<boolean> {
+  // Opened during the press, before the ticket comes back, so a popup blocker lets it through.
+  const tab = window.open("about:blank", "_blank");
+  if (tab === null) return false;
+  tab.opener = null;
+  try {
+    tab.location.replace(await api.previewEntryUrl(preview));
+    return true;
+  } catch {
+    tab.close();
+    return false;
+  }
+}
+
 function PreviewNotice({
   kind,
   message,
   url,
   onRetry,
+  onOpenTab,
 }: {
   readonly kind: "refused" | "failed";
   readonly message: string;
   readonly url: string;
   readonly onRetry?: () => void;
+  /** Opens the preview in a new tab through the Gateway; the raw address otherwise. */
+  readonly onOpenTab?: () => Promise<boolean>;
 }): React.JSX.Element {
   const href = previewHref(url);
+  // When the browser keeps the tab from opening, the raw address is still there to try.
+  const [tabFailed, setTabFailed] = useState(false);
   return (
     <div className="preview-notice" role={kind === "failed" ? "alert" : "note"}>
       <p>{message}</p>
+      {tabFailed && (
+        <p role="status">새 탭을 열지 못했습니다. 아래 주소는 이 컴퓨터와 같은 망에서 열립니다.</p>
+      )}
       <div className="preview-notice-actions">
         {onRetry !== undefined && (
           <button type="button" onClick={onRetry}>
             다시 시도
           </button>
         )}
-        {href !== null && (
-          <a className="preview-new-tab" href={href} target="_blank" rel="noopener noreferrer">
+        {onOpenTab !== undefined && !tabFailed ? (
+          <button
+            className="preview-new-tab"
+            type="button"
+            onClick={() => void onOpenTab().then((opened) => setTabFailed(!opened))}
+          >
             새 탭으로 열기
-          </a>
+          </button>
+        ) : (
+          href !== null && (
+            <a className="preview-new-tab" href={href} target="_blank" rel="noopener noreferrer">
+              {tabFailed ? href : "새 탭으로 열기"}
+            </a>
+          )
         )}
       </div>
     </div>

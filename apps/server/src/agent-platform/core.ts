@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   AGENT_ROLE_COMMANDS,
   AgentTaskStatusSchema,
+  HANDOFF_ATTACHMENT_LIMIT,
   JobReportSchema,
   NARU_AGENT_LIMITS,
   StallCauseSchema,
@@ -1492,6 +1493,11 @@ export class AgentPlatformCore {
             agentSessionId: process.agentSessionId,
           },
         });
+        // Handing the terminal back is the answer to asking for it (AP-D085): its open
+        // terminal-control requests close here, so the agent gets both at once and the person
+        // never picks an option that was not about the terminal. Naru's own returns after a
+        // timeout leave them open; the person may not have done it yet.
+        if (input.reason === "release") this.#closeTerminalRequests(process.id, now, events);
         return process.id;
       },
       (id) => this.#requireSharedProcess(id),
@@ -2799,7 +2805,12 @@ export class AgentPlatformCore {
    */
   replyInJob(
     context: CommandContext,
-    input: { readonly goalId: string; readonly verbatim: string },
+    input: {
+      readonly goalId: string;
+      readonly verbatim: string;
+      /** The project whose orchestrator gets the words, as the person chose it (AP-D085). */
+      readonly to?: string;
+    },
   ): Instruction {
     this.#requireHuman(context.actor);
     return this.#command(
@@ -2813,9 +2824,13 @@ export class AgentPlatformCore {
           throw new AgentPlatformError("AGENT_INVALID_STATE", "Reopen a completed job instead.");
         }
         this.#assertScope(goal.scope);
-        // Words go to the job's own orchestrator; naming another project's orchestrator that
-        // joined the job sends them to that project instead (AP-D077).
-        const named = this.#namedJobOrchestrator(goal, tasks, delegations, input.verbatim);
+        // Words go to the job's own orchestrator, or to the one the person chose (AP-D085);
+        // without a choice, naming another project's orchestrator that joined the job by its
+        // name word sends them there (AP-D077).
+        const named =
+          input.to === undefined
+            ? this.#namedJobOrchestrator(goal, tasks, delegations, input.verbatim)
+            : this.#chosenJobOrchestrator(goal, tasks, delegations, input.to);
         const reply = this.#instruction({
           scope: named === null ? goal.scope : { kind: "project", projectId: named },
           author: { kind: "human" },
@@ -2874,6 +2889,29 @@ export class AgentPlatformCore {
       return new RegExp(`(^|[^a-z0-9])${word}([^a-z0-9]|$)`, "u").test(text);
     });
     return named.length === 1 ? named[0]! : null;
+  }
+
+  /**
+   * The project the person chose to write to in a job (AP-D085): null for the job's own, else
+   * another project the job asked whose orchestrator is still there. Anything else is refused;
+   * the words never go somewhere the person did not see.
+   */
+  #chosenJobOrchestrator(
+    goal: Instruction,
+    tasks: readonly AgentTask[],
+    delegations: readonly Instruction[],
+    to: string,
+  ): string | null {
+    if (to === scopeProjectId(goal.scope)) return null;
+    const joined = this.#jobOtherProjects(goal, tasks, delegations).includes(to);
+    const lead = joined ? this.leadProjectOrchestrator(to) : null;
+    if (lead === null || lead.retiredAt) {
+      throw new AgentPlatformError(
+        "AGENT_INVALID_REFERENCE",
+        "Words in a job go to its own orchestrator or to one of a project the job asked.",
+      );
+    }
+    return to;
   }
 
   /**
@@ -4020,16 +4058,20 @@ export class AgentPlatformCore {
       "handoff",
       (events) => {
         if (input.projectId !== null) this.#requireProject(input.projectId);
-        this.#checkHandoffPayload(input.projectId, input.payload);
-        this.#checkHandoffDrafts(agent, input.draftId, input.payload);
-        if (input.kind === "manual-test") this.#requireReviewedPiece(agent, input.payload);
+        const payload =
+          input.kind === "terminal-control"
+            ? this.#withOwnProcess(agent, input.projectId, input.payload)
+            : input.payload;
+        this.#checkHandoffPayload(input.projectId, payload);
+        this.#checkHandoffDrafts(agent, input.draftId, payload);
+        if (input.kind === "manual-test") this.#requireReviewedPiece(agent, payload);
         const handoff: Handoff = {
           id: this.#newId(),
           projectId: input.projectId,
           kind: input.kind,
           status: "open",
           requestedBy: context.actor,
-          payload: input.payload,
+          payload,
           resolution: null,
           jobGoalId: this.#handoffJob(
             agent,
@@ -4160,11 +4202,15 @@ export class AgentPlatformCore {
       "handoff",
       (events) => {
         const handoff = this.#requireHandoff(input.handoffId);
-        this.#checkHandoffPayload(handoff.projectId, input.payload);
-        this.#checkHandoffDrafts(agent, input.draftId, input.payload);
+        const payload =
+          handoff.kind === "terminal-control"
+            ? this.#withOwnProcess(agent, handoff.projectId, input.payload)
+            : input.payload;
+        this.#checkHandoffPayload(handoff.projectId, payload);
+        this.#checkHandoffDrafts(agent, input.draftId, payload);
         const updated: Handoff = {
           ...handoff,
-          payload: input.payload,
+          payload,
           round: (handoff.round ?? 1) + 1,
           draftId: input.draftId ?? handoff.draftId ?? null,
           updatedAt: this.#timestamp(),
@@ -4182,6 +4228,68 @@ export class AgentPlatformCore {
       },
       (id) => this.#requireHandoff(id),
     );
+  }
+
+  /**
+   * A terminal-control request carries its terminal (AP-D085). When its agent attached no process
+   * and runs exactly one live process of its own in the request's project, Naru attaches that one,
+   * so the person opens the terminal from the request. Naru's previews are never an agent's own.
+   */
+  #withOwnProcess(
+    agent: AgentSession | null,
+    projectId: string | null,
+    payload: HandoffPayload,
+  ): HandoffPayload {
+    const attachments = payload.attachments ?? [];
+    if (
+      agent === null ||
+      projectId === null ||
+      attachments.some((attachment) => attachment.kind === "process") ||
+      attachments.length >= HANDOFF_ATTACHMENT_LIMIT
+    ) {
+      return payload;
+    }
+    const previews = new Set(this.#store.listPreviews().map((preview) => preview.processId));
+    const own = this.#store
+      .listSharedProcesses({ projectId })
+      .filter(
+        (process) =>
+          process.agentSessionId === agent.id &&
+          (process.status === "starting" || process.status === "running") &&
+          !previews.has(process.id),
+      );
+    if (own.length !== 1) return payload;
+    return {
+      ...payload,
+      attachments: [...attachments, { kind: "process", processId: own[0]!.id }],
+    };
+  }
+
+  /**
+   * Closes the open terminal-control requests that attach a process the person handed back
+   * (AP-D085). The answer says what happened; no option was chosen.
+   */
+  #closeTerminalRequests(processId: string, now: string, events: EventDraft[]): void {
+    const process = this.#requireSharedProcess(processId);
+    for (const handoff of this.#store.listOpenHandoffs(process.projectId)) {
+      const attached = (handoff.payload.attachments ?? []).some(
+        (attachment) => attachment.kind === "process" && attachment.processId === processId,
+      );
+      if (handoff.kind !== "terminal-control" || !attached) continue;
+      const resolved: Handoff = {
+        ...handoff,
+        status: "resolved",
+        resolution: { decision: "터미널을 돌려줬어요.", chosenOption: null },
+        resolvedAt: now,
+      };
+      if (!this.#store.closeHandoff(resolved)) continue;
+      events.push({
+        type: "handoff.resolved",
+        projectId: handoff.projectId,
+        subjectId: handoff.id,
+        data: { kind: handoff.kind, chosenOption: null, by: "hold-release" },
+      });
+    }
   }
 
   /** Blocking tasks and attached processes must be the handoff's project's (AP-D050). */

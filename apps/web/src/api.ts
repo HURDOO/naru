@@ -784,10 +784,14 @@ export class NaruApi {
     return this.#request<JobConversation>(`/api/agent/jobs/${goalId}/conversation`);
   }
 
-  /** The person writes in an open job's conversation; no new round starts (AP-D069). */
-  replyInJob(goalId: string, verbatim: string): Promise<Instruction> {
+  /**
+   * The person writes in an open job's conversation; no new round starts (AP-D069). `to` names
+   * the project whose 총괄 gets it: the job's own or another it asked (AP-D085).
+   */
+  replyInJob(goalId: string, verbatim: string, to?: string): Promise<Instruction> {
     return this.#agentWrite(`/api/agent/jobs/${goalId}/reply`, {
       verbatim,
+      ...(to === undefined ? {} : { to }),
       idempotencyKey: key(),
     });
   }

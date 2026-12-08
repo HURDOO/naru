@@ -7,6 +7,8 @@ interface Harness {
   readonly cookie: { readonly name: string; readonly value: string };
   readonly devUrl: string;
   readonly otherDevUrl: string;
+  /** A server whose own policy refuses every frame (AP-D085). */
+  readonly closedDevUrl: string;
   readonly labelFile: string;
 }
 
@@ -201,6 +203,39 @@ test("a browser without isolated frames gets a reason and a new-tab link", async
     "href",
     info.devUrl,
   );
+});
+
+test("a server that refuses frames gets a reason, and its slot opens in a new tab", async ({
+  page,
+  request,
+}) => {
+  const info = await harness(request);
+  await signIn(page, info);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${info.origin}/`);
+  const pane = page.locator(".browser-pane");
+  await expect(previewFrame(page).locator("#label")).toBeVisible();
+
+  // Opening it looks at its headers once: no frame showing the browser's "blocked" page.
+  await pane.getByLabel("Browser 주소").fill(info.closedDevUrl);
+  await pane.getByRole("button", { name: "열기", exact: true }).click();
+  await expect(pane.getByText("다른 화면 안에 넣지 못하게 막아 두었습니다")).toBeVisible();
+  await expect(pane.locator("iframe")).toHaveCount(0);
+
+  // The new tab enters the same preview origin with a fresh ticket, at the top level, and has
+  // no way back to Naru's page.
+  const opened = page.context().waitForEvent("page");
+  await pane.getByRole("button", { name: "새 탭으로 열기", exact: true }).click();
+  const tab = await opened;
+  await expect(tab.locator("#label")).toHaveText("closed server");
+  expect(info.previewOrigins).toContain(new URL(tab.url()).origin);
+  expect(await tab.evaluate(() => window.opener === null)).toBe(true);
+  await tab.close();
+
+  // Back to the development server for the next test.
+  await pane.getByLabel("Browser 주소").fill(info.devUrl);
+  await pane.getByRole("button", { name: "열기", exact: true }).click();
+  await expect(previewFrame(page).locator("#label")).toBeVisible();
 });
 
 for (const viewport of [

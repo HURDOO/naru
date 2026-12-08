@@ -46,6 +46,7 @@ export type ConversationBlock =
       readonly answered: Answered | null;
     }
   | { readonly kind: "answer"; readonly key: string; text: string }
+  | SaidBlock
   | { readonly kind: "tools"; readonly key: string; readonly calls: ToolCall[] }
   | { readonly kind: "thinking"; readonly key: string; text: string }
   | {
@@ -79,6 +80,25 @@ export interface AskBlock {
   failed: boolean;
   /** The person's answer follows in this conversation (AP-D035). */
   answered: boolean;
+}
+
+/**
+ * What the agent said to the person in a job's conversation (`post_job_message`): its own words,
+ * read as words, not folded among its tool calls (AP-D085).
+ */
+export interface SaidBlock {
+  readonly kind: "said";
+  readonly key: string;
+  readonly text: string;
+  /** The call failed, so the job's conversation does not have it. */
+  failed: boolean;
+}
+
+/** The words of a `post_job_message` call, or null for any other call. */
+function naruSaid(name: string, input: Record<string, unknown>, key: string): SaidBlock | null {
+  if (name !== "mcp__naru__post_job_message") return null;
+  const text = typeof input.text === "string" ? input.text.trim() : "";
+  return text === "" ? null : { kind: "said", key, text, failed: false };
 }
 
 /** Naru tools that put a question to the person, and the handoff kind each implies. */
@@ -139,6 +159,7 @@ class Builder {
   readonly #used = new Set<string>();
   readonly #calls = new Map<string, ToolCall>();
   readonly #asks = new Map<string, AskBlock>();
+  readonly #said = new Map<string, SaidBlock>();
   readonly #keys = new Set<string>();
   /** The message or turn being read, and how many keys it gave so far. */
   #source = "";
@@ -185,6 +206,12 @@ class Builder {
         if (asked !== null) {
           if (typeof part.id === "string") this.#asks.set(part.id, asked);
           this.blocks.push(asked);
+          continue;
+        }
+        const said = naruSaid(part.name, asRecord(part.input) ?? {}, this.#key("said"));
+        if (said !== null) {
+          if (typeof part.id === "string") this.#said.set(part.id, said);
+          this.blocks.push(said);
           continue;
         }
         const call = claudeToolCall(
@@ -263,6 +290,15 @@ class Builder {
               resultText(result?.content) || JSON.stringify(result?.structuredContent ?? null),
             );
             this.blocks.push(asked);
+            break;
+          }
+          const said =
+            server === "naru"
+              ? naruSaid(`mcp__naru__${tool}`, asRecord(item.arguments) ?? {}, this.#key("said"))
+              : null;
+          if (said !== null) {
+            said.failed = item.status === "failed" || item.error != null;
+            this.blocks.push(said);
             break;
           }
           this.#tool({
@@ -411,8 +447,11 @@ class Builder {
             : { kind: "unknown" },
       text,
       at: instruction.createdAt,
+      // An agent's delegation shows the person's words it serves. The person's own next words in
+      // a job point at the job's first words too, but they are not something passed along with
+      // them (AP-D085).
       origin:
-        instruction.originUserInstructionId === null
+        instruction.originUserInstructionId === null || author.kind === "human"
           ? null
           : (this.#context.origins.find(
               (item) => item.id === instruction.originUserInstructionId,
@@ -494,6 +533,11 @@ class Builder {
     if (asked !== undefined) {
       if (part.is_error === true) asked.failed = true;
       asked.handoffId = handoffIdIn(resultText(part.content));
+      return;
+    }
+    const said = this.#said.get(part.tool_use_id);
+    if (said !== undefined) {
+      if (part.is_error === true) said.failed = true;
       return;
     }
     const call = this.#calls.get(part.tool_use_id);

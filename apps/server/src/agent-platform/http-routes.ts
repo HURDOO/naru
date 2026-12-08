@@ -545,7 +545,7 @@ export function registerAgentPlatformRoutes(
     const input = JobReplyRequestSchema.parse(request.body);
     return core.replyInJob(
       { actor: HUMAN, idempotencyKey: input.idempotencyKey },
-      { goalId: id, verbatim: input.verbatim },
+      { goalId: id, verbatim: input.verbatim, ...(input.to === undefined ? {} : { to: input.to }) },
     );
   });
 

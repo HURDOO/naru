@@ -2644,6 +2644,25 @@ button.ag-tool-call:hover {
   font-size: 12px;
 }
 
+/* What an agent said to the person in a job's conversation: its words, with where they went. */
+.ag-said {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ag-said-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ag-faint);
+  font-size: 12px;
+}
+
+.ag-said[data-failed="true"] .ag-said-label {
+  color: var(--ag-amber);
+}
+
 /* An agent's thinking, when its model shares it: in place, dimmer and smaller than its answers. */
 .ag-thinking {
   display: flex;

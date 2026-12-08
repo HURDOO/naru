@@ -24,7 +24,12 @@ import {
 import { NaruRepository } from "../src/database.js";
 import { AppError } from "../src/errors.js";
 import { ProjectPathPolicy } from "../src/path-policy.js";
-import { PreviewReplayStore, PreviewSlots, parsePreviewAddress } from "../src/preview-relay.js";
+import {
+  PreviewReplayStore,
+  PreviewSlots,
+  frameAncestorsRefuse,
+  parsePreviewAddress,
+} from "../src/preview-relay.js";
 import type { NaruSessionFacade } from "../src/session-facade.js";
 
 const ORIGIN = "https://naru.fixture.invalid";
@@ -146,6 +151,24 @@ describe("preview slots", () => {
     expect(slots.resolve("https://naru.fixture.invalid:9999", third.binding)).toEqual({
       state: "stale",
     });
+  });
+});
+
+describe("preview framing policy (AP-D085)", () => {
+  it("refuses only when a frame-ancestors policy leaves out a page on another origin", () => {
+    expect(frameAncestorsRefuse([])).toBe(false);
+    expect(frameAncestorsRefuse(["default-src 'self'; script-src 'unsafe-inline'"])).toBe(false);
+    expect(frameAncestorsRefuse(["frame-ancestors 'none'"])).toBe(true);
+    // 'self' is the preview origin, never the Naru page around it.
+    expect(frameAncestorsRefuse(["default-src 'self'; frame-ancestors 'self'"])).toBe(true);
+    expect(frameAncestorsRefuse(["frame-ancestors https://app.example.test"])).toBe(true);
+    expect(frameAncestorsRefuse(["frame-ancestors"])).toBe(true);
+    expect(frameAncestorsRefuse(["frame-ancestors *"])).toBe(false);
+    expect(frameAncestorsRefuse(["FRAME-ANCESTORS 'self' HTTPS:"])).toBe(false);
+    expect(frameAncestorsRefuse(["frame-ancestors https://*"])).toBe(false);
+    // Every policy must allow it, whether in one header or several.
+    expect(frameAncestorsRefuse(["frame-ancestors *, frame-ancestors 'none'"])).toBe(true);
+    expect(frameAncestorsRefuse(["frame-ancestors *", "frame-ancestors 'self'"])).toBe(true);
   });
 });
 
@@ -406,6 +429,8 @@ describe("preview relay", () => {
     const opened = OpenPreviewResponseSchema.parse(
       (await fixture.open(`http://127.0.0.1:${server.port}/`)).json(),
     );
+    // Opening looked at the page once, for whether it refuses frames (AP-D085).
+    const seen = server.requests.length;
     const relay = (binding: string, accept = "text/html") =>
       fixture.app.inject({
         method: "GET",
@@ -425,12 +450,58 @@ describe("preview relay", () => {
     expect(stale.headers["x-frame-options"]).toBeUndefined();
     expect(stale.headers["content-security-policy"]).not.toContain("frame-ancestors");
     expect((await relay("another-binding", "*/*")).headers["content-type"]).toContain("text/plain");
-    expect(server.requests).toHaveLength(0);
+    expect(server.requests).toHaveLength(seen);
 
     await server.close();
     const down = await relay(opened.binding);
     expect(down.statusCode).toBe(502);
     expect(down.body).toContain(`127.0.0.1:${server.port}`);
+  });
+
+  it("says when the server keeps itself out of every frame, after one look (AP-D085)", async () => {
+    // One slot per address opened here.
+    const fixture = await createFixture({
+      previewOrigins: [9443, 9444, 9445, 9446].map(
+        (port) => `https://naru.fixture.invalid:${port}`,
+      ),
+    });
+    const serve = async (headers: Record<string, string>) => {
+      const seen: string[] = [];
+      const server = createServer((request, response) => {
+        seen.push(request.url ?? "");
+        response.writeHead(200, { "content-type": "text/html", ...headers });
+        response.end("<!doctype html><p>page</p>");
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      closers.push(
+        () =>
+          new Promise<void>((resolvePromise) => {
+            server.closeAllConnections();
+            server.close(() => resolvePromise());
+          }),
+      );
+      return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, seen };
+    };
+    const framing = async (url: string) =>
+      OpenPreviewResponseSchema.parse((await fixture.open(url)).json()).framing;
+
+    // The transfer app: its own policy refuses every ancestor.
+    const closed = await serve({
+      "content-security-policy": "default-src 'self'; frame-ancestors 'none'",
+      "x-frame-options": "DENY",
+    });
+    expect(await framing(`${closed.url}/app?x=1#top`)).toBe("refused");
+    // One look at the page itself, without its fragment.
+    expect(closed.seen).toEqual(["/app?x=1"]);
+
+    // The Gateway drops X-Frame-Options from previews, so that alone refuses nothing.
+    expect(await framing((await serve({ "x-frame-options": "SAMEORIGIN" })).url)).toBeUndefined();
+    expect(
+      await framing((await serve({ "content-security-policy": "frame-ancestors https:" })).url),
+    ).toBeUndefined();
+    // Nothing answers: the frame shows what happens, as before.
+    expect(await framing("http://127.0.0.1:9/")).toBeUndefined();
   });
 
   it("relays a WebSocket with its subprotocol and the server's own Origin", async () => {

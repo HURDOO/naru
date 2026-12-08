@@ -742,7 +742,9 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
     "request_human_handoff",
     "Ask the human for a decision, manual test, terminal control or approval. Prepare the " +
       "recommendation, options, risks and environment first, and keep doing independent work. " +
-      "Use terminal_control when a password or other secret prompt appears; never type secrets.",
+      "Use terminal_control when a password or other secret prompt appears; never type secrets. " +
+      "Attach the terminal's process: the person opens it from the request, and handing it back " +
+      "closes the request.",
     z.strictObject({ kind: HandoffKindSchema, ...HandoffFields }),
     (core, context, input, runtime) => requestHandoff(core, context, runtime, input.kind, input),
   ),

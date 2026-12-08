@@ -978,6 +978,132 @@ describe("shared processes, holds and spawned agents (AP-D005, AP-D006)", () => 
   });
 });
 
+describe("a terminal handed to the person and back (AP-D074, AP-D085)", () => {
+  const terminalPayload = (attachments?: HandoffPayload["attachments"]): HandoffPayload => ({
+    ...handoffPayload([]),
+    reason: "ansible이 SSH 비밀번호를 물어요",
+    options: [],
+    recommendation: "터미널에서 직접 입력",
+    resumeCondition: "입력 뒤 결과를 읽고 이어서 적용",
+    ...(attachments === undefined ? {} : { attachments }),
+  });
+  const terminal = (fixture: ReturnType<typeof platform>, owner: string, purpose: string) => {
+    const started = fixture.core.startSharedProcess(fixture.ctx(agent(owner)), {
+      projectId: fixture.projectId,
+      purpose,
+      command: "ansible-playbook site.yml --ask-pass",
+      ports: [],
+      keep: "keep",
+    });
+    return fixture.core.updateSharedProcessState(SYSTEM, {
+      processId: started.id,
+      status: "running",
+    });
+  };
+
+  it("attaches the asking agent's only live terminal, and never picks one among several", () => {
+    const fixture = platform();
+    const { orchestrator, worker } = fixture.team();
+    const ask = (kind: "terminal-control" | "product-decision" = "terminal-control") =>
+      fixture.core.requestHandoff(fixture.ctx(agent(worker)), {
+        projectId: fixture.projectId,
+        kind,
+        payload: terminalPayload(),
+      });
+    // Another agent's terminal is not the asker's.
+    terminal(fixture, orchestrator, "orchestrator's own run");
+    const first = terminal(fixture, worker, "deploy");
+    expect(ask().payload.attachments).toEqual([{ kind: "process", processId: first.id }]);
+    // A question of another kind stays as the agent wrote it.
+    expect(ask("product-decision").payload.attachments).toBeUndefined();
+    // What the agent attached stays as it is.
+    const named = fixture.core.requestHandoff(fixture.ctx(agent(worker)), {
+      projectId: fixture.projectId,
+      kind: "terminal-control",
+      payload: terminalPayload([{ kind: "doc", path: "docs/DEPLOY.md" }]),
+    });
+    expect(named.payload.attachments).toEqual([
+      { kind: "doc", path: "docs/DEPLOY.md" },
+      { kind: "process", processId: first.id },
+    ]);
+
+    // With two live terminals Naru does not guess; the next round, after one ended, gets the other.
+    const second = terminal(fixture, worker, "deploy again");
+    const unsure = ask();
+    expect(unsure.payload.attachments).toBeUndefined();
+    fixture.core.updateSharedProcessState(SYSTEM, {
+      processId: first.id,
+      status: "exited",
+      exitCode: 0,
+    });
+    const next = fixture.core.updateHandoff(fixture.ctx(agent(worker)), {
+      handoffId: unsure.id,
+      payload: terminalPayload(),
+    });
+    expect(next.round).toBe(2);
+    expect(next.payload.attachments).toEqual([{ kind: "process", processId: second.id }]);
+  });
+
+  it("closes the request when the person hands the terminal back, not when Naru takes it back", () => {
+    const fixture = platform();
+    const { worker } = fixture.team();
+    const process = terminal(fixture, worker, "deploy");
+    const handoff = fixture.core.requestHandoff(fixture.ctx(agent(worker)), {
+      projectId: fixture.projectId,
+      kind: "terminal-control",
+      payload: terminalPayload(),
+    });
+    const other = fixture.core.requestHandoff(fixture.ctx(agent(worker)), {
+      projectId: fixture.projectId,
+      kind: "product-decision",
+      payload: terminalPayload([{ kind: "process", processId: process.id }]),
+    });
+    const events: AgentEvent[] = [];
+    fixture.core.subscribe((event) => events.push(event));
+    const hold = (actor: Actor, held: boolean, reason: "takeover" | "release" | "idle-timeout") =>
+      fixture.core.setSharedProcessHold(fixture.ctx(actor), {
+        processId: process.id,
+        held,
+        reason,
+      });
+
+    // Naru takes the terminal back after a quiet while: the person may not have typed yet.
+    hold(HUMAN, true, "takeover");
+    hold(SYSTEM, false, "idle-timeout");
+    expect(fixture.core.getHandoff(HUMAN, handoff.id).status).toBe("open");
+
+    hold(HUMAN, true, "takeover");
+    events.splice(0);
+    hold(HUMAN, false, "release");
+    expect(fixture.core.getHandoff(HUMAN, handoff.id)).toMatchObject({
+      status: "resolved",
+      resolution: { decision: "터미널을 돌려줬어요.", chosenOption: null },
+    });
+    // Only the terminal request closes; a question that merely shows the terminal stays.
+    expect(fixture.core.getHandoff(HUMAN, other.id).status).toBe("open");
+    // The agent gets the terminal and the answer in one go.
+    expect(events.map((event) => event.type)).toEqual([
+      "shared_process.hold_released",
+      "handoff.resolved",
+    ]);
+    expect(events[1]).toMatchObject({
+      subjectId: handoff.id,
+      data: { kind: "terminal-control", chosenOption: null, by: "hold-release" },
+    });
+    expect(events.every((event) => fixture.core.eventConcernsAgent(event, worker))).toBe(true);
+    // Answering it again is refused, as for any closed request.
+    expectCode(
+      () =>
+        fixture.core.resolveHandoff(fixture.ctx(HUMAN), {
+          handoffId: handoff.id,
+          decision: "비밀번호 입력",
+          chosenOption: "비밀번호 입력",
+        }),
+      "AGENT_INVALID_STATE",
+    );
+  });
+});
+
 describe("cleaning up agents that no longer run (AP-D033)", () => {
   it("hides stopped agents and ended processes, keeps records and refuses running ones", () => {
     const fixture = platform();

@@ -472,6 +472,68 @@ export function relayPreviewWebSocket(
   connect(0);
 }
 
+/** How long opening a preview waits to see whether its server refuses frames (AP-D085). */
+const FRAMING_PROBE_TIMEOUT_MS = 3_000;
+
+/**
+ * Whether a server's Content-Security-Policy keeps its page out of the preview frame (AP-D085).
+ * The Gateway drops `X-Frame-Options` from preview responses and adds its own
+ * `frame-ancestors <canonical Origin>` (PI-D021), so only the server's own `frame-ancestors` can
+ * refuse. Every policy must allow the Naru page around the frame; seen from a preview origin on
+ * another port only `*`, a scheme (`https:`) or a host wildcard (`https://*`) does. `'self'` is the
+ * preview origin, never Naru's, and a host the server names is taken as not Naru's either.
+ */
+export function frameAncestorsRefuse(headers: readonly string[]): boolean {
+  for (const header of headers) {
+    // One header may carry several policies, separated by commas.
+    for (const policy of header.split(",")) {
+      const directive = policy
+        .split(";")
+        .map((part) => part.trim().split(/\s+/u))
+        .find((tokens) => tokens[0]?.toLowerCase() === "frame-ancestors");
+      if (directive === undefined) continue;
+      const allows = directive
+        .slice(1)
+        .map((source) => source.toLowerCase())
+        .some((source) => source === "*" || /^https?:(?:\/\/\*)?$/u.test(source));
+      if (!allows) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Asks the previewed server for the page once, as the frame would, and reads only its headers
+ * (AP-D085). False when it does not answer in time or at all: the frame then shows what happens.
+ */
+export async function previewRefusesFraming(
+  target: PreviewTarget,
+  path: string,
+  timeoutMs = FRAMING_PROBE_TIMEOUT_MS,
+): Promise<boolean> {
+  // The fragment stays in the browser.
+  const requestPath = path.split("#")[0] || "/";
+  for (const address of target.addresses) {
+    try {
+      const response = await requestTarget(
+        address,
+        target.port,
+        "GET",
+        requestPath,
+        { host: target.host, accept: "text/html,*/*" },
+        undefined,
+        timeoutMs,
+      );
+      const policies = response.headersDistinct["content-security-policy"] ?? [];
+      response.destroy();
+      return frameAncestorsRefuse(policies);
+    } catch (error) {
+      if (!isConnectionRefused(error)) return false;
+    }
+  }
+  return false;
+}
+
 function orderedAddresses(target: PreviewTarget, preferred: string | undefined): readonly string[] {
   if (preferred === undefined || !target.addresses.includes(preferred)) return target.addresses;
   return [preferred, ...target.addresses.filter((address) => address !== preferred)];
@@ -484,11 +546,12 @@ function requestTarget(
   path: string,
   headers: OutgoingHttpHeaders,
   body: Buffer | undefined,
+  timeoutMs = PREVIEW_IDLE_TIMEOUT_MS,
 ): Promise<IncomingMessage> {
   return new Promise<IncomingMessage>((resolvePromise, reject) => {
     const upstream = httpRequest({ host: address, port, method, path, headers }, resolvePromise);
     upstream.once("error", reject);
-    upstream.setTimeout(PREVIEW_IDLE_TIMEOUT_MS, () => {
+    upstream.setTimeout(timeoutMs, () => {
       upstream.destroy(
         Object.assign(new Error("Preview server timed out."), { code: "ETIMEDOUT" }),
       );

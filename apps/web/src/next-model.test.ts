@@ -1,4 +1,5 @@
 import type {
+  AgentEvent,
   AgentSession,
   AgentTask,
   Handoff,
@@ -12,17 +13,23 @@ import type { InboxItem } from "./agent-model";
 import type { AgentJob, AgentPendingApproval, AgentWorking, WorkPreviewView } from "./api";
 import type { ConversationItem } from "./job-conversation";
 import {
+  addressedRecipient,
   foldText,
   headStateLabel,
   itemJob,
   jobEndable,
   jobPreviews,
+  latestJobWords,
+  leadName,
   listEntries,
   liveActivity,
   mainLine,
   oneLine,
+  seeJobWords,
   startingJob,
   threadHeads,
+  unseenJobWords,
+  type SeenWords,
 } from "./next-model";
 
 const PROJECT = "a0000000-0000-4000-8000-000000000001";
@@ -144,6 +151,63 @@ function working(of: AgentSession, tool: string, target: string | null): AgentWo
     activity: { tool, target, since: AT },
   };
 }
+
+describe("leadName", () => {
+  const TRANSFER = "a0000000-0000-4000-8000-0000000000aa";
+  const names: Record<string, string> = { [PROJECT]: "production", [TRANSFER]: "transfer" };
+  const projectName = (projectId: string | null) =>
+    projectId === null ? "전체" : (names[projectId] ?? "?");
+
+  it("calls the job's own 총괄 just that, and another project's by its project (AP-D085)", () => {
+    // In a transfer job, production's 총괄 is named even when the old screen last chose
+    // production (opening its terminal there did).
+    expect(leadName(TRANSFER, TRANSFER, projectName)).toBe("총괄");
+    expect(leadName(PROJECT, TRANSFER, projectName)).toBe("production 총괄");
+    // A job given everywhere: the main 총괄 is its own.
+    expect(leadName(null, null, projectName)).toBe("총괄");
+  });
+
+  it("names every 총괄 by its project outside a job", () => {
+    expect(leadName(TRANSFER, undefined, projectName)).toBe("transfer 총괄");
+    expect(leadName(null, undefined, projectName)).toBe("전체 총괄");
+  });
+});
+
+describe("addressedRecipient", () => {
+  const own = { key: "transfer-lead", projectId: id(50), names: ["transfer", "cabin"] };
+  const production = { key: "production-lead", projectId: id(51), names: ["production", "castle"] };
+  const blog = { key: "blog-lead", projectId: id(52), names: ["blog", "maple"] };
+
+  it("moves to another project's 총괄 the person names by project or name word (AP-D085)", () => {
+    expect(addressedRecipient("production 너가 ansible 만들어서 돌려줘", own, [production])).toBe(
+      "production-lead",
+    );
+    expect(addressedRecipient("Castle, 비밀번호는 내가 넣을게", own, [production])).toBe(
+      "production-lead",
+    );
+    expect(addressedRecipient("castle아 끝났어?", own, [production])).toBe("production-lead");
+  });
+
+  it("stays when the words name nothing, the job's own project too, or several others", () => {
+    expect(addressedRecipient("좋아, 그렇게 해", own, [production])).toBeNull();
+    // A whole word only: a longer word that starts with a name is not it.
+    expect(addressedRecipient("productions 폴더도 봐", own, [production])).toBeNull();
+    // Talking about production to transfer's 총괄.
+    expect(addressedRecipient("transfer는 production 결과 나오면 반영해", own, [production])).toBe(
+      null,
+    );
+    expect(addressedRecipient("cabin, castle 결과 보고 반영해", own, [production])).toBeNull();
+    expect(addressedRecipient("production이랑 blog 둘 다 봐", own, [production, blog])).toBeNull();
+  });
+
+  it("ignores names too short to tell apart and reads names with symbols as they are", () => {
+    const short = { key: "x-lead", projectId: id(53), names: ["x", ""] };
+    expect(addressedRecipient("x 축 값 고쳐", own, [short])).toBeNull();
+    const dotted = { key: "dot-lead", projectId: id(54), names: ["naru.next", "falcon"] };
+    expect(addressedRecipient("naru.next 쪽에 물어봐", own, [dotted])).toBe("dot-lead");
+    expect(addressedRecipient("naruxnext 쪽에 물어봐", own, [dotted])).toBeNull();
+  });
+});
 
 describe("liveActivity", () => {
   it("says what the running tool does in words, with a short target", () => {
@@ -334,6 +398,22 @@ describe("listEntries", () => {
       ["예전 일", "done"],
     ]);
     expect(entries[0]!.sub).toBe("작업 4개 중 1개 끝남");
+    expect(entries.map((entry) => entry.fresh)).toEqual([false, false, false]);
+  });
+
+  it("marks a job with words this device has not seen, in the same place (AP-D085)", () => {
+    const entries = listEntries({
+      jobs: [done, job],
+      inbox,
+      working: new Map(),
+      panes: [pane],
+      fresh: new Set([done.goal.id]),
+    });
+    expect(entries.map((entry) => [entry.title, entry.fresh])).toEqual([
+      ["로그인을 passkey로 바꿔 줘", false],
+      ["설정 화면 시안", false],
+      ["예전 일", true],
+    ]);
   });
 
   it("finds the job an approval waits in from its agent's task", () => {
@@ -345,6 +425,76 @@ describe("listEntries", () => {
       approval,
     };
     expect(itemJob(item, [job])).toBe(goal.id);
+  });
+});
+
+describe("new words in other jobs (AP-D085)", () => {
+  const PWA = id(700);
+  const COTURN = id(701);
+  let seq = 0;
+  const event = (
+    type: AgentEvent["type"],
+    subjectId: string,
+    actor: AgentEvent["actor"] = { kind: "agent", agentSessionId: ginger.id },
+  ): AgentEvent => ({
+    seq: (seq += 1),
+    id: id(800 + seq),
+    type,
+    projectId: PROJECT,
+    actor,
+    subjectId,
+    correlationId: type === "job.message" ? id(900 + seq) : subjectId,
+    data: {},
+    createdAt: AT,
+  });
+  const events = [
+    event("job.message", PWA), // 1
+    event("task.updated", PWA), // 2
+    event("job.message", COTURN, { kind: "agent", agentSessionId: lead.id }), // 3
+    event("job.message", PWA), // 4: "급해요: 대시보드에서 롤백해 주세요"
+    event("instruction.created", COTURN, { kind: "human" }), // 5
+    event("job.reported", COTURN, { kind: "agent", agentSessionId: lead.id }), // 6
+  ];
+
+  it("reads each job's latest word from an agent: a message or a result report", () => {
+    const words = latestJobWords(events);
+    expect(words.get(PWA)).toEqual({
+      goalId: PWA,
+      seq: 4,
+      kind: "message",
+      messageId: id(904),
+      agentSessionId: ginger.id,
+    });
+    expect(words.get(COTURN)).toMatchObject({ seq: 6, kind: "report", messageId: null });
+  });
+
+  it("shows what came after this device last looked, never the job being read", () => {
+    const words = latestJobWords(events);
+    // The person read coturn after its report, and PWA before cabin's second word.
+    let seen: SeenWords = { since: 0, jobs: { [PWA]: 1 } };
+    seen = seeJobWords(seen, COTURN, 6);
+    expect(unseenJobWords(words, seen, COTURN).map((word) => word.goalId)).toEqual([PWA]);
+    // Reading PWA now: nothing is new elsewhere, and once seen it stays seen.
+    expect(unseenJobWords(words, seen, PWA)).toEqual([]);
+    seen = seeJobWords(seen, PWA, 4);
+    expect(unseenJobWords(words, seen, null)).toEqual([]);
+    // Seeing an earlier word again changes nothing.
+    expect(seeJobWords(seen, PWA, 2)).toBe(seen);
+    // A device that starts keeping track now finds nothing said before as new.
+    expect(unseenJobWords(words, { since: 6, jobs: {} }, null)).toEqual([]);
+    // Newest first.
+    expect(unseenJobWords(words, { since: 0, jobs: {} }, null).map((word) => word.goalId)).toEqual([
+      COTURN,
+      PWA,
+    ]);
+  });
+
+  it("keeps the jobs seen last and lets go of the rest without bringing them back", () => {
+    let seen: SeenWords = { since: 0, jobs: {} };
+    for (let n = 1; n <= 201; n += 1) seen = seeJobWords(seen, id(2_000 + n), n * 10);
+    expect(Object.keys(seen.jobs)).toHaveLength(200);
+    expect(seen.jobs[id(2_001)]).toBeUndefined();
+    expect(seen.since).toBe(10);
   });
 });
 

@@ -9,10 +9,28 @@ import { currentAppBasePath } from "./app-base-path";
 import { useConversationMapData } from "./conversation-map";
 import { AskItem, Face } from "./NextAsks";
 import { useSpeaker } from "./next-speaker";
-import { browserStorage, readOpenJob, writeOpenJob } from "./next-choice";
+import {
+  browserStorage,
+  readOpenJob,
+  readSeenWords,
+  writeOpenJob,
+  writeSeenWords,
+} from "./next-choice";
 import { NextScreenContext, type NextScreen, useNextScreen } from "./next-context";
 import { Arrow, Chevron, NextJob } from "./NextConversation";
-import { itemJob, jobTitle, listEntries, startingJob, type ListEntry } from "./next-model";
+import {
+  itemJob,
+  jobTitle,
+  latestJobWords,
+  listEntries,
+  oneLine,
+  seeJobWords,
+  startingJob,
+  unseenJobWords,
+  type JobWord,
+  type ListEntry,
+  type SeenWords,
+} from "./next-model";
 import { WorkPlace } from "./NextWork";
 import "./agent-app.css";
 import "./next-app.css";
@@ -209,6 +227,35 @@ export default function NextApp(props: NextAppProps): React.JSX.Element {
     if (view?.kind === "job") writeOpenJob(basePath, view.goalId, storage);
   }, [basePath, storage, view]);
 
+  // New words in other jobs (AP-D085): what this device saw, kept per Naru app.
+  const [seen, setSeen] = useState<SeenWords | null>(() => readSeenWords(basePath, storage));
+  const events = context?.events;
+  const words = useMemo(() => latestJobWords(events ?? []), [events]);
+  // The job the person reads now; on a phone the list covers it.
+  const reading = chosen?.kind === "job" && !(narrow && screen === "list") ? chosen.goalId : null;
+  const readingSeq = reading === null ? null : (words.get(reading)?.seq ?? null);
+  // The first time on this device, what was said before is not news; what the person reads is
+  // seen as it comes. Both settle during this render, as the board's notices above do.
+  if (seen === null && context !== null) {
+    setSeen({ since: events?.at(-1)?.seq ?? 0, jobs: {} });
+  } else if (seen !== null && reading !== null && readingSeq !== null) {
+    const next = seeJobWords(seen, reading, readingSeq);
+    if (next !== seen) setSeen(next);
+  }
+  useEffect(() => {
+    if (seen !== null) writeSeenWords(basePath, seen, storage);
+  }, [basePath, seen, storage]);
+  const unseen = useMemo(
+    () =>
+      seen === null
+        ? []
+        : unseenJobWords(words, seen, reading).filter((word) =>
+            context?.jobs.some((job) => job.goal.id === word.goalId),
+          ),
+    [context?.jobs, reading, seen, words],
+  );
+  const fresh = useMemo(() => new Set(unseen.map((word) => word.goalId)), [unseen]);
+
   if (context === null || chosen === null) {
     return (
       <div className="nx" data-loading="true">
@@ -237,6 +284,7 @@ export default function NextApp(props: NextAppProps): React.JSX.Element {
         >
           <Sidebar
             view={chosen}
+            fresh={fresh}
             onView={(next) => {
               setView(next);
               setSide(null);
@@ -252,6 +300,14 @@ export default function NextApp(props: NextAppProps): React.JSX.Element {
                   닫기
                 </button>
               </p>
+            )}
+            {unseen[0] !== undefined && seen !== null && (
+              <NewWords
+                word={unseen[0]}
+                more={unseen.length - 1}
+                onOpen={openJob}
+                onDismiss={(word) => setSeen(seeJobWords(seen, word.goalId, word.seq))}
+              />
             )}
             {chosen.kind === "waiting" ? (
               <Waiting onBack={() => setScreen("list")} />
@@ -285,20 +341,97 @@ export default function NextApp(props: NextAppProps): React.JSX.Element {
   );
 }
 
+/**
+ * One line over what the person reads when an agent said something in another job (AP-D085):
+ * which job, who, and the first line of it, with a way there. Naru does not judge the words.
+ */
+function NewWords({
+  word,
+  more,
+  onOpen,
+  onDismiss,
+}: {
+  readonly word: JobWord;
+  /** Other jobs with new words besides this one. */
+  readonly more: number;
+  readonly onOpen: (goalId: string) => void;
+  readonly onDismiss: (word: JobWord) => void;
+}): React.JSX.Element | null {
+  const app = useAgentApp();
+  const speaker = useSpeaker();
+  const job = app.jobs.find((each) => each.goal.id === word.goalId);
+  const { goalId, kind, messageId, seq } = word;
+  const key = `${goalId}:${seq}`;
+  // The words themselves come with the job's conversation, read once per new word.
+  const [line, setLine] = useState<{ readonly key: string; readonly text: string } | null>(null);
+  useEffect(() => {
+    let live = true;
+    void app.api.jobConversation(goalId).then(
+      (conversation) => {
+        const text =
+          kind === "message"
+            ? conversation.messages.find((message) => message.id === messageId)?.text
+            : conversation.reports?.at(-1)?.summary;
+        if (live && text !== undefined) setLine({ key, text: oneLine(text) });
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [app.api, goalId, key, kind, messageId]);
+  if (job === undefined) return null;
+  const who = speaker(app.agentById(word.agentSessionId)).name;
+  const said = line?.key === key ? line.text : null;
+  return (
+    <div className="nx-fresh" role="status">
+      <p className="nx-fresh-text">
+        <b>다른 일에 새 말{more > 0 ? ` 외 ${more}건` : ""}</b>
+        <span>
+          {jobTitle(job)} · {who}
+          {kind === "report" ? " · 결과 보고" : ""}
+          {said === null ? "" : ` · ${said}`}
+        </span>
+      </p>
+      <button className="nx-chip" type="button" onClick={() => onOpen(goalId)}>
+        열기
+      </button>
+      <button
+        className="nx-icon"
+        type="button"
+        aria-label="새 말 알림 닫기"
+        onClick={() => onDismiss(word)}
+      >
+        <Close />
+      </button>
+    </div>
+  );
+}
+
 function Sidebar({
   view,
+  fresh,
   onView,
   onLeave,
 }: {
   readonly view: View;
+  /** Jobs with words this device has not seen (AP-D085). */
+  readonly fresh: ReadonlySet<string>;
   readonly onView: (view: View) => void;
   readonly onLeave: () => void;
 }): React.JSX.Element {
   const app = useAgentApp();
   const map = useConversationMapData(app.api);
   const entries = useMemo(
-    () => listEntries({ jobs: app.jobs, inbox: app.inbox, working: app.working, panes: map.panes }),
-    [app.inbox, app.jobs, app.working, map.panes],
+    () =>
+      listEntries({
+        jobs: app.jobs,
+        inbox: app.inbox,
+        working: app.working,
+        panes: map.panes,
+        fresh,
+      }),
+    [app.inbox, app.jobs, app.working, fresh, map.panes],
   );
   const groups = useMemo(() => {
     const byProject = new Map<string | null, ListEntry[]>();
@@ -361,6 +494,7 @@ function Sidebar({
                 <span>{entry.title}</span>
                 {entry.sub !== null && <small>{entry.sub}</small>}
               </span>
+              {entry.fresh && <span className="nx-new">새 말</span>}
               <span
                 className="nx-dot"
                 data-state={entry.state}

@@ -66,6 +66,7 @@ import {
   PreviewRequestAuthenticator,
   PreviewSlots,
   parsePreviewAddress,
+  previewRefusesFraming,
   relayPreviewHttp,
   relayPreviewWebSocket,
   systemLocalAddresses,
@@ -592,7 +593,7 @@ export async function buildApp(
   });
 
   // A browser Pane asks for a preview slot before it frames a server on this computer (AP-D054).
-  app.post("/api/previews", (request) => {
+  app.post("/api/previews", async (request) => {
     requireUnsafeRequest(request, config, sessions);
     const input = OpenPreviewRequestSchema.parse(request.body);
     if (previewRelay === undefined) {
@@ -603,10 +604,15 @@ export async function buildApp(
       );
     }
     const parsed = parsePreviewAddress(input.url, previewRelay.policy);
+    const slot = previewRelay.slots.open(parsed.target);
+    // A server that refuses every frame shows a blank "blocked" page there; the screen says why
+    // and opens it in a new tab instead (AP-D085).
+    const refused = await previewRefusesFraming(parsed.target, parsed.path);
     const response: OpenPreviewResponse = {
-      ...previewRelay.slots.open(parsed.target),
+      ...slot,
       path: parsed.path,
       url: parsed.url,
+      ...(refused ? { framing: "refused" as const } : {}),
     };
     return response;
   });

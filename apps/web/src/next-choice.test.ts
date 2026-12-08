@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   readOpenJob,
   readScreenChoice,
+  readSeenWords,
   SCREEN_CHOICE_KEY,
   writeOpenJob,
   writeScreenChoice,
+  writeSeenWords,
 } from "./next-choice";
 
 function memory(initial: Record<string, string> = {}) {
@@ -68,5 +70,33 @@ describe("open job", () => {
     expect(() => writeOpenJob("/", "job", broken)).not.toThrow();
     expect(readOpenJob("/", broken)).toBeNull();
     expect(readOpenJob("/", null)).toBeNull();
+  });
+});
+
+describe("seen words (AP-D085)", () => {
+  it("keeps what this device saw per Naru app, and starts over from what it cannot read", () => {
+    const storage = memory({ "naru.next.seen:/broken": "{not json" });
+    writeSeenWords("/naru-a", { since: 40, jobs: { "job-a": 52 } }, storage);
+    expect(readSeenWords("/naru-a", storage)).toEqual({ since: 40, jobs: { "job-a": 52 } });
+    expect(readSeenWords("/naru-b", storage)).toBeNull();
+    expect(readSeenWords("/broken", storage)).toBeNull();
+    storage.values.set("naru.next.seen:/odd", JSON.stringify({ since: 3, jobs: { a: 4, b: "x" } }));
+    expect(readSeenWords("/odd", storage)).toEqual({ since: 3, jobs: { a: 4 } });
+    storage.values.set("naru.next.seen:/odd", JSON.stringify({ jobs: {} }));
+    expect(readSeenWords("/odd", storage)).toBeNull();
+  });
+
+  it("works without storage", () => {
+    const broken = {
+      getItem: () => {
+        throw new Error("blocked");
+      },
+      setItem: () => {
+        throw new Error("blocked");
+      },
+    };
+    expect(() => writeSeenWords("/", { since: 0, jobs: {} }, broken)).not.toThrow();
+    expect(readSeenWords("/", broken)).toBeNull();
+    expect(readSeenWords("/", null)).toBeNull();
   });
 });

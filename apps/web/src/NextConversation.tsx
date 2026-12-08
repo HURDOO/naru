@@ -2,6 +2,7 @@ import type { AgentSession, JobMessage } from "@naru/contracts/naru-agent/v1";
 import {
   type FormEvent,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -19,8 +20,9 @@ import { jobCompleted } from "./jobs-model";
 import { ApprovalAsk, Face, HandoffAsk } from "./NextAsks";
 import { useNextScreen } from "./next-context";
 import { EndJob } from "./NextEnd";
-import { useSpeaker } from "./next-speaker";
+import { SpeakerHomeContext, useSpeaker } from "./next-speaker";
 import {
+  addressedRecipient,
   foldText,
   goalProjectId,
   headStateLabel,
@@ -28,9 +30,11 @@ import {
   jobEndable,
   jobPreviews,
   jobTitle,
+  leadName,
   liveActivity,
   mainLine,
   oneLine,
+  type Recipient,
   threadHeads,
   type ThreadHead,
 } from "./next-model";
@@ -38,7 +42,21 @@ import {
 const CONVERSATION_POLL_MS = 3_000;
 
 /** A job as one conversation (시안 C1): the person and 총괄 above, each worker's place below. */
-export function NextJob({
+export function NextJob(props: {
+  readonly goalId: string;
+  readonly onBack: () => void;
+}): React.JSX.Element {
+  const app = useAgentApp();
+  const job = app.jobs.find((each) => each.goal.id === props.goalId);
+  return (
+    // 총괄 is this job's own; the project the old screen chose last does not decide it.
+    <SpeakerHomeContext.Provider value={job === undefined ? undefined : goalProjectId(job)}>
+      <JobView {...props} />
+    </SpeakerHomeContext.Provider>
+  );
+}
+
+function JobView({
   goalId,
   onBack,
 }: {
@@ -109,12 +127,36 @@ export function NextJob({
   const projectId = job === undefined ? null : goalProjectId(job);
   const project = app.board.projects.find((each) => each.projectId === projectId);
   const lead = project === undefined ? undefined : projectOrchestrator(project);
+  // Other projects' 총괄 the job asked (AP-D077); the person writes to them directly (AP-D085).
+  const joined = useMemo(
+    () =>
+      (conversation?.joinedAgentSessionIds ?? [])
+        .map((id) => app.agentById(id) ?? conversation?.agents.find((agent) => agent.id === id))
+        .filter((agent): agent is AgentSession => agent !== undefined && !agent.retiredAt),
+    [app, conversation],
+  );
   const leadApprovals = approvals.filter(
     (approval) =>
       isOrchestrator(app.agentById(approval.agentSessionId)) &&
       job?.projectIds.includes(app.agentById(approval.agentSessionId)?.projectId ?? ""),
   );
   const waitingWord = awaiting(items);
+  // Words the person sent to another project's 총괄 wait on that one.
+  const waitingScope = waitingWord?.word.scope;
+  const waitingElsewhere =
+    waitingScope?.kind === "project" && waitingScope.projectId !== projectId
+      ? waitingScope.projectId
+      : null;
+  const waitingLabel =
+    waitingWord === null
+      ? null
+      : waitingElsewhere === null
+        ? wordProgress(waitingWord.receipt, lead, "총괄")
+        : wordProgress(
+            waitingWord.receipt,
+            joined.find((agent) => agent.projectId === waitingElsewhere),
+            leadName(waitingElsewhere, undefined, (id) => app.projectName(id)),
+          );
   // What 총괄 does right now, like a worker's live line; a turn stopped on an approval is not.
   const leadLive =
     lead === undefined || leadApprovals.length > 0 ? null : liveActivity(app.working.get(lead.id));
@@ -208,7 +250,7 @@ export function NextJob({
               goalId={goalId}
               item={item}
               waitingWordId={waitingWord?.word.id ?? null}
-              waitingLabel={waitingWord === null ? null : wordProgress(waitingWord.receipt, lead)}
+              waitingLabel={waitingLabel}
             />
           ))}
           {lead !== undefined && leadLive !== null && (
@@ -277,10 +319,10 @@ export function NextJob({
       {job !== undefined && (
         <Composer
           goalId={goalId}
+          projectId={projectId}
           lead={lead}
+          joined={joined}
           completed={completed}
-          // Who reads it, by project: the person sees which job they write in before sending.
-          to={`${app.projectName(projectId)} 총괄`}
           onSent={() => setTick((n) => n + 1)}
         />
       )}
@@ -303,11 +345,13 @@ export function NextJob({
 function wordProgress(
   receipt: { readonly deliveredAt: string | null; readonly readAt: string | null },
   lead: AgentSession | undefined,
+  /** Who it went to: 총괄, or another project's "<project> 총괄". */
+  name: string,
 ): string {
   // What the lead does after reading shows on its own line at the end of the conversation.
-  if (receipt.readAt !== null) return "총괄이 읽었어요";
-  if (receipt.deliveredAt !== null) return "총괄에게 전해졌어요";
-  if (lead !== undefined && !isLive(lead)) return "총괄이 꺼져 있어요. 보내면 다시 켜요";
+  if (receipt.readAt !== null) return `${name}이 읽었어요`;
+  if (receipt.deliveredAt !== null) return `${name}에게 전해졌어요`;
+  if (lead !== undefined && !isLive(lead)) return `${name}이 꺼져 있어요. 보내면 다시 켜요`;
   return "전하는 중";
 }
 
@@ -325,19 +369,28 @@ function MainItem({
   const app = useAgentApp();
   const next = useNextScreen();
   const speaker = useSpeaker();
+  const home = useContext(SpeakerHomeContext);
   switch (item.kind) {
-    case "person":
+    case "person": {
+      // Words the person sent to another project's 총괄 say so where they were said.
+      const scope = item.instruction.scope;
+      const elsewhere =
+        home !== undefined && scope.kind === "project" && scope.projectId !== home
+          ? ` · ${leadName(scope.projectId, undefined, (id) => app.projectName(id))}에게`
+          : "";
       return (
         <div className="nx-mine">
           <div className="nx-bubble">{item.instruction.verbatim ?? "(지운 말)"}</div>
           <span className="nx-meta">
             {clock(item.at)}
+            {elsewhere}
             {item.instruction.id === waitingWordId && waitingLabel !== null
               ? ` · ${waitingLabel}`
               : ""}
           </span>
         </div>
       );
+    }
     case "agent": {
       const agent = app.agentById(item.message.authorAgentSessionId);
       // A worker's words stay in the job's record as one line; 총괄 talks in bubbles.
@@ -595,16 +648,20 @@ function Head({ head }: { readonly head: ThreadHead }): React.JSX.Element {
 
 function Composer({
   goalId,
+  projectId,
   lead,
+  joined,
   completed,
-  to,
   onSent,
 }: {
   readonly goalId: string;
+  /** The job's own project; null for a job given everywhere. */
+  readonly projectId: string | null;
   readonly lead: AgentSession | undefined;
+  /** Other projects' 총괄 the job asked (AP-D077). */
+  readonly joined: readonly AgentSession[];
   /** An ended job: the words reopen it for the next round (AP-D036). */
   readonly completed: boolean;
-  readonly to: string;
   readonly onSent: () => void;
 }): React.JSX.Element {
   const app = useAgentApp();
@@ -612,6 +669,8 @@ function Composer({
   const speaker = useSpeaker();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  // The 총괄 the person chose on the chips; it stays until they choose another.
+  const [picked, setPicked] = useState<string | null>(null);
   // A note that something did not come back stays until the next send.
   const [sent, setSent] = useState<{ readonly text: string; readonly stays: boolean } | null>(null);
   const input = useRef<HTMLTextAreaElement | null>(null);
@@ -620,27 +679,72 @@ function Composer({
     const timer = window.setTimeout(() => setSent(null), 4_000);
     return () => window.clearTimeout(timer);
   }, [sent]);
+
+  // Whom the words go to (AP-D085): the job's own 총괄, or another project's it asked. The person
+  // sees it on the chips before sending; naming another project while writing moves the choice
+  // there until the person picks one themselves.
+  const own: Recipient = {
+    key: lead?.id ?? "own",
+    projectId,
+    names: [projectId === null ? "" : app.projectName(projectId), lead?.nameWord ?? ""],
+  };
+  const others: Recipient[] = joined.map((agent) => ({
+    key: agent.id,
+    projectId: agent.projectId,
+    names: [app.projectName(agent.projectId), agent.nameWord ?? ""],
+  }));
+  // Writing in an ended job reopens it with its own 총괄 (AP-D036).
+  const choosing = !completed && others.length > 0;
+  const guessed = choosing && picked === null ? addressedRecipient(text, own, others) : null;
+  const chosen = choosing
+    ? ([own, ...others].find((each) => each.key === (picked ?? guessed)) ?? own)
+    : own;
+  const chosenLead = chosen === own ? lead : joined.find((agent) => agent.id === chosen.key);
+  const named = (projectId: string | null) =>
+    leadName(projectId, undefined, (id) => app.projectName(id));
+  const to = named(chosen.projectId);
   const prompt = completed ? `${to}에게 말하면 이 일이 다시 열려요` : `${to}에게 말하기`;
   return (
     <div className="nx-composer">
+      {choosing && (
+        <div className="nx-to" role="group" aria-label="받는 쪽">
+          {[own, ...others].map((each) => (
+            <button
+              key={each.key}
+              className="nx-chip"
+              type="button"
+              aria-pressed={each === chosen}
+              onClick={() => setPicked(each.key)}
+            >
+              {named(each.projectId)}
+            </button>
+          ))}
+          {guessed !== null && chosen.key === guessed && (
+            <span className="nx-meta" role="status">
+              쓴 말에 이름이 있어 골랐어요
+            </span>
+          )}
+        </div>
+      )}
       <form
         onSubmit={(event: FormEvent) => {
           event.preventDefault();
           const verbatim = text.trim();
           if (verbatim === "" || busy) return;
+          const target = choosing && chosen.projectId !== null ? chosen.projectId : undefined;
           next.guard(() => {
             setBusy(true);
             setSent(null);
             let missed: readonly AgentSession[] = [];
             void app
               .act(completed ? "이 일을 다시 열었어요." : "이 일에 말을 남겼어요.", async () => {
-                if (lead !== undefined && !isLive(lead) && !lead.retiredAt) {
-                  await app.api.launchAgent(lead.id);
+                if (chosenLead !== undefined && !isLive(chosenLead) && !chosenLead.retiredAt) {
+                  await app.api.launchAgent(chosenLead.id);
                 }
                 // The server refuses words in an ended job; reopening carries them instead and
                 // brings back the agents its ending put away.
                 if (completed) missed = (await app.api.reopenJob(goalId, verbatim)).failed;
-                else await app.api.replyInJob(goalId, verbatim);
+                else await app.api.replyInJob(goalId, verbatim, target);
               })
               .then((done) => {
                 setBusy(false);

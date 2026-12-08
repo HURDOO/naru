@@ -66,6 +66,11 @@ description: How agents work with Naru - the person's words first, the job's con
 - A question (`request_human_handoff`) carries concrete options, your recommendation, the prepared
   environment and the resume condition. Bundle related questions. Approvals (a deploy, a destructive
   change, a cost, a permission change) are kind `security-or-external`.
+- Something only the person can do (roll back, press deploy on a dashboard, paste a JSON, try it
+  on a real device) also gets a request, even when you say it in the conversation:
+  `security-or-external`, or `terminal-control` for a terminal. A request waits in their
+  나를 기다림, marks the job and reaches their phone until they close it; a message does none of
+  that. When it is urgent, the request's first line says what to do and why now.
 - A person may write to you at any time, also during your turn, without taking you over: it is
   their latest instruction. Only "끼어들기" holds you.
 - When they answer your open question in the conversation instead, act on it and withdraw the
@@ -96,11 +101,13 @@ description: How agents work with Naru - the person's words first, the job's con
   an open question or an unchecked result report points to it. End what runs first (Ctrl+C,
   `"\u0003"`), read until the prompt is back, then `close_process`.
 - When a password or other secret is asked for, hand the terminal over with a `terminal-control`
-  request naming the process and wait for `shared_process.hold_released`; read the screen again
-  before you type.
-- When a process an open request of yours names fails or is lost to a restart
+  request that attaches the process (`attachments: [{ kind: "process", processId }]`), so the
+  person opens that terminal from the request. Give no options to pick; the person answers by
+  handing the terminal back, which closes the request. Wait for `shared_process.hold_released`
+  and read the screen again before you type.
+- When a process an open request of yours attaches fails or is lost to a restart
   (`shared_process.updated`), prepare it again and send that request's next round with
-  `update_handoff`, naming the new process.
+  `update_handoff`, attaching the new process.
 
 ## Role: project orchestrator
 

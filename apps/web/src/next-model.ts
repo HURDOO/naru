@@ -1,4 +1,5 @@
 import type {
+  AgentEvent,
   AgentSession,
   AgentTask,
   Handoff,
@@ -17,6 +18,57 @@ import { jobCompleted, orderedTasks } from "./jobs-model";
 /** Orchestrators speak for the whole job in its main line; everyone else gets a thread. */
 export function isOrchestrator(agent: AgentSession | undefined): boolean {
   return agent?.role === "project-orchestrator" || agent?.role === "main-orchestrator";
+}
+
+/**
+ * An orchestrator's name on the new screen (AP-D081, AP-D085): inside a job (`home` is the job's
+ * project) its own is 총괄 and another project's "<project> 총괄". Outside a job no project is
+ * the person's own, so every one carries its project's name. The project the old screen last
+ * chose never decides it: opening another project's terminal there made it "ours" here.
+ */
+export function leadName(
+  projectId: string | null,
+  home: string | null | undefined,
+  projectName: (projectId: string | null) => string,
+): string {
+  return home !== undefined && projectId === home ? "총괄" : `${projectName(projectId)} 총괄`;
+}
+
+// Whom the person's words go to ----------------------------------------------------------------
+
+/** A 총괄 the person can write to in a job: its own, or one of a project it asked (AP-D077). */
+export interface Recipient {
+  /** The lead's agent session id, or `own` while the job's project has no 총괄 yet. */
+  readonly key: string;
+  /** The project the words go to; null only for the own 총괄 of a job given everywhere. */
+  readonly projectId: string | null;
+  /** Words that name it in what the person writes: its project's name and its name word. */
+  readonly names: readonly string[];
+}
+
+/**
+ * The other project's 총괄 the person names while writing (AP-D085): its project's name or its
+ * name word, as a whole word ("production에게" counts, "productions" does not). Null when they
+ * name none or several, or also name the job's own project or 총괄, since then they may be
+ * talking about the other project to their own 총괄. The screen shows the guess on the chips
+ * before anything is sent; the server never guesses from a project's name.
+ */
+export function addressedRecipient(
+  text: string,
+  own: Recipient,
+  others: readonly Recipient[],
+): string | null {
+  const lowered = text.toLowerCase();
+  const said = (recipient: Recipient) =>
+    recipient.names.some((name) => {
+      const word = name.trim().toLowerCase();
+      if (word.length < 2) return false;
+      const escaped = word.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+      return new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, "u").test(lowered);
+    });
+  if (said(own)) return null;
+  const named = others.filter(said);
+  return named.length === 1 ? named[0]!.key : null;
 }
 
 // The live line ---------------------------------------------------------------------------------
@@ -353,6 +405,80 @@ export function oneLine(text: string): string {
     .trim();
 }
 
+// New words in other jobs -----------------------------------------------------------------------
+
+/** An agent's latest word in a job, as Naru's events tell it (AP-D085). */
+export interface JobWord {
+  readonly goalId: string;
+  /** The event's place in Naru's record; later words have larger ones. */
+  readonly seq: number;
+  readonly kind: "message" | "report";
+  /** The job message, for its words; null for a result report. */
+  readonly messageId: string | null;
+  readonly agentSessionId: string | null;
+}
+
+/** Each job's latest word from an agent: what it said there or its result report (AP-D085). */
+export function latestJobWords(events: readonly AgentEvent[]): Map<string, JobWord> {
+  const words = new Map<string, JobWord>();
+  for (const event of events) {
+    if (event.type !== "job.message" && event.type !== "job.reported") continue;
+    if (event.actor.kind !== "agent") continue;
+    if ((words.get(event.subjectId)?.seq ?? -1) > event.seq) continue;
+    words.set(event.subjectId, {
+      goalId: event.subjectId,
+      seq: event.seq,
+      kind: event.type === "job.message" ? "message" : "report",
+      messageId: event.type === "job.message" ? (event.correlationId ?? null) : null,
+      agentSessionId: event.actor.agentSessionId,
+    });
+  }
+  return words;
+}
+
+/** What this device saw of the jobs' words (AP-D085). */
+export interface SeenWords {
+  /** Nothing up to here is new: when this device started keeping track. */
+  readonly since: number;
+  /** By job, the last word seen in it. */
+  readonly jobs: Readonly<Record<string, number>>;
+}
+
+/**
+ * The jobs with an agent's word this device has not seen, newest first (AP-D085). The job the
+ * person is reading is never one of them. Naru judges nothing in the words: any word is new.
+ */
+export function unseenJobWords(
+  words: ReadonlyMap<string, JobWord>,
+  seen: SeenWords,
+  reading: string | null,
+): JobWord[] {
+  return [...words.values()]
+    .filter(
+      (word) =>
+        word.goalId !== reading && word.seq > Math.max(seen.since, seen.jobs[word.goalId] ?? 0),
+    )
+    .sort((left, right) => right.seq - left.seq);
+}
+
+/**
+ * The device saw the job's words up to `seq`. The record keeps the jobs seen last; what it lets
+ * go of moves `since`, so an old word never comes back as new.
+ */
+export function seeJobWords(seen: SeenWords, goalId: string, seq: number): SeenWords {
+  if ((seen.jobs[goalId] ?? 0) >= seq) return seen;
+  const jobs = Object.entries({ ...seen.jobs, [goalId]: seq }).sort(
+    (left, right) => right[1] - left[1],
+  );
+  const dropped = jobs.slice(SEEN_JOBS_KEPT).map(([, at]) => at);
+  return {
+    since: Math.max(seen.since, ...dropped),
+    jobs: Object.fromEntries(jobs.slice(0, SEEN_JOBS_KEPT)),
+  };
+}
+
+const SEEN_JOBS_KEPT = 200;
+
 // The list of conversations -------------------------------------------------------------------
 
 export type EntryState = "waiting" | "working" | "idle" | "done" | "stopped";
@@ -365,6 +491,8 @@ export interface ListEntry {
   readonly title: string;
   readonly sub: string | null;
   readonly state: EntryState;
+  /** An agent said something here this device has not seen (AP-D085). */
+  readonly fresh: boolean;
   /** For ordering inside a project: newest first. */
   readonly at: string;
 }
@@ -472,6 +600,8 @@ export function listEntries(input: {
   readonly inbox: readonly InboxItem[];
   readonly working: ReadonlyMap<string, AgentWorking>;
   readonly panes: readonly PaneConversation[];
+  /** Jobs with words this device has not seen (AP-D085); their place in the list stays. */
+  readonly fresh?: ReadonlySet<string>;
 }): ListEntry[] {
   const waitingJobs = new Set(
     input.inbox.map((item) => itemJob(item, input.jobs)).filter((id) => id !== null),
@@ -490,6 +620,7 @@ export function listEntries(input: {
       title: jobTitle(job),
       sub: total === 0 ? null : `작업 ${total}개 중 ${finished}개 끝남`,
       state: done ? "done" : waitingJobs.has(job.goal.id) ? "waiting" : busy ? "working" : "idle",
+      fresh: input.fresh?.has(job.goal.id) ?? false,
       at: job.goal.createdAt,
     });
   }
@@ -509,6 +640,7 @@ export function listEntries(input: {
             : presence === "failed"
               ? "stopped"
               : "idle",
+      fresh: false,
       at: pane.createdAt,
     });
   }

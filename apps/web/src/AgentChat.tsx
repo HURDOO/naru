@@ -1264,6 +1264,21 @@ function ThreadGroup({
         {group.blocks.map((block, index) =>
           block.kind === "answer" ? (
             <ChatMarkdown key={block.key} text={block.text} block={block.key} />
+          ) : block.kind === "said" ? (
+            // What it said to the person in the job's conversation reads as its words, not as
+            // one more folded call (AP-D085).
+            <div
+              key={block.key}
+              className="ag-said"
+              data-block={block.key}
+              data-failed={block.failed}
+            >
+              <span className="ag-said-label">
+                <Icon name="chat" size={12} />
+                {block.failed ? "일의 대화에 쓰지 못함" : "일의 대화에 말함"}
+              </span>
+              <ChatMarkdown text={block.text} />
+            </div>
           ) : block.kind === "thinking" ? (
             // What the agent thought, when the model shares it, reads in place, dimmer than its
             // answers; a fold that hid it behind "생각함" gave nothing to read at a glance.

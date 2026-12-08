@@ -1005,3 +1005,42 @@ sandbox(stand-in Claude SDK와 stand-in Claude TUI)에서 `.local/ap-t22/agent-p
 
 - 못 본 것: 실제 Gateway 출입구를 거친 미리보기 틀(naru-v2-ui에서 본다), 끝내기가 실제 워크트리를 지우는 것(서버 동작은
   옛 화면 [완료하기]와 같은 `completeJob`).
+
+# AP-D085 검증: 누구에게 가는지, 사람 손 일, 틀에 못 넣는 미리보기, 새 말 (1차)
+
+- 날짜: 2026-12-08. 계기: naru-v2-ui에서 transfer 일이 production에 배포를 부탁한 날(AP-D085 "왜").
+- sandbox: 프로젝트 둘(sample, docs)을 연결하고 새 화면에서 docs 일("문서 목차를 정리해 줘")과 sample 일("HELP …")을
+  맡겼다. sample 총괄이 docs에 부탁했고 docs 총괄이 같은 대화에서 답했다. 이어 sample 일에 "SLOW PASSWORD 배포해 줘"를
+  쓰고 곧바로 docs 일로 옮겨, 8초 뒤 온 sample 총괄의 말과 비밀번호·대시보드 요청을 봤다.
+
+| 항목                                                                                                                            | 근거                                        | 상태     |
+| ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- | -------- |
+| 일 안의 이름: 그 일의 총괄은 "총괄", 다른 프로젝트는 "docs 총괄", 일 밖에서는 늘 "<프로젝트> 총괄"                              | `next-model.test.ts`, 1440 화면             | **PASS** |
+| 머리글 [총괄 스레드]도 그 일 기준(처음 sandbox에서 "sample 총괄 스레드"로 나와 고침)                                            | 1440·768·360 화면                           | **PASS** |
+| 받는 쪽 칩 [sample 총괄][docs 총괄], 자리표시가 고른 쪽을 따름                                                                  | 1440·768·360 화면                           | **PASS** |
+| 쓰는 중 "docs 쪽…"이면 칩이 docs로 옮겨지고 "쓴 말에 이름이 있어 골랐어요", "sample은 docs 결과…"면 그대로                      | `next-model.test.ts`, 1440 화면             | **PASS** |
+| docs 칩으로 보낸 말은 docs 총괄이 받아 같은 대화에서 답함, 사람 말 아래 "docs 총괄에게"                                         | 1440 화면                                   | **PASS** |
+| 서버: `to`가 영단어보다 먼저, 부탁하지 않은 프로젝트·정리된 총괄은 `AGENT_INVALID_REFERENCE`                                    | `agent-job-conversation.test.ts`            | **PASS** |
+| 터미널 요청 카드: 선택지 없음, "다음 · …", [터미널 열기] → 끼어들기 + 옛 작업공간의 그 Pane("나 · 끼어든 중")                   | 1440 화면                                   | **PASS** |
+| 잡은 동안 "내가 잡고 있어요…"와 [돌려주기] → 요청 닫힘("총괄의 질문에 답함 · 터미널을 돌려줬어요."), 나를 기다림 2→1            | 1440 화면                                   | **PASS** |
+| 총괄 스레드에 놓기와 답("나 · 질문에 답함 · 터미널을 돌려줬어요.")이 함께 들어감                                                | 1440 화면                                   | **PASS** |
+| 서버: 놓기(`release`)만 닫음, 시간 초과는 그대로, 다른 종류 요청은 그대로, 사건 순서와 깨우기, 다시 답하면 거절                 | `agent-platform-core.test.ts`               | **PASS** |
+| 서버: 첨부 없는 터미널 요청에 하나뿐인 자기 프로세스를 붙임, 둘이면 안 붙임, 다음 차수에 붙임, 다른 에이전트 것은 아님          | `agent-platform-core.test.ts`               | **PASS** |
+| 미리보기 판정: `'none'`·`'self'`·host는 막힘, `*`·`https:`·`https://*`는 허용, 여러 정책은 모두 허용해야 함, XFO만은 허용       | `preview-relay.test.ts`                     | **PASS** |
+| 열 때 한 번 GET(조각 없이), 응답 없음은 모름, 오래된 binding 중계는 서버에 닿지 않음                                            | `preview-relay.test.ts`                     | **PASS** |
+| 실제 Chrome·Gateway: `frame-ancestors 'none'` 서버는 틀 없이 이유, [새 탭으로 열기]가 미리보기 출처를 최상위로 열고 opener 없음 | `tests/preview/browser-pane.spec.ts`        | **PASS** |
+| 미리보기 e2e 9건 전체(기존 8건 + 위 1건)                                                                                        | `pnpm test:e2e:preview`                     | **PASS** |
+| 사람 말에는 "원본 지시" 접힌 줄 없음(총괄 스레드 0개), 위임에는 그대로                                                          | `agent-conversation.test.ts`, 화면          | **PASS** |
+| 스레드의 `post_job_message`가 "일의 대화에 말함" 말로 보임(sample 총괄 스레드 3개), 실패는 "쓰지 못함"(Claude·Codex)            | `agent-conversation.test.ts`, 화면          | **PASS** |
+| 다른 일을 보는 중 새 말: 위에 한 줄(일 · sample 총괄 · 첫 줄, [열기], 닫기), 목록에 "새 말", [열기]로 그 일로 감                | 1440·360 화면                               | **PASS** |
+| 새 말: 사건에서 일마다 마지막 말, 본 것 기억(base path별, 200개, 놓은 것은 since로), 처음은 지금부터                            | `next-model.test.ts`, `next-choice.test.ts` | **PASS** |
+| 말풍선의 에이전트 말이 밝은 글자(회색 아님)                                                                                     | 1440 화면                                   | **PASS** |
+| 키보드: 입력창에서 Shift+Tab으로 칩, focus 테두리, Enter로 고름                                                                 | 1440 화면                                   | **PASS** |
+| 768·360 가로 넘침 0, page error 0                                                                                               | 화면 측정                                   | **PASS** |
+| 관리형 지침과 SKILL.md 같음, 지침 검사, 평가 사례 11건                                                                          | `agent-orchestration-skill`, validate       | **PASS** |
+| format, lint, typecheck 전체, vitest 전체 1284 통과(7 skip), build                                                              | 명령 결과                                   | **PASS** |
+
+- 고친 것(이번 변경과 무관한 기존 실패): 미리보기 e2e의 Agent Platform 하네스가 리뷰 없이 작업자 확인 요청을 만들어
+  AP-D057의 거절로 시작하지 못했다. 하네스가 두 리뷰를 통과시킨 뒤 요청하도록 고쳤다.
+- 못 본 것: 실제 휴대폰에서 Gateway 새 탭(naru-v2-ui에서 본다), 실제 Claude·Codex가 새 지침대로 사람 손 일에 요청을 여는지,
+  옛 화면 Pane의 놓기 버튼으로 돌려줄 때(같은 hold API라 서버 동작은 같다). 끼어들기와 Pane 제어권은 아직 따로다(2차).

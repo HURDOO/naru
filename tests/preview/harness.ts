@@ -24,11 +24,13 @@ import { createDirectGatewayTestFixture } from "../../apps/workstation-gateway/t
 import { createTestTlsState } from "../../packages/tls-material/test/support.js";
 
 const canonicalPort = port("NARU_PREVIEW_E2E_PORT", 4_880);
-const previewPorts = [canonicalPort + 1, canonicalPort + 2];
+// The third preview port gives the server that refuses frames a slot of its own.
+const previewPorts = [canonicalPort + 1, canonicalPort + 2, canonicalPort + 8];
 const naruPort = canonicalPort + 3;
 const devPort = canonicalPort + 4;
 const otherDevPort = canonicalPort + 5;
 const controlPort = canonicalPort + 6;
+const closedDevPort = canonicalPort + 7;
 // Private ingress refuses `localhost` and address literals as an Origin; the browser is told to
 // resolve this name to loopback (see playwright.preview.config.ts).
 const hostname = "preview-e2e.example.test";
@@ -149,6 +151,19 @@ const otherDev = createServer((_request, response) => {
 });
 await new Promise<void>((resolvePromise) =>
   otherDev.listen(otherDevPort, "127.0.0.1", resolvePromise),
+);
+
+// A server that keeps itself out of every frame, as a production-minded app does (AP-D085).
+const closedDev = createServer((_request, response) => {
+  response.writeHead(200, {
+    "content-type": "text/html",
+    "content-security-policy": "default-src 'self'; frame-ancestors 'none'",
+    "x-frame-options": "DENY",
+  });
+  response.end('<!doctype html><h1 id="label">closed server</h1>');
+});
+await new Promise<void>((resolvePromise) =>
+  closedDev.listen(closedDevPort, "127.0.0.1", resolvePromise),
 );
 
 // 2. The Gateway, with the canonical entrance and two preview entrances on loopback.
@@ -326,6 +341,7 @@ const control = createServer((request, response) => {
             cookie: { name: gateway.config.sessionCookieName, value: session.token },
             devUrl: `http://127.0.0.1:${devPort}/`,
             otherDevUrl: `http://127.0.0.1:${otherDevPort}/`,
+            closedDevUrl: `http://127.0.0.1:${closedDevPort}/`,
             labelFile: join(devRoot, "label.js"),
           };
   response.writeHead(200, { "content-type": "application/json" });
@@ -345,6 +361,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
       gateway.close(),
       devServer.close(),
       new Promise((resolvePromise) => otherDev.close(resolvePromise)),
+      new Promise((resolvePromise) => closedDev.close(resolvePromise)),
       new Promise((resolvePromise) => control.close(resolvePromise)),
     ]).finally(() => process.exit(0));
   });
@@ -446,6 +463,15 @@ function seedAgentWork(
   if (agentPane === undefined) throw new Error("The fixture project has no Pane for the agent.");
   repository.agentPlatform.bindAgentPane(checker, agentPane.id, new Date().toISOString());
   repository.syncJobWorkspaceViews(projectId, platform.jobWorkspaceMembers(system, projectId));
+  // The person checks a worker's piece once both its reviews passed (AP-D057).
+  for (const kind of ["correctness", "intent"] as const) {
+    platform.submitReview(context(agent(reviewer)), {
+      taskId: waiting.task.id,
+      kind,
+      verdict: "pass",
+      findings: "ok",
+    });
+  }
   platform.requestHandoff(context(agent(checker)), {
     projectId,
     kind: "manual-test",

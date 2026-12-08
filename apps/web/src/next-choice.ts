@@ -1,3 +1,5 @@
+import type { SeenWords } from "./next-model";
+
 /** Which screen this device uses: the old one, or the new screen (시안 C) while it is tried out. */
 export type ScreenChoice = "old" | "next";
 
@@ -64,6 +66,42 @@ export function writeOpenJob(
     storage?.setItem(`naru.next.job:${basePath}`, goalId);
   } catch {
     // Without storage a reload opens the latest job.
+  }
+}
+
+/**
+ * What this device saw of the jobs' words (AP-D085), kept per Naru app as the open job is. Null
+ * when nothing is kept yet or it cannot be read: the screen then starts from now.
+ */
+export function readSeenWords(
+  basePath: string,
+  storage: Pick<Storage, "getItem"> | null,
+): SeenWords | null {
+  try {
+    const raw = storage?.getItem(`naru.next.seen:${basePath}`);
+    if (raw === null || raw === undefined) return null;
+    const value: unknown = JSON.parse(raw);
+    if (typeof value !== "object" || value === null) return null;
+    const { since, jobs } = value as { since?: unknown; jobs?: unknown };
+    if (typeof since !== "number" || typeof jobs !== "object" || jobs === null) return null;
+    const kept = Object.entries(jobs).filter(
+      (entry): entry is [string, number] => typeof entry[1] === "number",
+    );
+    return { since, jobs: Object.fromEntries(kept) };
+  } catch {
+    return null;
+  }
+}
+
+export function writeSeenWords(
+  basePath: string,
+  seen: SeenWords,
+  storage: Pick<Storage, "setItem"> | null,
+): void {
+  try {
+    storage?.setItem(`naru.next.seen:${basePath}`, JSON.stringify(seen));
+  } catch {
+    // Without storage this page still knows what it saw until it reloads.
   }
 }
 

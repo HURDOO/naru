@@ -196,6 +196,53 @@
   font-weight: 700;
 }
 
+/* An agent said something in this job that this device has not seen (AP-D085). */
+.nx-new {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid var(--nx-accent);
+  border-radius: 10px;
+  color: var(--nx-accent);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+/* The one line over what the person reads when another job got new words. */
+.nx-fresh {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 20px 0;
+  padding: 6px 6px 6px 14px;
+  border: 1px solid var(--nx-line-strong);
+  border-left: 3px solid var(--nx-accent);
+  border-radius: var(--nx-radius);
+  background: var(--nx-soft);
+}
+
+.nx-fresh-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  gap: 8px;
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+
+.nx-fresh-text b {
+  flex: none;
+  color: var(--nx-accent);
+}
+
+.nx-fresh-text span {
+  overflow: hidden;
+  color: var(--nx-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .nx-dot {
   width: 8px;
   height: 8px;
@@ -350,6 +397,12 @@
   border-radius: 18px 18px 6px 18px;
   background: var(--nx-accent);
   color: var(--nx-on-accent);
+}
+
+/* An agent's words read in the bubble's colour, like the person's, not the documents' grey. */
+.nx-bubble .document-markdown,
+.nx-bubble .document-markdown :is(h1, h2, h3, h4, h5, h6) {
+  color: inherit;
 }
 
 .nx-bubble .document-markdown {
@@ -804,6 +857,20 @@
   font-size: 12.5px;
 }
 
+/* Whom the words go to, once the job asked other projects (AP-D085). */
+.nx-to {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+}
+
+.nx-to .nx-chip[aria-pressed="true"] {
+  border-color: var(--nx-accent);
+  color: var(--nx-accent);
+}
+
 /* A thread ---------------------------------------------------------------------------------- */
 
 .nx-thread {
@@ -996,6 +1063,15 @@
 
   .nx-composer {
     padding: 0 12px calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .nx-fresh {
+    margin: 10px 12px 0;
+  }
+
+  .nx-fresh-text {
+    flex-direction: column;
+    gap: 0;
   }
 
   .nx-stack {
