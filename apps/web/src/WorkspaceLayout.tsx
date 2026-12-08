@@ -69,6 +69,8 @@ interface WorkspaceLayoutProps {
   paneBanner?: (pane: Pane) => PaneBanner;
   /** A managed agent's Pane, where Naru starts new runtimes on its own (AP-D039). */
   agentPane?: (pane: Pane) => boolean;
+  /** A Pane an agent runs and the person has not taken over: control only by 끼어들기 (AP-D086). */
+  agentControlled?: (pane: Pane) => boolean;
   renderSlot?: (slot: WorkspaceViewSlotNode) => ReactNode;
   drop?: WorkspaceDrop | null;
   api: NaruApi;
@@ -400,6 +402,7 @@ function PaneSurface(props: WorkspaceLayoutProps & { pane: Pane }): React.JSX.El
         cover={cover}
         banner={props.paneBanner?.(props.pane) ?? null}
         followRuntime={props.agentPane?.(props.pane) ?? false}
+        agentControlled={props.agentControlled?.(props.pane) ?? false}
         onActivate={() => props.onActivate(props.pane.id)}
         onFocus={() => props.onFocus(props.pane.id)}
         onRestart={() => props.onRestart(props.pane)}

@@ -76,6 +76,19 @@ export function ownerOf(owners: ReadonlyMap<string, PaneOwner>, paneId: string):
   return owners.get(paneId) ?? MINE;
 }
 
+/**
+ * An agent runs the Pane now and the person has not taken it over. Its control comes only with
+ * 끼어들기, which holds it in Naru too; the server refuses taking it any other way (AP-D086). A
+ * process that ended is nobody's to guard.
+ */
+export function agentControls(owner: PaneOwner): boolean {
+  if (owner.kind === "mine" || owner.held) return false;
+  if (owner.kind === "process") {
+    return owner.process.status === "starting" || owner.process.status === "running";
+  }
+  return true;
+}
+
 /** The person's name first, then the agent's, then the name Naru gave the Pane. */
 export function paneDisplayName(pane: Pane, owner: PaneOwner = MINE): string {
   if (pane.customTitle) return pane.customTitle;

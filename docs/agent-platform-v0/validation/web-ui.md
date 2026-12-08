@@ -1056,3 +1056,28 @@ sandbox(stand-in Claude SDK와 stand-in Claude TUI)에서 `.local/ap-t22/agent-p
 | 담당자 다음에 리뷰어 자리: "리뷰 · <작업>"·"리뷰", 일하는 동안 지금 하는 일, 총괄과 보드에 없는 에이전트는 빠짐 | `next-model.test.ts`             | **PASS** |
 | 작업용으로 띄운 리뷰어가 일하면 목록의 일이 "일하는 중"                                                         | `next-model.test.ts`             | **PASS** |
 | sandbox `PLAN REVIEW`: "지금 하는 일 · 4명"에 `reef · 리뷰 · 일하는 중 · 고치는 중 · src/session.ts`            | 1440·360 화면, 넘침 0            | **PASS** |
+
+# AP-D086 검증: 끼어들기 하나로 잡고 놓기 하나로 돌려준다 (2차)
+
+- 날짜: 2026-12-08. 계기: naru-v2-ui의 첫 비밀번호 터미널에서 hold가 1초뿐이었고 비밀번호가 hold 밖에서
+  입력됐다(AP-D086 "왜").
+- sandbox: 실제 DurableSession Host 위의 UI sandbox, stand-in 총괄의 `PASSWORD` 장면(비밀번호를 기다리는 "배포" 공유
+  프로세스). 같은 로그인으로 두 브라우저 기기(Chrome, 1440)를 띄웠다.
+
+| 항목                                                                                                           | 근거                                | 상태     |
+| -------------------------------------------------------------------------------------------------------------- | ----------------------------------- | -------- |
+| hold 뒤 화면 제어 기기가 그 Pane을 preempt로 가져옴, 놓기 뒤에는 놓기만(preempt 없음), 사람 입력은 사실만 적음 | `agent-pane-control.test.ts`        | **PASS** |
+| hold 없는 에이전트 Pane의 `pane.control.preempt`는 `AGENT_INVALID_STATE`, 사람 Pane과 잡힌 Pane은 전과 같음    | `agent-pane-control.test.ts`        | **PASS** |
+| 화면 제어를 다른 기기로 옮길 때 target이 에이전트 Pane이면 preempt하지 않음, 사람 Pane이면 전과 같이 가져감    | `agent-pane-control.test.ts`        | **PASS** |
+| 실제 Host의 공유 프로세스: 끼어들기만 `takenOver`, 놓기 뒤 에이전트가 다시 잡고 입력                           | `agent-runtime-host.test.ts`        | **PASS** |
+| 사람 Pane의 외부 제어 요청·거절·승인·수락과 "Pane 제어권 가져오기"는 전과 같음(실제 Host와 Chrome)             | `tests/e2e/durable-control.spec.ts` | **PASS** |
+| 소유 표시로 지키는 Pane: 돌고 있는 에이전트·프로세스 Pane, 잡힌 것·끝난 프로세스·내 Pane은 아님                | `workspace-model.test.ts`           | **PASS** |
+| 잡기 전 머리줄: 끼어들기만, "Pane 제어권 가져오기"·"외부 제어 중" 없음, 보기만                                 | sandbox 1440                        | **PASS** |
+| 둘째 기기가 화면 제어를 가져가도 에이전트 Pane은 보기만, 첫 기기도 보기만                                      | sandbox 두 기기                     | **PASS** |
+| 끼어들기: 이 기기가 Pane 제어, 커서가 터미널에, 머리줄은 "나 · 끼어든 중"과 놓기, 둘째 기기는 보기만           | sandbox 두 기기                     | **PASS** |
+| 잡힌 Pane에서 둘째 기기가 화면 제어를 가져가면 Pane 제어도 넘어가고 첫 기기는 보기만, 되돌리기도 같음          | sandbox 두 기기, 한 번에 하나       | **PASS** |
+| 재연결: 첫 기기가 4초 오프라인 뒤 돌아오면 다시 Pane 제어, 둘째 기기는 보기만                                  | sandbox `setOffline`                | **PASS** |
+| 입력한 비밀번호로 배포가 이어짐("배포했습니다"), 놓기 뒤 보기만이고 끼어들기만 다시 보임                       | sandbox                             | **PASS** |
+| 키보드: 끼어들기에 focus ring, Enter로 잡고 커서가 터미널에, Shift+Tab으로 놓기까지 가서 Enter로 돌려줌        | sandbox 1440                        | **PASS** |
+| 768·360px 머리줄, 가로 넘침 0, page error 0                                                                    | sandbox                             | **PASS** |
+| 남은 것: 화면 제어를 막 넘겨받은 기기의 소유 표시는 다음 board 읽기(3초 안)까지 "에이전트"로 남음              | sandbox 스크린샷                    | 알려 둠  |

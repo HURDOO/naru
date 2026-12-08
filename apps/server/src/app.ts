@@ -1407,17 +1407,27 @@ export async function buildApp(
         });
       });
       // A Pane changed hands (an agent hold started or ended): follow the policy if we control.
-      const stopFollowingPaneControl = paneControl.onChange((paneId) => {
+      // 끼어들기 was pressed on the controller device, so after a takeover it takes the Pane even
+      // from another holder; otherwise it only takes a Pane that is free (AP-D086).
+      const stopFollowingPaneControl = paneControl.onChange((paneId, takenOver) => {
         const attachment = attached.get(paneId);
         if (attachment === undefined) return;
+        const mayControl = leases.isController(owner) && paneControl.humanMayControl(paneId);
         void Promise.resolve(
-          dependencies.supervisor.setControlDesired(
-            paneId,
-            leases.isController(owner) && paneControl.humanMayControl(paneId),
-            attachment.cols,
-            attachment.rows,
-            attachment.attachmentKey,
-          ),
+          mayControl && takenOver === true
+            ? dependencies.supervisor.preemptControl(
+                paneId,
+                attachment.cols,
+                attachment.rows,
+                attachment.attachmentKey,
+              )
+            : dependencies.supervisor.setControlDesired(
+                paneId,
+                mayControl,
+                attachment.cols,
+                attachment.rows,
+                attachment.attachmentKey,
+              ),
         ).catch(() => undefined);
       });
       socket.on("close", () => {
@@ -1477,29 +1487,35 @@ export async function buildApp(
             break;
           }
           case "surface.takeover": {
-            if (frame.target !== null) {
-              const attachment = requireAttachedPane(frame.target.paneId);
-              attachment.cols = frame.target.cols;
-              attachment.rows = frame.target.rows;
+            // Taking the surface to this device never takes an agent's Pane from its agent; that
+            // takes 끼어들기 (AP-D005, AP-D086).
+            const target =
+              frame.target !== null && paneControl.humanMayControl(frame.target.paneId)
+                ? frame.target
+                : null;
+            if (target !== null) {
+              const attachment = requireAttachedPane(target.paneId);
+              attachment.cols = target.cols;
+              attachment.rows = target.rows;
               await dependencies.supervisor.preemptControl(
-                frame.target.paneId,
-                frame.target.cols,
-                frame.target.rows,
+                target.paneId,
+                target.cols,
+                target.rows,
                 attachment.attachmentKey,
               );
               if (legacySessionRuntime) {
-                legacyTerminalSizes.set(frame.target.paneId, {
-                  cols: frame.target.cols,
-                  rows: frame.target.rows,
+                legacyTerminalSizes.set(target.paneId, {
+                  cols: target.cols,
+                  rows: target.rows,
                 });
               }
             }
             if (leases.takeover(owner, frame.leaseGeneration) === undefined) {
-              if (frame.target !== null) {
-                const attachment = attached.get(frame.target.paneId);
+              if (target !== null) {
+                const attachment = attached.get(target.paneId);
                 if (attachment !== undefined) {
                   await dependencies.supervisor.releaseControl(
-                    frame.target.paneId,
+                    target.paneId,
                     attachment.attachmentKey,
                   );
                 }
@@ -1516,6 +1532,14 @@ export async function buildApp(
           case "pane.control.preempt": {
             requireSurfaceSocketController(frame.leaseGeneration);
             const attachment = requireAttachedPane(frame.paneId);
+            if (!paneControl.humanMayControl(frame.paneId)) {
+              // Typing into an agent's Pane goes through its hold, so the agent knows (AP-D086).
+              throw new AppError(
+                "AGENT_INVALID_STATE",
+                409,
+                "에이전트가 쓰는 터미널입니다. 끼어들기로 잡은 뒤 입력하세요.",
+              );
+            }
             await dependencies.supervisor.preemptControl(
               frame.paneId,
               frame.cols,

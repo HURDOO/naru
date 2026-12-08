@@ -86,6 +86,12 @@ interface TerminalPaneProps {
    * to the next one when the Pane runs again, without a reload.
    */
   followRuntime?: boolean;
+  /**
+   * An agent runs this Pane and the person has not taken it over. Its control comes only with
+   * 끼어들기 in the Pane's header, which holds it in Naru too (AP-D005, AP-D086), so the Pane
+   * offers no control takeover of its own.
+   */
+  agentControlled?: boolean;
   onActivate: () => void;
   onFocus?: () => void;
   onRestart: () => Promise<void>;
@@ -169,6 +175,7 @@ export function TerminalPane({
   cover = null,
   banner = null,
   followRuntime = false,
+  agentControlled = false,
   onActivate,
   onFocus,
   onRestart,
@@ -1734,6 +1741,20 @@ export function TerminalPane({
   const canStartNewSession = canResumeCodex || canResumeClaude;
 
   const covered = cover !== null && cover !== undefined && cover !== false;
+
+  // 끼어들기 brings the Pane's control to this device (AP-D086). Once it is here, the cursor goes
+  // into the terminal so the person types right away; giving it back cancels a pending move.
+  const agentControlledRef = useRef(agentControlled);
+  const focusOnControlRef = useRef(false);
+  useEffect(() => {
+    if (agentControlledRef.current && !agentControlled) focusOnControlRef.current = true;
+    if (agentControlled) focusOnControlRef.current = false;
+    agentControlledRef.current = agentControlled;
+    if (!focusOnControlRef.current || !controlsPane || covered) return;
+    focusOnControlRef.current = false;
+    terminalRef.current?.focus();
+  }, [agentControlled, controlsPane, covered]);
+
   const previousRuntimeStatusRef = useRef(runtimeStatus);
   useEffect(() => {
     const previous = previousRuntimeStatusRef.current;
@@ -1803,12 +1824,17 @@ export function TerminalPane({
               {statusLabel(runtimeStatus)}
             </span>
           )}
-          {!covered && !controlsPane && runtimeStatus === "running" && (
-            <span className="terminal-control-state" role="status" aria-live="polite">
-              {connectionStatus.surfaceRole === "observer" ? "보기 전용" : "외부 제어 중"}
-            </span>
-          )}
+          {/* An agent's Pane says who runs it in its header, next to 끼어들기. */}
           {!covered &&
+            !controlsPane &&
+            runtimeStatus === "running" &&
+            (connectionStatus.surfaceRole === "observer" || !agentControlled) && (
+              <span className="terminal-control-state" role="status" aria-live="polite">
+                {connectionStatus.surfaceRole === "observer" ? "보기 전용" : "외부 제어 중"}
+              </span>
+            )}
+          {!covered &&
+            !agentControlled &&
             mutationAllowed &&
             paneControl?.role === "observer" &&
             runtimeStatus === "running" && (

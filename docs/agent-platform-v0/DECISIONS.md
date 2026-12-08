@@ -2236,3 +2236,36 @@ job`)에 들어가고, 머리줄에 작업 브랜치를 보인다.
     그래프가 이전 build와 byte 단위로 같아지고 Naru만 재시작한다.
   - 서버와 화면이 같은 build로 나가고, 옛 화면은 `to`를 보내지 않아 전과 같다. DB migration은 없다. 이미 열린 요청은
     그대로이고, 붙임과 닫힘은 이 build 뒤의 요청과 놓기부터다.
+
+## AP-D086. 끼어들기 하나로 잡고, 놓기 하나로 돌려준다 (AP-D005·AP-D029 보완)
+
+- 상태: accepted (2026-12-08, 사용자 "2차 진행하자"). 새 화면 실험(AP-D081)의 2차 수정(A5)이다.
+- 왜: 에이전트의 공유 프로세스 Pane 머리줄에 버튼이 둘 있었다. "끼어들기"(Naru hold, AP-D005)와 "Pane 제어권
+  가져오기"(DurableSession의 Pane 제어 임대 preempt)다. 뒤의 것은 hold 없이 Host 제어를 에이전트에게서 바로 가져왔다.
+  - 2026-12-08 naru-v2-ui의 첫 비밀번호 터미널에서 hold는 1초(04:47:33→34)뿐이었고, 비밀번호는 hold 밖에서
+    입력됐다. 에이전트는 사람이 잡은 줄 몰랐고, 놓기가 없으니 깨어날 신호도 받지 못했다.
+  - 다른 기기에서 "제어권 가져오기"(화면 전체 제어)를 누를 때 열린 Pane이 에이전트의 것이면, 그 Pane의 Host 제어까지
+    가져왔다. 에이전트의 다음 입력이 실패한다.
+- 결정:
+  - 에이전트가 돌리는 Pane(돌고 있는 공유 프로세스, 에이전트 Pane)을 사람이 잡는 길은 "끼어들기" 하나다. 머리줄에
+    "Pane 제어권 가져오기"와 "외부 제어 중"을 보이지 않는다. 누가 쓰는지는 이미 소유 표시("배포 · 에이전트")가 말한다.
+    사람의 Pane(내가 만든 Pane, 끝난 프로세스의 Pane)은 전과 같다. 외부 CLI가 가져간 제어를 되찾는 데 쓴다.
+  - 끼어들기 = hold + 이 기기의 Pane 제어. hold가 걸리면 에이전트가 Host 제어를 놓고, 화면 제어를 가진 기기(끼어들기를
+    누른 기기다. HTTP 변경은 그 기기에서만 받는다)가 그 Pane을 preempt로 가져온다. 전에는 비어 있을 때만
+    가져왔다(`setControlDesired`). 그래서 다른 것이 아직 잡고 있어도(예: hold 직전에 시작된 에이전트 입력, 외부 attachment)
+    누른 기기로 온다. 제어가 오면 커서가 터미널로 들어가 바로 입력할 수 있다.
+  - 놓기 = hold 해제 + Pane 제어 반납. 기기가 놓고 에이전트가 새 generation으로 다시 잡는다(전과 같다). 시간 초과로
+    Naru가 돌려줄 때도 같다.
+  - 서버가 막는다: 사람이 지금 잡을 수 없는 Pane(`humanMayControl` 거짓, 곧 hold 없는 에이전트 Pane)에 대한
+    `pane.control.preempt`는 `AGENT_INVALID_STATE`("에이전트가 쓰는 터미널입니다. 끼어들기로 잡은 뒤 입력하세요.")로
+    거절한다. `surface.takeover`의 target이 그런 Pane이면 화면 제어만 옮기고 그 Pane은 preempt하지 않는다. 잡혀 있는
+    Pane이면 전처럼 제어가 함께 간다. 한 번에 제어하는 기기는 하나다.
+- 바뀌지 않는 것: 사람 기기 lease(화면 제어)와 그 "제어권 가져오기" 띠, hold의 기록과 깨우기(`shared_process.hold_*`),
+  hold 시간 초과, 사람 입력이 PTY에만 가고 Naru는 입력이 있었다는 사실만 적는 것(AP-D003), 에이전트에게 preempt가
+  없는 것.
+- 계약과 호환: WebSocket과 HTTP 계약은 그대로다. 서버 안의 `PaneControlPolicy.onChange` 알림에 선택 인자
+  `takenOver`를 더했다. 옛 화면 build가 "Pane 제어권 가져오기"를 에이전트 Pane에 보내면 거절 문구가 연결 상태에 뜬다.
+  DB migration은 없다.
+- 검증: 서버 테스트(hold 뒤 preempt, hold 없는 preempt 거절과 사람 Pane의 preempt, 화면 제어를 다른 기기로 옮길 때
+  에이전트 Pane은 그대로, 실제 Host의 공유 프로세스에서 끼어들기만 `takenOver`), 화면 모델 테스트, UI sandbox(실제
+  DurableSession Host)에서 두 기기로 끼어들기·기기 사이 넘기기·재연결·입력·놓기. 기록은 `validation/web-ui.md`.

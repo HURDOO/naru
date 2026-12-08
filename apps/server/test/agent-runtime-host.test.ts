@@ -436,8 +436,8 @@ describe("managed Claude agent in a DurableSession Host PTY", () => {
       sessions: () => env.facade,
     });
     cleanups.push(() => runtime.close());
-    const changed: string[] = [];
-    runtime.onChange((paneId) => changed.push(paneId));
+    const changed: [string, boolean][] = [];
+    runtime.onChange((paneId, takenOver) => changed.push([paneId, takenOver === true]));
 
     const process = await runtime.start(context(asWorker), {
       projectId: env.project.id,
@@ -469,7 +469,11 @@ describe("managed Claude agent in a DurableSession Host PTY", () => {
     });
     await runtime.setHold(context(HUMAN), process.id, false, "release");
     expect(runtime.humanMayControl(paneId)).toBe(false);
-    expect(changed).toEqual([paneId, paneId]);
+    // Taking it over brings its control to the person's device; returning it does not (AP-D086).
+    expect(changed).toEqual([
+      [paneId, true],
+      [paneId, false],
+    ]);
     await runtime.input(context(asWorker), process.id, "echo AGAIN-$((40+2))\r");
     await untilAsync(async () => (await screen()).includes("AGAIN-42"), "input after the hold");
     expect(

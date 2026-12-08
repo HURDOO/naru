@@ -745,6 +745,10 @@ Gateway 계약은 PI-D021(PI-11), 배포 계약은 WV0-D017이다. `docs/TASKS.m
   다른 일의 새 말 표시와 한 줄 알림, 스레드의 `post_job_message` 말, 말풍선 글 색. 회귀 테스트는 `next-model.test.ts`,
   `next-choice.test.ts`, `agent-conversation.test.ts`, `agent-job-conversation.test.ts`, `agent-platform-core.test.ts`,
   `preview-relay.test.ts`, 실제 브라우저와 Gateway는 `tests/preview/browser-pane.spec.ts`. 확인은 validation/web-ui.md의
-  AP-D085다. 2차(끼어들기와 Pane 제어권 합치기)는 남았다.
+  AP-D085다.
+- 곁가지(AP-D086, 2026-12-08 2차): 에이전트 Pane을 잡는 길을 "끼어들기" 하나로 합쳤다. 끼어들면 hold와 그 기기의
+  Pane 제어가 함께 오고, 놓으면 둘 다 돌아간다. hold 없는 Pane 제어 가져오기와, 화면 제어를 옮기며 에이전트 Pane을
+  가져가는 것은 서버가 막는다. 회귀 테스트는 `agent-pane-control.test.ts`, `agent-runtime-host.test.ts`,
+  `workspace-model.test.ts`. 확인은 validation/web-ui.md의 AP-D086이다.
 - [ ] 4단계: 사용자가 naru-v2에서 써 보고 확정하면 옛 화면의 겹치는 곳을 걷어 낸다. 확정 전에는 지우지 않는다.
 - 진단과 시안: 화면 진단 artifact, 시안 canvas(A 덜어내기, B 말풍선과 실시간, C 스레드와 말투). 둘 다 비공개다.
