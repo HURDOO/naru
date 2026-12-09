@@ -2431,3 +2431,53 @@ job`)에 들어가고, 머리줄에 작업 브랜치를 보인다.
   DB는 처음부터 이 줄기라 문제가 없다.
 - Antigravity를 실제로 띄우려면 instance intent에 `antigravityExecutable`이 있어야 하고(`docs/DECISIONS.md` D026), 그
   변경은 Host 재시작이다. 대화 재개용 전역 agy plugin은 primary 때 이미 설치되어 있다. intent에 없으면 Pane을 만들 때 `ANTIGRAVITY_EXECUTABLE_MISSING`으로 거절한다.
+
+## AP-D094. Antigravity를 방의 작업자 runtime으로 붙인다 (ACP, AP-D011 보완)
+
+- 상태: proposed (2026-12-09). 사용자 "아직 D에는 안 들어갔나보네? 얘가 agy를 터미널로 띄우고 있음" 뒤 "방 작업자로"를
+  골랐다. 근거는 validation/antigravity.md(Antigravity CLI 1.5.27의 `agy acp`).
+- 배경: AP-D093은 사람이 여는 Antigravity Pane만 들였다. 방의 작업자와 에이전트 대화 목록은 Claude·Codex만 알아서, 방에서
+  "neon(agy)에게 맡겨봐"를 받은 Claude 작업자가 공유 프로세스 터미널에 agy를 직접 띄우고 폴더 신뢰 화면을 키 입력으로
+  넘겼다. Naru는 그것을 참가자로 보지 못한다(이름, 말, 멈춤, 권한 요청이 없다).
+- 결정:
+  - runtime 값 `antigravity`를 더한다(`AgentRuntimeSchema`, 추가형). 맡는 역할은 worker, specialist, reviewer다. 총괄
+    (project-orchestrator, main-orchestrator)은 Claude·Codex 그대로다. 읽기 전용(AP-D089)을 agy에서 아직 정하지 않았다.
+    다른 프로젝트에 작업자를 부를 때 그 프로젝트에 총괄이 없으면 총괄은 Claude로 뜬다.
+  - 실행: Claude runner(AP-D011)와 같은 꼴이다. 에이전트마다 접힌 Pane(종류 `antigravity`, 실행 프로필
+    `antigravity-agent`)이 Host의 `antigravity` 프로필에서 Node runner(`antigravity-agent-runner`)를 띄우고, runner가
+    `agy acp`를 자식으로 두고 ACP(JSON-RPC, stdio)로 몬다. Pane은 상태 console이다(대화 원문 없음). 쓰기 차례는
+    stop-resume이다. TUI로 열기는 이번에 하지 않는다.
+  - Host 쪽: `antigravity` 프로필의 실행기가 runner 채널(`NARU_RUNTIME_SOCKET`, `NARU_RUNTIME_TOKEN`)을 넘기도록
+    `antigravity-launch` 응답에 `environment`를 더한다(Claude와 같은 추가형). runner는 그 값과 전역 agy plugin의 hook
+    bootstrap을 자기 환경에서 지우고 agy에 넘기지 않는다. 그래서 agy plugin hook은 에이전트의 agy에서 움직이지 않는다.
+  - 대화: `session/new`(새로) 또는 `session/load`(이어 가기, 이력을 다시 받는다). 실패하면 `session/resume`, 그것도
+    실패하면 새 대화로 시작하고 `conversation-ready`로 새 번호를 알린다. 역할 지침은
+    `_meta.antigravity.systemPrompt.append`로 준다. 한 차례는 `session/prompt` 하나이고 `stopReason`으로 끝을 안다.
+    멈춤은 `session/cancel`이다.
+  - Naru 도구: Claude·Codex와 같은 stdio `agent-mcp-cli`(socket과 capability는 env)를 `mcpServers`로 준다. MCP 도구
+    호출도 권한 요청으로 오는데, 서버 이름이 `naru`이면 runner가 바로 허락한다(Naru가 capability로 막는다, AP-D089와
+    같은 이유). 나머지 권한 요청(파일 쓰기, 명령)은 사람의 승인 흐름(AP-D017)으로 간다.
+  - 모드: `auto`(사용자 결정, 2026-12-09). ACP로 띄운 agy는 사람이 따로 정한 모드가 없어 `default`로 뜨고, 쓰기와
+    명령마다 승인을 묻는다. D는 승인 요청을 방에 보여 주지 않아서(옛 화면 C에만 나온다) 작업자가 멈춘다. 확인해 보니
+    `accept-edits`는 명령만, `auto`는 파일 쓰기·`ls`·`git init`을 묻지 않았다. Claude 작업자(사람의 auto 모드)와 Codex
+    작업자(사람의 `auto_review`)가 지금 도는 방식과 같다. runner가 대화를 연 뒤 `session/set_mode`로 바꾼다.
+  - 모델: 사람의 agy 설정(`~/.gemini/antigravity-cli/settings.json`의 `model`, 모델 이름)을 따른다(사용자 결정).
+    ACP는 그 설정을 스스로 적용하지 않아 기본(Gemini 4 Neon High)으로 뜬다. runner가 이름으로 모델 목록에서 찾아
+    `session/set_model`로 맞춘다. 못 읽거나 못 찾으면 agy 기본 그대로다.
+  - 지침(모든 runtime): 방에는 `say`로 한 말만 보이고 그냥 답한 글은 아무도 못 본다. 사람의 말로 깨면 먼저 한두 줄로
+    무엇을 알아들었고 무엇을 할지 말한 뒤 일한다. 실제 agy 첫 인수에서 작업자가 사람에게 한마디도 없이 작업 만들기,
+    작업자 부르기, 파일 고치기까지 한 것을 보고 더했다.
+  - 이력: ACP에는 쪽 단위 이력 읽기가 없다. runner가 `session/load`의 replay와 그 뒤의 진행을 메모리에만 들고, Codex의
+    차례 모양(`items`)으로 돌려준다. 화면은 그대로 그린다. Naru는 저장하지 않는다(AP-D002).
+  - DB v37: `agent_sessions`와 `agent_runs`의 `runtime` CHECK에 `antigravity`를 더한다. 두 표를 다시 만들면 이 표를
+    가리키는 외래 키 27개를 모두 따로 두었다가 되돌려야 한다. 허용 값을 넓히는 것은 저장된 줄을 바꾸지 않으므로, SQLite가
+    그런 변경에 안내하는 대로 `writable_schema`로 표 정의의 CHECK 문구만 바꾸고 `schema_version`을 올린다. 그 순간에만
+    better-sqlite3의 defensive를 끈다. 시험은 v36 DB에서 줄과 외래 키가 그대로인지와 `integrity_check`를 본다.
+- 계약: v1 index(`AgentRuntimeSchema`), room module(방 열기 요청의 `runtime`), Naru 도구 `call_worker`의 `runtime`,
+  runner 채널의 plan(`runtime: "antigravity"`), `antigravity-launch` 응답의 `environment`. 모두 추가형이다. v1 index가
+  바뀌므로 배포는 Host 재시작이다. 옛 화면의 관리 에이전트 만들기 요청은 그대로 Claude·Codex다.
+- 화면: 줄기 화면의 새 일 입력칸(넓은 화면)에 작업자 고르기(기본 작업자, Claude, Codex, Antigravity)를 둔다. 좁은
+  칸과 휴대폰에서는 입력칸의 자리를 위해 두지 않는다. 그때는 방에서 "Antigravity로 불러 줘"라고 하면 작업자가
+  `call_worker`로 부른다. 이름표는 "Antigravity"다. 옛 화면의 "TUI에서 직접 이어받기"는 Antigravity에 없다.
+- 하지 않는 것: Antigravity 총괄, TUI로 열기, 사람이 연 Antigravity Pane을 에이전트 대화 상대로 넣기, agy plugin
+  hook으로 관찰하기.

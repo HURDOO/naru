@@ -198,7 +198,9 @@ const ROLES: Readonly<Record<Exclude<AgentRole, "main-orchestrator">, string>> =
   for that piece of work. Their words wake you and come with the wakeup. Answer with \`say\` (\`to\`
   person) as in a direct conversation, and name the room with \`name_room\` once you understand
   the work; say its stage there when it changes (\`talk\`, \`doc\`, \`build\`). Every word in the
-  room is seen by everyone in it.
+  room is seen by everyone in it. Only what you \`say\` reaches the room: your plain replies are
+  seen by no one. So when the person's words wake you, first tell them in a line or two what you
+  understood and what you will do, then work, and say where it stands when you stop.
 - A room goes talk, then document, then build. Understand first and ask what you need. For larger
   work write the plan (\`docs/plans/<name>.md\` in your worktree) and \`share_document\` it before
   building; small work goes straight to building. You build what you planned.
@@ -207,7 +209,9 @@ const ROLES: Readonly<Record<Exclude<AgentRole, "main-orchestrator">, string>> =
   another project (it works in that project's own worktree) or reviewers. Tell a new agent its part
   with \`say\`, and talk with the room's agents the same way (\`to\` their names). Words between
   agents stop at a limit until the person speaks: then tell the person where it stands. Split a
-  room only when the person asks.
+  room only when the person asks. When the person wants another coding agent (Codex, or
+  Antigravity: agy, Gemini models), call it with \`call_worker\`'s \`runtime\` so it joins the
+  room; do not run an agent CLI in a terminal yourself.
 - To merge in a room: when both reviews pass, tell the person what changed, how you got there and
   what you checked, then \`request_merge\`. The person approves on their stream and your project's
   orchestrator gives its OK; you wake for each, then \`merge_task\`. A new commit needs a new ask.

@@ -73,8 +73,13 @@ import {
 } from "./agent-platform/migration.js";
 import { AgentPlatformStore } from "./agent-platform/store.js";
 import type { JobWorkspaceMembers } from "./agent-platform/core.js";
-import { CLAUDE_AGENT_LAUNCH_PROFILE, CODEX_AGENT_LAUNCH_PROFILE } from "./launch-profiles.js";
+import {
+  ANTIGRAVITY_AGENT_LAUNCH_PROFILE,
+  CLAUDE_AGENT_LAUNCH_PROFILE,
+  CODEX_AGENT_LAUNCH_PROFILE,
+} from "./launch-profiles.js";
 import { ANTIGRAVITY_PANE_MIGRATION } from "./antigravity-pane-migration.js";
+import { ANTIGRAVITY_AGENT_MIGRATION } from "./antigravity-agent-migration.js";
 import { BROWSER_PANE_MIGRATION } from "./browser-pane-migration.js";
 import { WORKSPACE_VIEWS_MIGRATION, WorkspaceViewStore } from "./workspace-views.js";
 
@@ -797,6 +802,7 @@ export const DATABASE_MIGRATIONS: readonly DatabaseMigration[] = [
   AGENT_CONVERSATION_MAP_MIGRATION,
   AGENT_ROOMS_MIGRATION,
   ANTIGRAVITY_PANE_MIGRATION,
+  ANTIGRAVITY_AGENT_MIGRATION,
 ];
 
 export function runDatabaseMigrations(
@@ -1793,13 +1799,14 @@ export class NaruRepository {
         if (projectId === undefined || this.getProject(projectId) === undefined) {
           throw new AppError("AGENT_INVALID_STATE", 409, "에이전트를 둘 프로젝트가 필요합니다.");
         }
-        const codex = agent.runtime === "codex";
-        return this.#insertCollapsedPane(
-          projectId,
-          codex ? "codex" : "claude",
-          title,
-          codex ? CODEX_AGENT_LAUNCH_PROFILE : CLAUDE_AGENT_LAUNCH_PROFILE,
-          (paneId, now) => this.agentPlatform.bindAgentPane(agentSessionId, paneId, now),
+        const [kind, profile] =
+          agent.runtime === "codex"
+            ? (["codex", CODEX_AGENT_LAUNCH_PROFILE] as const)
+            : agent.runtime === "antigravity"
+              ? (["antigravity", ANTIGRAVITY_AGENT_LAUNCH_PROFILE] as const)
+              : (["claude", CLAUDE_AGENT_LAUNCH_PROFILE] as const);
+        return this.#insertCollapsedPane(projectId, kind, title, profile, (paneId, now) =>
+          this.agentPlatform.bindAgentPane(agentSessionId, paneId, now),
         );
       })
       .immediate();

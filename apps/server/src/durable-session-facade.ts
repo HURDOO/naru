@@ -18,7 +18,11 @@ import type { NaruRepository, PaneSessionLink, PaneSessionOperation } from "./da
 import { AppError } from "./errors.js";
 import type { NaruCodexIntegrationPort } from "./integrations/codex/port.js";
 import type { NaruClaudeIntegrationPort } from "./integrations/claude/port.js";
-import { CLAUDE_AGENT_LAUNCH_PROFILE, CODEX_AGENT_LAUNCH_PROFILE } from "./launch-profiles.js";
+import {
+  ANTIGRAVITY_AGENT_LAUNCH_PROFILE,
+  CLAUDE_AGENT_LAUNCH_PROFILE,
+  CODEX_AGENT_LAUNCH_PROFILE,
+} from "./launch-profiles.js";
 import type {
   NaruSessionFacade,
   SessionActivityListener,
@@ -1104,12 +1108,13 @@ function requireOperationKey(link: PaneSessionLink, operation: PaneSessionOperat
 
 /**
  * Managed agent Panes run under the Host's existing profiles and integration policies (Claude under
- * `claude-code`, Codex under `codex-main`); Naru decides what the launcher starts, so Host
- * configuration is unchanged.
+ * `claude-code`, Codex under `codex-main`, Antigravity under `antigravity`); Naru decides what the
+ * launcher starts, so Host configuration is unchanged.
  */
 function hostProfileId(launchProfile: string): string {
   if (launchProfile === CLAUDE_AGENT_LAUNCH_PROFILE) return "claude-code";
   if (launchProfile === CODEX_AGENT_LAUNCH_PROFILE) return "codex-main";
+  if (launchProfile === ANTIGRAVITY_AGENT_LAUNCH_PROFILE) return "antigravity";
   return launchProfile;
 }
 

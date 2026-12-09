@@ -1005,14 +1005,23 @@ function DraftSheet({
   );
 }
 
+/** Coding agents a room's first worker can run on; left unpicked, the project's own (AP-D094). */
+const ROOM_RUNTIMES = [
+  { value: "claude", label: "Claude" },
+  { value: "codex", label: "Codex" },
+  { value: "antigravity", label: "Antigravity" },
+] as const;
+
 /** A new room's first words, for the project the person picks (AP-D087: the person's button). */
 function NewRoom({ mode }: { readonly mode: "page" | "column" | "phone" }): React.JSX.Element {
   const app = useAgentApp();
   const stream = useStream();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [runtime, setRuntime] = useState<"" | (typeof ROOM_RUNTIMES)[number]["value"]>("");
   const area = useRef<HTMLTextAreaElement | null>(null);
   const project = app.projects.find((each) => each.id === stream.newRoomProject) ?? app.projects[0];
+  const picked = ROOM_RUNTIMES.find((each) => each.value === runtime);
   const send = (event: FormEvent) => {
     event.preventDefault();
     const words = text.trim();
@@ -1022,7 +1031,9 @@ function NewRoom({ mode }: { readonly mode: "page" | "column" | "phone" }): Reac
       let opened: string | null = null;
       void app
         .act("새 일을 열었어요", async () => {
-          opened = (await app.api.openRoom(project.id, words)).room.id;
+          opened = (
+            await app.api.openRoom(project.id, words, undefined, picked?.value ?? undefined)
+          ).room.id;
         })
         .then((done) => {
           setBusy(false);
@@ -1062,6 +1073,35 @@ function NewRoom({ mode }: { readonly mode: "page" | "column" | "phone" }): Reac
             <path d="M6 9l6 6 6-6" />
           </svg>
         </label>
+        {/* Narrow boxes keep their room for the words; there the room's worker calls another. */}
+        {mode === "page" && (
+          <label className="d-project-pick" data-kind="runtime">
+            <span className="d-sr">새 일의 작업자</span>
+            <select
+              value={runtime}
+              onChange={(event) => setRuntime(event.target.value as typeof runtime)}
+              aria-label={`새 일의 작업자: ${picked?.label ?? "프로젝트 기본"}`}
+            >
+              <option value="">기본 작업자</option>
+              {ROOM_RUNTIMES.map((each) => (
+                <option key={each.value} value={each.value}>
+                  {each.label}
+                </option>
+              ))}
+            </select>
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.4"
+              aria-hidden="true"
+            >
+              <path d="M6 9l6 6 6-6" />
+            </svg>
+          </label>
+        )}
         <label className="d-sr" htmlFor={`newroom-${mode}`}>
           새 일
         </label>

@@ -192,7 +192,8 @@ const Recipient = z.string().trim().min(1).max(80);
 export const CreateRoomRequestSchema = z.strictObject({
   projectId: z.string().uuid(),
   verbatim: Text,
-  runtime: z.enum(["claude", "codex"]).optional(),
+  /** The room's first worker; an Antigravity room's lead stays Claude (AP-D094). */
+  runtime: z.enum(["claude", "codex", "antigravity"]).optional(),
   /** The person's words in the project place an orchestrator suggested opening a room with. */
   fromTalkId: z.string().uuid().optional(),
   idempotencyKey: Key,

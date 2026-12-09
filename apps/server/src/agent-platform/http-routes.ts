@@ -666,7 +666,12 @@ export function registerAgentPlatformRoutes(
     const { id } = IdParamsSchema.parse(request.params);
     const input = SetAgentHoldRequestSchema.parse(request.body);
     const context = { actor: HUMAN, idempotencyKey: input.idempotencyKey };
-    const managed = runtime !== undefined && isManaged(core.getAgentSession(HUMAN, id));
+    const agent = core.getAgentSession(HUMAN, id);
+    const managed = runtime !== undefined && isManaged(agent);
+    if (input.held && input.surface === "tui" && agent.runtime === "antigravity") {
+      // Antigravity runs only through its runner (AP-D094); take over in Chat instead.
+      throw new AgentPlatformError("AGENT_RUNTIME_UNAVAILABLE", "This agent has no TUI form.");
+    }
     if (input.held) {
       const held = core.setHumanHold(context, {
         agentSessionId: id,
@@ -737,7 +742,7 @@ export function registerAgentPlatformRoutes(
     const { id } = IdParamsSchema.parse(request.params);
     EmptyBodySchema.parse(request.body);
     const agent = core.getAgentSession(HUMAN, id);
-    if ((agent.runtime !== "claude" && agent.runtime !== "codex") || agent.native) {
+    if (!naruRuntime(agent) || agent.native) {
       throw new AgentPlatformError("AGENT_RUNTIME_UNAVAILABLE", "This agent has no Naru runtime.");
     }
     await runtimeCall(() => runtime.launch(id));
@@ -868,11 +873,12 @@ export function handoffAnswerText(handoff: Handoff): string {
 
 /** Launched by Naru in a Pane; other sessions only carry the Core hold. */
 function isManaged(agent: AgentSession): boolean {
-  return (
-    (agent.runtime === "claude" || agent.runtime === "codex") &&
-    !agent.native &&
-    agent.paneId !== null
-  );
+  return naruRuntime(agent) && !agent.native && agent.paneId !== null;
+}
+
+/** Runtimes Naru runs itself (AP-D011, AP-D094); OpenCode is observed only. */
+function naruRuntime(agent: AgentSession): boolean {
+  return agent.runtime === "claude" || agent.runtime === "codex" || agent.runtime === "antigravity";
 }
 
 /** Runtime refusals become the agent error contract the browser already understands. */

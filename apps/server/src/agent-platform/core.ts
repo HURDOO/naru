@@ -5029,7 +5029,7 @@ export class AgentPlatformCore {
       readonly roomId?: string;
       readonly projectId: string;
       readonly role: "worker" | "reviewer" | "specialist";
-      readonly runtime: "claude" | "codex";
+      readonly runtime: "claude" | "codex" | "antigravity";
       readonly taskId?: string;
       readonly roleLine?: string;
       readonly why?: string;

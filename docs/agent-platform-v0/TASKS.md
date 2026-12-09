@@ -774,6 +774,28 @@ Gateway 계약은 PI-D021(PI-11), 배포 계약은 WV0-D017이다. `docs/TASKS.m
 - [-] 5단계: naru-v2-ui에 올려 새 일부터 D로 써 본다. 배포는 매번 사용자 승인을 받는다.
   - 2026-12-09: 사용자 승인("배포부터 하자")으로 build `naru-v2-ui-0a09f76`을 올렸다(naru-v2-ui receipt 9, Naru만
     재시작, DB v34→v35, 적용 직전 DB 백업). 남은 것: 사용자가 실제 일로 써 보기, 실기기 휴대폰 확인.
+  - 2026-12-09: 사용자 승인("배포 ㄱㄱ")으로 main을 합친 build `naru-v2-ui-0b99e8b`(Antigravity Pane, AP-D093)를
+    올렸다. receipt 10(upgrade, Host·Gateway·Naru 재시작, DB v35→v36, 적용 직전 DB 백업)과 receipt 11(reconfigure,
+    Antigravity 실행 파일 설정). 재시작 뒤 총괄 넷이 방 지침·읽기 전용으로 다시 떴다.
 - 선행: AP-T35 3단계까지. 열린 일은 지금 방식으로 끝낸다.
 - 완료 조건: 2단계의 인수 시험이 모두 통과하고(가짜 runtime, 그리고 실제 모델은 어느 쪽인지 표시), 시안 캔버스의
   화면과 실제 화면을 나란히 확인한다.
+
+### AP-T37. Antigravity 작업자 runtime (AP-D094)
+
+- [x] 1단계: `agy acp` 확인(validation/antigravity.md). 2026-12-09, 실제 agy 1.5.27로 세션, HTTP·stdio MCP와 env, 지침
+      덧붙이기, 권한 요청, 멈춤, 새 process에서 이어 가기, 이력 replay, 모드·모델 바꾸기가 모두 PASS.
+- [x] 2단계: 서버. 계약과 DB v37, ACP client와 runner, runner Pane과 Host 실행기, 방 열기·작업자 부르기, 지침.
+  - 2026-12-09: `agent-runtime/antigravity/`(ACP client, runner, Pane host), `antigravity-agent-runner`, DB v37
+    (`writable_schema`로 CHECK만 넓힘), `antigravity-launch` 응답의 runner 채널, 모드 `auto`와 사람의 agy 모델(사용자
+    결정), 방 지침. 시험: `agent-runtime-antigravity*.test.ts`(가짜 agy, 실제 runner 진입점), v37 migration 시험.
+- [-] 3단계: 화면. 이름표, 방을 열 때 runtime 고르기.
+  - 2026-12-09: 이름표 "Antigravity", 줄기의 넓은 새 일 입력칸에 작업자 고르기(좁은 칸·휴대폰에는 두지 않음), 옛 화면의
+    TUI 이어받기는 Antigravity에 없음. sandbox에서 1440px로 확인하고 그 자리에서 Antigravity 방을 열어 봤다. 남은 것:
+    768·360px를 브라우저로 확인(창을 줄여도 폭이 바뀌지 않아 못 봤다. 코드상 좁은 칸에는 그리지 않는다).
+- [x] 4단계: 인수. 가짜 agy로 runner·supervisor 시험, 실제 agy로 `acceptance-rooms.ts`(작업자 Antigravity, 총괄 Claude).
+  - 2026-12-09: 가짜 agy 3/3(D1, 승인 쓰기, D5), 실제 agy 5/5(3회차, 372초). 기록은 validation/antigravity.md.
+- [ ] 5단계: naru-v2-ui에 올린다(사용자 승인, Host 재시작, DB v36→v37).
+- 완료 조건: 방에서 Antigravity 작업자를 부르거나 방을 Antigravity로 열어, 그 작업자가 방에 말하고 파일을 고쳐 사람
+  승인으로 합치고, 멈추고 이어 가는 것을 실제 agy로 확인한다. 모드가 `auto`(사용자 결정)라 파일 쓰기 승인은 묻지 않고,
+  묻는 경우의 승인 흐름은 가짜 agy로 본다. 이어 가기는 ACP 확인(실제)과 runner 시험(가짜)으로 본다.

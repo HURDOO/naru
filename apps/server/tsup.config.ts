@@ -16,6 +16,7 @@ export default defineConfig({
     "src/agent-mcp-cli.ts",
     "src/agent-hook-cli.ts",
     "src/claude-agent-runner.ts",
+    "src/antigravity-agent-runner.ts",
   ],
   format: ["esm"],
   platform: "node",

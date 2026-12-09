@@ -189,11 +189,20 @@ export class CodexIntegrationServer {
           return { version: 1, ok: false, code: "UNAVAILABLE" };
         }
         const plan = this.options.antigravityIntegration.launch(parsed.data.bootstrap);
+        // A managed Antigravity agent's runner channel (AP-D094), as for Claude's runner.
+        const environment =
+          plan.environment === undefined
+            ? undefined
+            : LaunchEnvironmentSchema.parse(plan.environment);
         return {
           version: 1,
           ok: true,
           type: "antigravity-launch",
-          plan: { executable: plan.executable, args: [...plan.args] },
+          plan: {
+            executable: plan.executable,
+            args: [...plan.args],
+            ...(environment === undefined ? {} : { environment }),
+          },
         };
       }
       if (parsed.data.type === "antigravity-hook") {

@@ -31,6 +31,7 @@ import {
   reviewKindLabel,
   reviewVerdictLabel,
   roleName,
+  runtimeName,
 } from "./agent-labels";
 import {
   askKindLabel,
@@ -523,7 +524,7 @@ function Conversation({
   );
   const meta = [
     agent.projectId === null ? "전체" : app.projectName(agent.projectId),
-    agent.runtime === "codex" ? "Codex" : agent.runtime === "claude" ? "Claude" : "OpenCode",
+    runtimeName(agent.runtime),
     task === undefined ? null : `맡은 일: ${task.title}`,
   ]
     .filter((part) => part !== null)
@@ -734,7 +735,8 @@ function AgentMenu({
         ),
     });
   }
-  if (live && !held && inPane === null) {
+  // Antigravity has no TUI form yet (AP-D094).
+  if (live && !held && inPane === null && agent.runtime !== "antigravity") {
     items.push({
       label: "TUI에서 직접 이어받기",
       run: () =>
@@ -1662,11 +1664,7 @@ function Composer({
         />
         <div className="ag-composer-row">
           <span className="ag-chip" data-static="true">
-            {agent.runtime === "codex"
-              ? "Codex"
-              : agent.runtime === "claude"
-                ? "Claude"
-                : "OpenCode"}
+            {runtimeName(agent.runtime)}
           </span>
           <span className="ag-grow" />
           {working && text.trim() === "" ? (
@@ -1948,7 +1946,7 @@ function TaskContext({
             ))}
             {(runtime?.children.length ?? 0) > 0 && (
               <li className="ag-muted">
-                {agent.runtime === "codex" ? "Codex" : "Claude"} 보조 에이전트{" "}
+                {runtimeName(agent.runtime)} 보조 에이전트{" "}
                 {runtime!.children.length}개 실행 중 · 관찰만
               </li>
             )}

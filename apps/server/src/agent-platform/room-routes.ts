@@ -90,7 +90,7 @@ export function registerRoomRoutes(
   const down = (agent: AgentSession) =>
     !agent.retiredAt &&
     !agent.native &&
-    (agent.runtime === "claude" || agent.runtime === "codex") &&
+    (agent.runtime === "claude" || agent.runtime === "codex" || agent.runtime === "antigravity") &&
     (agent.status === "stopped" || agent.status === "failed" || agent.status === "unknown");
 
   /**
@@ -154,10 +154,15 @@ export function registerRoomRoutes(
     const input = CreateRoomRequestSchema.parse(request.body);
     const control = requireRuntime();
     const current = core.leadProjectOrchestrator(input.projectId);
-    const runtimeKind =
-      input.runtime ??
-      (current?.runtime === "codex" || current?.runtime === "claude" ? current.runtime : "claude");
-    await ensureLead(input.projectId, runtimeKind, input.idempotencyKey);
+    const leadKind =
+      current?.runtime === "codex" || current?.runtime === "claude" ? current.runtime : "claude";
+    // An orchestrator is Claude or Codex (AP-D094): an Antigravity room keeps a Claude lead.
+    const runtimeKind = input.runtime ?? leadKind;
+    await ensureLead(
+      input.projectId,
+      runtimeKind === "antigravity" ? leadKind : runtimeKind,
+      input.idempotencyKey,
+    );
     const room = core.openRoom(
       { actor: HUMAN, idempotencyKey: `${input.idempotencyKey}:open` },
       {

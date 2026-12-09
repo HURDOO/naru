@@ -880,6 +880,10 @@ a.d-chip[data-variant="primary"] {
 .d-new[data-mode="phone"] .d-project-pick select {
   height: 40px;
 }
+.d-project-pick[data-kind="runtime"] select {
+  font-weight: 500;
+  max-width: 132px;
+}
 .d-project-pick svg {
   position: absolute;
   right: 11px;

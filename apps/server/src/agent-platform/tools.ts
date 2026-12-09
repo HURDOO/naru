@@ -1231,7 +1231,14 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
     z.strictObject({
       project_id: Id.optional().describe("The project it works in; yours when left out."),
       role: z.enum(["worker", "reviewer", "specialist"]),
-      runtime: z.enum(["claude", "codex"]).default("claude"),
+      runtime: z
+        .enum(["claude", "codex", "antigravity"])
+        .default("claude")
+        .describe(
+          "Which coding agent runs it; pick what the person asks for. `antigravity` is Google's " +
+            "Antigravity CLI (agy, Gemini models such as Gemini 4 Neon): call it so instead of " +
+            "running agy in a terminal, so it is in the room.",
+        ),
       task_id: Id.optional().describe("The task it works on or reviews."),
       role_line: RoleLineSchema.describe(
         "What it is for, in one short line in the person's language (e.g. 'Pi에 coturn 올리기').",

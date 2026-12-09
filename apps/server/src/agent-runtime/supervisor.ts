@@ -235,7 +235,8 @@ export class ManagedAgentSupervisor implements RuntimeChannelHandlers, Orchestra
       ) {
         await this.#startProjectOrchestrator({
           projectId: agent.projectId,
-          runtime: input.runtime,
+          // An orchestrator is Claude or Codex (AP-D094).
+          runtime: input.runtime === "codex" ? "codex" : "claude",
         });
       }
     }
@@ -973,7 +974,12 @@ export class ManagedAgentSupervisor implements RuntimeChannelHandlers, Orchestra
     } catch {
       agent = null;
     }
-    if ((agent?.runtime !== "claude" && agent?.runtime !== "codex") || agent.paneId === null) {
+    if (
+      (agent?.runtime !== "claude" &&
+        agent?.runtime !== "codex" &&
+        agent?.runtime !== "antigravity") ||
+      agent.paneId === null
+    ) {
       throw new SupervisorError("RUNTIME_NOT_CONNECTED", "No runtime is managed for this agent.");
     }
     return this.#runtime(agentSessionId, agent.runtimeSessionRef);

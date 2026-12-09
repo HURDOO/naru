@@ -41,6 +41,8 @@ const CODEX_PROFILES: Readonly<Record<CodexLaunchProfile, CodexProfileDefinition
 export const CLAUDE_AGENT_LAUNCH_PROFILE = "claude-agent";
 /** Pane profile of a Naru-managed Codex agent (AP-T13). Not creatable through the Pane API. */
 export const CODEX_AGENT_LAUNCH_PROFILE = "codex-agent";
+/** Pane profile of a Naru-managed Antigravity agent (AP-D094). Not creatable through the Pane API. */
+export const ANTIGRAVITY_AGENT_LAUNCH_PROFILE = "antigravity-agent";
 
 export interface PaneLaunchCommand {
   readonly file: string;
@@ -92,6 +94,15 @@ export interface AgentPaneLaunchResolver {
   ): PaneLaunchCommand;
 }
 
+/** Resolves `antigravity-agent` Panes: the Node runner that drives `agy acp` (AP-D094). */
+export interface AntigravityAgentPaneLaunchResolver {
+  preflight(context: PaneContext): void;
+  resolve(
+    context: PaneContext,
+    base: { readonly environment: Record<string, string> },
+  ): PaneLaunchCommand;
+}
+
 export interface CommandResult {
   readonly stdout: string;
   readonly stderr: string;
@@ -116,6 +127,7 @@ export interface LaunchProfileRegistryOptions {
   readonly now?: () => number;
   readonly agentPanes?: AgentPaneLaunchResolver;
   readonly codexAgentPanes?: CodexAgentPaneLaunchResolver;
+  readonly antigravityAgentPanes?: AntigravityAgentPaneLaunchResolver;
   /**
    * Naru's tools for the person's own Claude and Codex Panes (AP-D075): the MCP server, with a
    * credential bound to the Pane, minted at each launch.
@@ -134,6 +146,7 @@ export class LaunchProfileRegistry implements PaneLaunchResolver {
   readonly #now: () => number;
   readonly #agentPanes: AgentPaneLaunchResolver | undefined;
   readonly #codexAgentPanes: CodexAgentPaneLaunchResolver | undefined;
+  readonly #antigravityAgentPanes: AntigravityAgentPaneLaunchResolver | undefined;
   readonly #personPaneTools: ((paneId: string) => NaruMcpServer | undefined) | undefined;
   #codexCheckedAt = 0;
 
@@ -148,6 +161,7 @@ export class LaunchProfileRegistry implements PaneLaunchResolver {
     this.#now = options.now ?? Date.now;
     this.#agentPanes = options.agentPanes;
     this.#codexAgentPanes = options.codexAgentPanes;
+    this.#antigravityAgentPanes = options.antigravityAgentPanes;
     this.#personPaneTools = options.personPaneTools;
   }
 
@@ -171,6 +185,14 @@ export class LaunchProfileRegistry implements PaneLaunchResolver {
         context.projectPath,
         childEnvironment(this.#environment),
       );
+      return;
+    }
+    if (
+      context.pane.kind === "antigravity" &&
+      context.pane.launchProfile === ANTIGRAVITY_AGENT_LAUNCH_PROFILE
+    ) {
+      this.#requireAntigravityAgentPanes().preflight(context);
+      this.antigravityExecutable();
       return;
     }
     this.resolve(context);
@@ -228,14 +250,16 @@ export class LaunchProfileRegistry implements PaneLaunchResolver {
     }
 
     if (context.pane.kind === "antigravity") {
+      if (context.pane.launchProfile === ANTIGRAVITY_AGENT_LAUNCH_PROFILE) {
+        // The agent's runner starts agy itself; the Pane only needs agy to exist (AP-D094).
+        this.antigravityExecutable();
+        return this.#requireAntigravityAgentPanes().resolve(context, { environment });
+      }
       if (context.pane.launchProfile !== "antigravity") {
         throw new AppError("REQUEST_INVALID", 409, "허용되지 않은 Antigravity 실행 프로필입니다.");
       }
       // agy owns authentication and model selection; Naru only reopens the Pane's conversation.
-      const executable = resolveAntigravityExecutable(
-        this.#antigravityExecutable,
-        this.#environment,
-      );
+      const executable = this.antigravityExecutable();
       const sessionId = AntigravitySessionIdSchema.safeParse(context.pane.antigravitySessionId);
       const args = sessionId.success ? ["--conversation", sessionId.data] : [];
       return { file: executable, args, environment };
@@ -311,6 +335,22 @@ export class LaunchProfileRegistry implements PaneLaunchResolver {
       );
     }
     return this.#agentPanes;
+  }
+
+  #requireAntigravityAgentPanes(): AntigravityAgentPaneLaunchResolver {
+    if (this.#antigravityAgentPanes === undefined) {
+      throw new AppError(
+        "AGENT_RUNTIME_UNAVAILABLE",
+        503,
+        "관리형 Antigravity 에이전트 실행 환경이 설정되지 않았습니다.",
+      );
+    }
+    return this.#antigravityAgentPanes;
+  }
+
+  /** The `agy` this instance runs, for the person's Panes and Naru's agents alike (D026). */
+  antigravityExecutable(): string {
+    return resolveAntigravityExecutable(this.#antigravityExecutable, this.#environment);
   }
 
   #ensureCodexAvailable(

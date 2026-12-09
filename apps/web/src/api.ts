@@ -1129,12 +1129,21 @@ export class NaruApi {
     return this.#request(`/api/agent/rooms/${roomId}`);
   }
 
-  /** The person opens a room: their words and the project's worker (AP-D087). */
-  openRoom(projectId: string, verbatim: string, fromTalkId?: string): Promise<RoomView> {
+  /**
+   * The person opens a room: their words and the project's worker (AP-D087), on the coding agent
+   * they pick or else the project's own (AP-D094).
+   */
+  openRoom(
+    projectId: string,
+    verbatim: string,
+    fromTalkId?: string,
+    runtime?: "claude" | "codex" | "antigravity",
+  ): Promise<RoomView> {
     return this.#agentWrite(`/api/agent/rooms`, {
       projectId,
       verbatim,
       ...(fromTalkId === undefined ? {} : { fromTalkId }),
+      ...(runtime === undefined ? {} : { runtime }),
       idempotencyKey: key(),
     });
   }

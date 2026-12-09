@@ -28,6 +28,7 @@ import {
   NARU_AGENT_TOOLSET_ENV,
 } from "./agent-platform/agent-socket.js";
 import { OrchestratorWakeups } from "./agent-platform/wakeups.js";
+import { AntigravityAgentPanes } from "./agent-runtime/antigravity/agent-panes.js";
 import { ClaudeAgentPanes } from "./agent-runtime/claude/agent-panes.js";
 import { CodexAgentPanes } from "./agent-runtime/codex/agent-panes.js";
 import { RuntimeLaunchers } from "./agent-runtime/agent-launchers.js";
@@ -117,6 +118,36 @@ const codexAgentPanes =
         },
       })
     : undefined;
+// Managed Antigravity workers (AP-D094) run under the Host's `antigravity` profile, which exists
+// only where the instance names its agy (D026).
+let resolveAntigravity: (() => string) | undefined;
+const antigravityAgentPanes =
+  agentPlatform !== undefined &&
+  agentSocket !== undefined &&
+  sessionRuntime.owner === "durable-host" &&
+  config.antigravityExecutable !== undefined
+    ? new AntigravityAgentPanes({
+        config: {
+          node: agentProcessEntries(config.environment === "production").node,
+          entries: {
+            runner: agentProcessEntries(config.environment === "production").antigravityRunner,
+            mcp: agentProcessEntries(config.environment === "production").entries.mcp,
+          },
+          agentSocketPath: agentSocket.socketPath,
+          antigravityExecutable: () => {
+            if (resolveAntigravity === undefined) throw new Error("Pane launches are not ready.");
+            return resolveAntigravity();
+          },
+        },
+        core: agentPlatform,
+        repository,
+        sessions: () => supervisor,
+        runnerEnvironment: (agentSessionId) => {
+          if (managedAgents === undefined) throw new Error("Managed agents are not running.");
+          return managedAgents.runnerEnvironment(agentSessionId);
+        },
+      })
+    : undefined;
 if (sessionRuntime.owner === "durable-host") {
   const launchProfiles = new LaunchProfileRegistry({
     ...(config.codexExecutable === undefined ? {} : { codexExecutable: config.codexExecutable }),
@@ -128,6 +159,7 @@ if (sessionRuntime.owner === "durable-host") {
     claudeActivityHookCommand: CLAUDE_ACTIVITY_HOOK_COMMAND,
     ...(agentPanes === undefined ? {} : { agentPanes }),
     ...(codexAgentPanes === undefined ? {} : { codexAgentPanes }),
+    ...(antigravityAgentPanes === undefined ? {} : { antigravityAgentPanes }),
     // Naru's three tools in the person's own Claude and Codex Panes (AP-D075).
     ...(agentPlatform === undefined || agentSocket === undefined
       ? {}
@@ -149,6 +181,7 @@ if (sessionRuntime.owner === "durable-host") {
           },
         }),
   });
+  resolveAntigravity = () => launchProfiles.antigravityExecutable();
   const codexIntegration = new NaruCodexIntegration(repository, sessionRuntime, launchProfiles);
   const claudeIntegration =
     config.claudeExecutable === undefined
@@ -223,6 +256,7 @@ if (agentPlatform !== undefined && (agentPanes !== undefined || codexAgentPanes 
   const launchers = new RuntimeLaunchers(agentPlatform, {
     ...(agentPanes === undefined ? {} : { claude: agentPanes }),
     ...(codexAgentPanes === undefined ? {} : { codex: codexAgentPanes }),
+    ...(antigravityAgentPanes === undefined ? {} : { antigravity: antigravityAgentPanes }),
   });
   managedAgents = new ManagedAgentSupervisor({
     core: agentPlatform,
@@ -567,6 +601,7 @@ function agentProcessEntries(production: boolean) {
       hook: entry("agent-hook-cli"),
       mcp: entry("agent-mcp-cli"),
     },
+    antigravityRunner: entry("antigravity-agent-runner"),
   };
 }
 

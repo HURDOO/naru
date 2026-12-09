@@ -96,7 +96,8 @@ export const CodexIntegrationReplySchema = z.union([
     version: z.literal(1),
     ok: z.literal(true),
     type: z.literal("antigravity-launch"),
-    plan: LaunchPlanSchema,
+    // Additive like Claude's: a managed Antigravity agent's runner channel (AP-D094).
+    plan: ClaudeLaunchPlanSchema,
   }),
   z.strictObject({
     version: z.literal(1),
