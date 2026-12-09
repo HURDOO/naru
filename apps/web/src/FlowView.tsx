@@ -306,8 +306,7 @@ function TaskDrawer({
             <span>
               <strong>{app.identity(assignee).name}</strong>
               <span className="ag-muted">
-                {runtimeName(assignee.runtime)} · {ago(task.updatedAt, app.now)}
-                전 갱신
+                {runtimeName(assignee.runtime)} · {ago(task.updatedAt, app.now)}전 갱신
               </span>
             </span>
             <span className="ag-grow" />

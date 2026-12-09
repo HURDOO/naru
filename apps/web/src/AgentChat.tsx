@@ -1946,8 +1946,8 @@ function TaskContext({
             ))}
             {(runtime?.children.length ?? 0) > 0 && (
               <li className="ag-muted">
-                {runtimeName(agent.runtime)} 보조 에이전트{" "}
-                {runtime!.children.length}개 실행 중 · 관찰만
+                {runtimeName(agent.runtime)} 보조 에이전트 {runtime!.children.length}개 실행 중 ·
+                관찰만
               </li>
             )}
           </ul>
