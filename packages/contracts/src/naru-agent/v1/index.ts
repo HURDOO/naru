@@ -45,7 +45,8 @@ export const AgentRoleSchema = z.enum([
 ]);
 export type AgentRole = z.infer<typeof AgentRoleSchema>;
 
-export const AgentRuntimeSchema = z.enum(["codex", "claude", "opencode"]);
+/** `antigravity`: workers, specialists and reviewers only, driven over ACP (AP-D094). */
+export const AgentRuntimeSchema = z.enum(["codex", "claude", "opencode", "antigravity"]);
 export type AgentRuntime = z.infer<typeof AgentRuntimeSchema>;
 
 /** Only levels proven for the installed runtime may be recorded (INV-03, V04/V05). */
@@ -178,6 +179,15 @@ export type Run = z.infer<typeof RunSchema>;
 export const AgentLaunchModeSchema = z.enum(["runner", "tui"]);
 export type AgentLaunchMode = z.infer<typeof AgentLaunchModeSchema>;
 
+/** A word from Naru's list of agent names (AP-D070); a number follows only when the list ran out. */
+export const AgentNameWordSchema = z
+  .string()
+  .regex(/^[a-z][a-z0-9]*$/)
+  .max(24);
+
+/** A conversation's role in one line (AP-D080), e.g. "배포 준비". */
+export const RoleLineSchema = z.string().trim().min(1).max(80);
+
 export const AgentSessionSchema = z.strictObject({
   id: Id,
   projectId: Id.nullable(),
@@ -201,6 +211,13 @@ export const AgentSessionSchema = z.strictObject({
   taskId: Id.nullable().optional(),
   /** The Naru-made worktree it works in, fixed at its start (AP-D049); null works in its project. */
   workProjectId: Id.nullable().optional(),
+  /**
+   * The word of its name `project-word` (AP-D070), unique among agents not cleaned up, so the word
+   * alone names it. Absent before.
+   */
+  nameWord: AgentNameWordSchema.nullable().optional(),
+  /** What it is for, in one line (AP-D080): written by who started it, edited by the person. */
+  roleLine: RoleLineSchema.nullable().optional(),
   createdAt: Timestamp,
   updatedAt: Timestamp,
 });
@@ -216,6 +233,8 @@ export const HandoffKindSchema = z.enum([
 export const HandoffOptionSchema = z.strictObject({
   label: Title,
   description: FreeText,
+  /** An alternative shown as a draft of the work place (AP-D079); absent for a plain option. */
+  draftId: Id.optional(),
 });
 /** A relative path inside a project or worktree: no root, no `..`, no backslash or control. */
 const RelativePath = Reference.refine(
@@ -259,6 +278,8 @@ export const HandoffStatusSchema = z.enum(["open", "resolved", "cancelled"]);
 export const HandoffResolutionSchema = z.strictObject({
   decision: z.string().trim().min(1).max(NARU_AGENT_LIMITS.instructionCharacters),
   chosenOption: Title.nullable(),
+  /** The draft the person looked at when they answered (AP-D079); absent before. */
+  seenDraftId: Id.nullable().optional(),
 });
 export const HandoffSchema = z.strictObject({
   id: Id,
@@ -272,6 +293,11 @@ export const HandoffSchema = z.strictObject({
   jobGoalId: Id.nullable().optional(),
   /** 1, then one more each time its agent updates it after feedback (AP-D050). */
   round: z.number().int().positive().optional(),
+  /**
+   * The version the person checks (AP-D079): the draft of the requester's work place taken when
+   * it asked or sent its next round. Null without one; absent before.
+   */
+  draftId: Id.nullable().optional(),
   createdAt: Timestamp,
   /** When its agent last updated it; null before any update. */
   updatedAt: Timestamp.nullable().optional(),
@@ -363,6 +389,43 @@ export const JobReportSchema = z.strictObject({
 });
 export type JobReport = z.infer<typeof JobReportSchema>;
 
+/**
+ * What an agent said to the person in a job's conversation (AP-D069), verbatim: what it understood,
+ * its plan, how the work goes. The person's words in it are the job's user instructions.
+ */
+export const JobMessageSchema = z.strictObject({
+  id: Id,
+  goalId: Id,
+  authorAgentSessionId: Id,
+  text: z.string().trim().min(1).max(NARU_AGENT_LIMITS.instructionCharacters),
+  createdAt: Timestamp,
+});
+export type JobMessage = z.infer<typeof JobMessageSchema>;
+
+/**
+ * Whether an instruction reached an agent (AP-D069), as Naru saw it: a turn of the agent started with
+ * it (delivered) and one of its tool calls returned it (read). Not what the agent says about it.
+ */
+export const InstructionReceiptSchema = z.strictObject({
+  instructionId: Id,
+  agentSessionId: Id,
+  deliveredAt: Timestamp.nullable(),
+  readAt: Timestamp.nullable(),
+});
+export type InstructionReceipt = z.infer<typeof InstructionReceiptSchema>;
+
+/**
+ * When the person's answer to a request reached the requesting agent's turn and when that agent
+ * read it with `get_handoff_status` (AP-D074, T7), as Naru saw it.
+ */
+export const HandoffReceiptSchema = z.strictObject({
+  handoffId: Id,
+  agentSessionId: Id,
+  deliveredAt: Timestamp.nullable(),
+  readAt: Timestamp.nullable(),
+});
+export type HandoffReceipt = z.infer<typeof HandoffReceiptSchema>;
+
 export const ReviewKindSchema = z.enum(["correctness", "intent"]);
 export const ReviewVerdictSchema = z.enum(["pass", "needs-changes", "fail"]);
 export const ReviewSchema = z.strictObject({
@@ -435,6 +498,20 @@ export const AgentEventTypeSchema = z.enum([
   "job.report_requested",
   /** The person asked for changes to a job that is still open (AP-D052). */
   "job.follow_up",
+  /** An agent said something to the person in a job's conversation (AP-D069). */
+  "job.message",
+  /**
+   * A project changed outside its agents' turns (AP-D071): commits, a branch move or files in git
+   * status that none of its agents made. Its orchestrator reads it before it goes on.
+   */
+  "project.changed_outside",
+  /** A work place's preview was started on its fixed port, or turned off (AP-D073). */
+  "preview.started",
+  "preview.stopped",
+  /** Naru stopped starting a preview that keeps ending right after it starts (AP-D073, T10). */
+  "preview.failed",
+  /** A work place's draft was stacked (AP-D078). */
+  "draft.created",
 ]);
 export type AgentEventType = z.infer<typeof AgentEventTypeSchema>;
 
@@ -447,6 +524,8 @@ export const StallCauseSchema = z.enum([
   "assignee-idle",
   "blocked",
   "no-activity",
+  /** The person's words in a job reached no turn that read them (AP-D069). */
+  "not-read",
 ]);
 export type StallCause = z.infer<typeof StallCauseSchema>;
 
@@ -522,6 +601,7 @@ export const AgentCommandNameSchema = z.enum([
   "workspace.worktree",
   "task.merge",
   "job.report",
+  "job.message",
 ]);
 export type AgentCommandName = z.infer<typeof AgentCommandNameSchema>;
 
@@ -572,6 +652,7 @@ export const AGENT_ROLE_COMMANDS: Readonly<Record<AgentRole, readonly AgentComma
     "workspace.worktree",
     "task.merge",
     "job.report",
+    "job.message",
     ...PROCESS_COMMANDS,
   ],
   worker: [
@@ -585,6 +666,7 @@ export const AGENT_ROLE_COMMANDS: Readonly<Record<AgentRole, readonly AgentComma
     "handoff.update",
     "artifact.publish",
     "pane.open",
+    "job.message",
     ...PROCESS_COMMANDS,
   ],
   reviewer: [
@@ -595,6 +677,7 @@ export const AGENT_ROLE_COMMANDS: Readonly<Record<AgentRole, readonly AgentComma
     "handoff.cancel",
     "handoff.update",
     "process.read",
+    "job.message",
   ],
   specialist: [
     "state.read",
@@ -605,6 +688,7 @@ export const AGENT_ROLE_COMMANDS: Readonly<Record<AgentRole, readonly AgentComma
     "handoff.update",
     "artifact.publish",
     "pane.open",
+    "job.message",
     ...PROCESS_COMMANDS,
   ],
 };
@@ -646,6 +730,141 @@ export const SharedProcessSchema = z.strictObject({
 });
 export type SharedProcess = z.infer<typeof SharedProcessSchema>;
 
+/** The ports Naru gives work places' previews (AP-D073), one fixed port each. */
+export const PREVIEW_PORT_RANGE = { first: 43_100, last: 43_299 } as const;
+
+/**
+ * A work place's preview (AP-D062, AP-D073): one per Naru project (a checkout or a worktree Naru
+ * made), on a port Naru fixed for it, so its address stays across new versions and restarts. Naru
+ * runs it as a shared process and starts it again while the project has open jobs.
+ */
+export const WorkPreviewSchema = z.strictObject({
+  /** The work place: a project checkout or a worktree Naru made. */
+  workProjectId: Id,
+  /** The project it belongs to (the worktree's parent). */
+  projectId: Id,
+  port: z.number().int().min(PREVIEW_PORT_RANGE.first).max(PREVIEW_PORT_RANGE.last),
+  /** The command as the agent gave it; Naru runs it with PORT and HOST=0.0.0.0. */
+  command: z.string().min(1).max(NARU_AGENT_LIMITS.freeTextCharacters),
+  path: UrlPath,
+  processId: Id.nullable(),
+  /** HEAD of the work place when it was started; null outside git or before it started. */
+  commit: z.string().max(64).nullable(),
+  startedAt: Timestamp.nullable(),
+  /** When the person turned it off; Naru does not start it again until it is started. */
+  stoppedAt: Timestamp.nullable(),
+  updatedAt: Timestamp,
+});
+export type WorkPreview = z.infer<typeof WorkPreviewSchema>;
+
+/**
+ * What the agent in the person's own Claude or Codex Pane proposes to hand over (AP-D075): a goal
+ * for a project (`ask`) or words to an agent by its name (`say`). Nothing is recorded as the
+ * person's words until the person sends it from the bar over that Pane; they may edit it first.
+ */
+export const PaneHandoverSchema = z.strictObject({
+  id: Id,
+  paneId: Id,
+  kind: z.enum(["ask", "say"]),
+  /** `ask`: the project given the goal. `say`: the agent's project. */
+  projectId: Id.nullable(),
+  /** `say`: the agent spoken to. */
+  agentSessionId: Id.nullable(),
+  text: z.string().trim().min(1).max(NARU_AGENT_LIMITS.instructionCharacters),
+  status: z.enum(["pending", "sent", "dropped"]),
+  /** The person's words it became once sent. */
+  instructionId: Id.nullable(),
+  createdAt: Timestamp,
+  decidedAt: Timestamp.nullable(),
+});
+export type PaneHandover = z.infer<typeof PaneHandoverSchema>;
+
+export const SendHandoverRequestSchema = z.strictObject({
+  /** The text as the person sends it, edited or not. */
+  text: z.string().trim().min(1).max(NARU_AGENT_LIMITS.instructionCharacters),
+  idempotencyKey: IdempotencyKeySchema,
+});
+
+/**
+ * A conversation the person opened in a Naru Pane (AP-D080): a Claude or Codex Pane no managed
+ * agent runs in. It gets a name like a managed agent's, unique among both.
+ */
+export const PaneConversationSchema = z.strictObject({
+  paneId: Id,
+  projectId: Id,
+  kind: z.enum(["claude", "codex"]),
+  nameWord: AgentNameWordSchema,
+  /** The Pane's title as the workspace shows it (the person's name for it, if any). */
+  title: z.string().min(1).max(120),
+  roleLine: RoleLineSchema.nullable(),
+  /** The Pane's run: `running` while its terminal is up. */
+  status: z.enum(["stopped", "running", "exited", "error"]),
+  /** What its agent does now, from Naru's activity hooks. */
+  activity: z.enum([
+    "idle",
+    "running",
+    "interaction-required",
+    "completed",
+    "canceled",
+    "server-stopped",
+    "failed",
+  ]),
+  /** Messages sent to it that wait for the person to put them in. */
+  waitingMessages: z.number().int().nonnegative(),
+  createdAt: Timestamp,
+  updatedAt: Timestamp,
+});
+export type PaneConversation = z.infer<typeof PaneConversationSchema>;
+
+/**
+ * Something said to a person-opened conversation by name (AP-D080). It waits over that Pane until
+ * the person puts it in the Pane's input (never sent with Enter by Naru) or drops it.
+ */
+export const PaneMessageSchema = z.strictObject({
+  id: Id,
+  paneId: Id,
+  /** Who said it: a managed agent's or a person-opened conversation's full name. */
+  fromName: z.string().min(1).max(160),
+  fromAgentSessionId: Id.nullable(),
+  fromPaneId: Id.nullable(),
+  text: z.string().trim().min(1).max(NARU_AGENT_LIMITS.instructionCharacters),
+  status: z.enum(["pending", "put", "dropped"]),
+  createdAt: Timestamp,
+  decidedAt: Timestamp.nullable(),
+});
+export type PaneMessage = z.infer<typeof PaneMessageSchema>;
+
+export const SetRoleLineRequestSchema = z.strictObject({
+  /** Null clears it. */
+  roleLine: RoleLineSchema.nullable(),
+});
+
+/**
+ * One draft of a work place (AP-D063, AP-D078): its files at a hidden git ref, taken when an agent
+ * that works there ended a turn and the files changed, with a picture of its preview.
+ */
+export const WorkDraftSchema = z.strictObject({
+  id: Id,
+  workProjectId: Id,
+  projectId: Id,
+  /** 1, 2, 3… within the work place; the person names a draft by it. */
+  seq: z.number().int().positive(),
+  /** `refs/naru/drafts/<work place id>/<seq>`. */
+  ref: z.string().min(1).max(200),
+  commit: z.string().min(1).max(64),
+  /** HEAD of the work place when it was taken; null before its first commit. */
+  head: z.string().max(64).nullable(),
+  /** Whether Naru took a picture of the preview with it. */
+  picture: z.enum(["taken", "none"]),
+  /** The agent whose turn it followed. */
+  agentSessionId: Id.nullable(),
+  /** The agent's name for it, e.g. an alternative "A: 목록형" (AP-D079); absent or null otherwise. */
+  label: z.string().trim().min(1).max(80).nullable().optional(),
+  starredAt: Timestamp.nullable(),
+  createdAt: Timestamp,
+});
+export type WorkDraft = z.infer<typeof WorkDraftSchema>;
+
 /** Statuses a worker may set on a task assigned to it; completion goes through review. */
 export const WORKER_TASK_STATUSES = ["running", "blocked", "review"] as const;
 
@@ -664,6 +883,8 @@ export const IdempotentRequestSchema = z.strictObject({ idempotencyKey: Idempote
 export const ResolveHandoffRequestSchema = z.strictObject({
   decision: z.string().trim().min(1).max(NARU_AGENT_LIMITS.instructionCharacters),
   chosenOption: Title.optional(),
+  /** The draft the person looked at (AP-D079): a newer one means they answer it again. */
+  seenDraftId: Id.optional(),
   idempotencyKey: IdempotencyKeySchema,
 });
 export type ResolveHandoffRequest = z.infer<typeof ResolveHandoffRequestSchema>;
@@ -736,6 +957,12 @@ export const ReopenJobRequestSchema = z.strictObject({
 
 /** The person asks for changes to an open job after reading its result (AP-D052). */
 export const FollowUpJobRequestSchema = ReopenJobRequestSchema;
+
+/**
+ * The person writes in an open job's conversation (AP-D069): recorded verbatim as a user instruction
+ * of the job; unlike a follow-up it starts no new round.
+ */
+export const JobReplyRequestSchema = ReopenJobRequestSchema;
 
 /** Writer generation the browser last saw; a stale one is fenced (INV-05). */
 const WriterGeneration = z.number().int().positive();

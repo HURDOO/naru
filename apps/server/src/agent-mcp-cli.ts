@@ -3,7 +3,9 @@ import {
   callAgentSocket,
   NARU_AGENT_CAPABILITY_ENV,
   NARU_AGENT_SOCKET_ENV,
+  NARU_AGENT_TOOLSET_ENV,
 } from "./agent-platform/agent-socket.js";
+import { paneToolDefinitions } from "./agent-platform/pane-tools.js";
 import { mcpToolDefinitions } from "./agent-platform/tools.js";
 
 /**
@@ -15,7 +17,9 @@ const DEFAULT_PROTOCOL_VERSION = "2025-06-18";
 
 const socketPath = process.env[NARU_AGENT_SOCKET_ENV];
 const capability = process.env[NARU_AGENT_CAPABILITY_ENV];
-const tools = mcpToolDefinitions();
+// The person's own Pane lists only its few tools (AP-D075); the socket refuses the rest anyway.
+const paneToolset = process.env[NARU_AGENT_TOOLSET_ENV] === "pane";
+const tools = paneToolset ? paneToolDefinitions() : mcpToolDefinitions();
 // Only advertised tools are forwarded; hook-only socket tools stay unreachable from MCP.
 const advertised = new Set(tools.map((tool) => tool.name));
 
@@ -86,10 +90,20 @@ async function handle(request: JsonRpcRequest): Promise<void> {
               : DEFAULT_PROTOCOL_VERSION,
           capabilities: { tools: {} },
           serverInfo: { name: "naru", version: "1.0.0" },
-          instructions:
-            "Naru records the user's verbatim instructions and your delegations. Read the " +
-            "applicable user instructions before planning, cite origin instruction IDs, ask the " +
-            "human through request_human_handoff instead of guessing, and never type secrets.",
+          instructions: paneToolset
+            ? "Naru is where this person's projects and their agents work. You can hand a goal to " +
+              "one of their projects (ask_project), say something to an agent or another of " +
+              "their conversations by its name (talk_to_agent), read what their jobs came to " +
+              "(read_results) and see who works on what (list_conversations). What you hand " +
+              "over to an agent waits above this Pane until the person sends, edits or drops it. " +
+              "Write it the way the person would say it: usually a few lines, without what the " +
+              "receiver can read itself or the rules it already loads. " +
+              "After the person's first request, write what this conversation is for in one " +
+              "line (set_my_role). A line starting with `[name]` in your input is what that " +
+              "conversation said to you; answer it with talk_to_agent to that name."
+            : "Naru records the user's verbatim instructions and your delegations. Read the " +
+              "applicable user instructions before planning, cite origin instruction IDs, ask the " +
+              "human through request_human_handoff instead of guessing, and never type secrets.",
         },
       });
       return;

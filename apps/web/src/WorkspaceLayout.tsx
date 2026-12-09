@@ -21,6 +21,7 @@ import { PANE_DRAG_TYPE } from "./pane-drag";
 import type { ConnectionSnapshot, TerminalConnection } from "./terminal-connection";
 import type { WorkspaceViewMode } from "./workspace-view";
 import { ActivityStatus } from "./ActivityStatus";
+import type { PaneBanner } from "./TerminalPane";
 
 const TerminalPane = lazy(async () => {
   const module = await import("./TerminalPane");
@@ -61,8 +62,15 @@ interface WorkspaceLayoutProps {
   paneExtras?: (pane: Pane) => ReactNode;
   /** What to show over a terminal Pane instead of it: an agent's conversation (AP-D028). */
   paneCover?: (pane: Pane) => ReactNode;
+  /**
+   * Above a terminal Pane, which stays usable: what its agent proposed to hand over (AP-D075) and
+   * what other conversations said to it (AP-D080).
+   */
+  paneBanner?: (pane: Pane) => PaneBanner;
   /** A managed agent's Pane, where Naru starts new runtimes on its own (AP-D039). */
   agentPane?: (pane: Pane) => boolean;
+  /** A Pane an agent runs and the person has not taken over: control only by 끼어들기 (AP-D086). */
+  agentControlled?: (pane: Pane) => boolean;
   renderSlot?: (slot: WorkspaceViewSlotNode) => ReactNode;
   drop?: WorkspaceDrop | null;
   api: NaruApi;
@@ -287,6 +295,7 @@ function PaneSurface(props: WorkspaceLayoutProps & { pane: Pane }): React.JSX.El
       {cover === null &&
         (props.pane.kind === "codex" ||
           props.pane.kind === "claude" ||
+          props.pane.kind === "antigravity" ||
           props.pane.activity.state === "failed") && (
           <ActivityStatus
             state={props.pane.activity.state}
@@ -392,7 +401,9 @@ function PaneSurface(props: WorkspaceLayoutProps & { pane: Pane }): React.JSX.El
         screenReaderMode={props.screenReaderMode}
         toolbarExtras={toolbar}
         cover={cover}
+        banner={props.paneBanner?.(props.pane) ?? null}
         followRuntime={props.agentPane?.(props.pane) ?? false}
+        agentControlled={props.agentControlled?.(props.pane) ?? false}
         onActivate={() => props.onActivate(props.pane.id)}
         onFocus={() => props.onFocus(props.pane.id)}
         onRestart={() => props.onRestart(props.pane)}
@@ -499,6 +510,12 @@ function PaneSplitMenu({
         </button>
         <button type="button" onClick={(event) => split(event, "claude", "vertical")}>
           <span aria-hidden="true">▤</span> 아래에 Claude Code
+        </button>
+        <button type="button" onClick={(event) => split(event, "antigravity", "horizontal")}>
+          <span aria-hidden="true">▥</span> 오른쪽에 Antigravity
+        </button>
+        <button type="button" onClick={(event) => split(event, "antigravity", "vertical")}>
+          <span aria-hidden="true">▤</span> 아래에 Antigravity
         </button>
         <button type="button" onClick={(event) => split(event, "files", "horizontal")}>
           <span aria-hidden="true">▥</span> 오른쪽에 Files

@@ -376,6 +376,38 @@ describe("stalled work is noticed (AP-D034)", () => {
     void orchestrator;
   });
 
+  it("notices a goal no agent read, before any task exists (AP-D069)", () => {
+    const { core, ctx, project, orchestrator, task, worker, monitor, advance } = monitored();
+    // The fixture's task is done: only the new goal is open work.
+    core.updateTask(ctx(agent(orchestrator)), {
+      taskId: task.id,
+      status: "done",
+      expectedRevision: core.getTaskDetail(HUMAN, task.id).task.revision,
+    });
+    const goal = core.createHumanInstruction(ctx(HUMAN), {
+      scope: { kind: "project", projectId: project.id },
+      verbatim: "태그 페이지를 만들어 줘",
+    });
+    expect(core.listProjectsWithOpenTasks(SYSTEM)).toEqual([]);
+    expect(core.listProjectsWithUnreadWords(SYSTEM)).toEqual([project.id]);
+    advance(11 * 60_000);
+    expect(monitor.tick()).toMatchObject([
+      { projectId: project.id, stall: { stage: "orchestrator", cause: "not-read", taskId: null } },
+    ]);
+    // A worker reading the project's words does not count; the orchestrator's read does.
+    core.getInstructionsInForce(agent(worker), { projectId: project.id, agentSessionId: worker });
+    expect(core.listProjectsWithUnreadWords(SYSTEM)).toEqual([project.id]);
+    core.getDelegatedWork(agent(orchestrator));
+    expect(core.getJobConversation(HUMAN, goal.id).receipts).toContainEqual(
+      expect.objectContaining({
+        agentSessionId: orchestrator,
+        readAt: expect.any(String) as string,
+      }),
+    );
+    expect(core.listProjectsWithUnreadWords(SYSTEM)).toEqual([]);
+    expectCode(() => core.listProjectsWithUnreadWords(agent(orchestrator)), "AGENT_ROLE_DENIED");
+  });
+
   it("leaves projects alone that wait for the person or are working", () => {
     const { core, ctx, project, orchestrator, monitor, working, advance } = monitored();
     working.add(orchestrator);

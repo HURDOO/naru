@@ -36,6 +36,17 @@ export const CodexIntegrationRequestSchema = z.discriminatedUnion("type", [
     bootstrap: BootstrapSchema,
     event: ClaudeActivityEventSchema,
   }),
+  z.strictObject({
+    version: z.literal(1),
+    type: z.literal("antigravity-launch"),
+    bootstrap: BootstrapSchema,
+  }),
+  z.strictObject({
+    version: z.literal(1),
+    type: z.literal("antigravity-hook"),
+    bootstrap: BootstrapSchema,
+    event: ClaudeActivityEventSchema,
+  }),
 ]);
 export type CodexIntegrationRequest = z.infer<typeof CodexIntegrationRequestSchema>;
 
@@ -80,6 +91,18 @@ export const CodexIntegrationReplySchema = z.union([
     version: z.literal(1),
     ok: z.literal(true),
     type: z.literal("claude-hook"),
+  }),
+  z.strictObject({
+    version: z.literal(1),
+    ok: z.literal(true),
+    type: z.literal("antigravity-launch"),
+    // Additive like Claude's: a managed Antigravity agent's runner channel (AP-D094).
+    plan: ClaudeLaunchPlanSchema,
+  }),
+  z.strictObject({
+    version: z.literal(1),
+    ok: z.literal(true),
+    type: z.literal("antigravity-hook"),
   }),
   z.strictObject({
     version: z.literal(1),

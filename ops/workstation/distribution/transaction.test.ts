@@ -85,6 +85,7 @@ describe("T14 deterministic maintenance transactions", () => {
       missing.checks.find((check) => check.id === "artifact.claude-host-entrypoints")?.status,
     ).toBe("blocked");
   });
+
   it("blocks the Agent Platform until the user's Claude Agent SDK is a safe regular file", async () => {
     const fixture = createDistributionFixture({ claudeEntrypoints: true });
     const sdkDirectory = join(fixture.root, "claude-agent-sdk");
@@ -108,6 +109,84 @@ describe("T14 deterministic maintenance transactions", () => {
     chmodSync(sdk, 0o666);
     expect(await status()).toBe("blocked");
   });
+
+  it("blocks an Antigravity intent whose selected Host release lacks its launcher and hook", async () => {
+    const runtime = new FakeWorkstationRuntime();
+    const fixture = createDistributionFixture({ antigravityEntrypoints: true });
+    const base = await planDistribution(fixture.intent, "install", runtime, { probePorts: false });
+    expect(base.targetIntent).not.toHaveProperty("antigravityExecutable");
+    expect(
+      base.checks.find((check) => check.id === "artifact.antigravity-host-entrypoints"),
+    ).toBeUndefined();
+    const intent = parseInstallationIntent({
+      ...fixture.intent,
+      antigravityExecutable: fixture.codexExecutable,
+    });
+    const approved = await planDistribution(intent, "install", runtime, { probePorts: false });
+    expect(
+      approved.checks.find((check) => check.id === "artifact.antigravity-host-entrypoints")?.status,
+    ).toBe("ok");
+    expect(
+      approved.checks.find((check) => check.id === "artifact.claude-host-entrypoints"),
+    ).toBeUndefined();
+    expect(approved.configurationDigests.settings).not.toBe(base.configurationDigests.settings);
+    expect(approved.configurationDigests.host).not.toBe(base.configurationDigests.host);
+
+    const claudeOnly = createDistributionFixture({ claudeEntrypoints: true });
+    const noLauncher = parseInstallationIntent({
+      ...claudeOnly.intent,
+      antigravityExecutable: claudeOnly.codexExecutable,
+    });
+    const missing = await planDistribution(noLauncher, "install", runtime, { probePorts: false });
+    expect(missing.status).toBe("blocked");
+    expect(
+      missing.checks.find((check) => check.id === "artifact.antigravity-host-entrypoints"),
+    ).toMatchObject({ status: "blocked", actual: "missing Antigravity Host entrypoint" });
+  });
+
+  it("restarts the Host for Antigravity launcher changes only when Antigravity is configured", async () => {
+    for (const configured of [false, true]) {
+      const fixture = createDistributionFixture({
+        packagedNodeRuntime: true,
+        antigravityEntrypoints: true,
+      });
+      const intent = parseInstallationIntent({
+        ...fixture.intent,
+        ...(configured ? { antigravityExecutable: fixture.codexExecutable } : {}),
+      });
+      const runtime = new FakeWorkstationRuntime();
+      const install = await planDistribution(intent, "install", runtime, { probePorts: false });
+      await executeMaintenanceRequest(
+        stageMaintenanceHandoff(install, install.planDigest, runtime),
+        runtime,
+        { inspectNative: () => [] },
+      );
+      const receipt = readCurrentReceipt(install.layout);
+      if (receipt === undefined) throw new Error("Fixture install receipt is missing.");
+      expect(receipt.intent.antigravityExecutable).toBe(
+        configured ? fixture.codexExecutable : undefined,
+      );
+      const changedRoot = createArtifactFixture(fixture.root, "fixture-agy-0002", {
+        packagedNodeRuntime: true,
+        antigravityEntrypoints: true,
+        fileOverrides: {
+          "components/naru/dist/antigravity-hook-cli.js": "export const hookChanged = true;\n",
+        },
+      });
+      const upgrade = await planDistribution(
+        parseInstallationIntent({
+          ...intent,
+          artifactRoot: changedRoot,
+          nodeExecutable: join(changedRoot, "runtime", "node", "bin", "node"),
+        }),
+        "upgrade",
+        runtime,
+        { probePorts: false },
+      );
+      expect(upgrade.restartServices).toEqual(configured ? ["host", "gateway", "naru"] : ["naru"]);
+    }
+  });
+
   it("installs the packaged Node runtime and normalizes the receipt to its immutable release path", async () => {
     const fixture = createDistributionFixture({ packagedNodeRuntime: true });
     const runtime = new FakeWorkstationRuntime();

@@ -758,6 +758,40 @@ button.ag-chip:hover:not(:disabled) {
   color: var(--green);
 }
 
+/* The project a goal goes to (AP-D058). */
+.ag-ask-project {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.ag-ask-project select {
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--panel-raised);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ag-ask-project select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.ag-ask-hint {
+  min-width: 0;
+  flex: 1;
+  color: var(--subtle);
+  font-size: 12px;
+}
+
 .ag-stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -957,6 +991,13 @@ button.ag-chip:hover:not(:disabled) {
   align-items: center;
   gap: 6px 12px;
   color: var(--muted);
+  font-size: 12px;
+}
+
+/* Opens the job as its conversation (AP-D069). */
+.ag-job-talk {
+  margin-left: auto;
+  padding: 4px 10px;
   font-size: 12px;
 }
 
@@ -1649,6 +1690,63 @@ button.ag-chip:hover:not(:disabled) {
   color: var(--muted);
 }
 
+/* 대화 지도 (AP-D080): a conversation's one-line role, work place and what waits for it. */
+.ag-map-item {
+  display: flex;
+  flex-direction: column;
+}
+
+.ag-map-details {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+  /* Under the name: the row's padding, the avatar and the gap. */
+  padding: 0 10px 8px 50px;
+  font-size: 12px;
+}
+
+.ag-map-details p {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin: 0;
+}
+
+.ag-map-role {
+  color: var(--text);
+}
+
+.ag-map-place {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.ag-map-waiting {
+  color: var(--ag-amber);
+  font-weight: 600;
+}
+
+.ag-map-role-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ag-map-role-form input {
+  min-width: 0;
+  flex: 1 1 160px;
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--bg);
+  font: inherit;
+  font-size: 13px;
+}
+
 .ag-agent-text {
   display: flex;
   min-width: 0;
@@ -2259,6 +2357,23 @@ button.ag-chip:hover:not(:disabled) {
   list-style: none;
 }
 
+/* "자세히" under an agent's long request: the rest of it, in place. */
+.ag-request-more {
+  align-self: flex-start;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--subtle);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+
+.ag-request-more:hover {
+  color: var(--text);
+}
+
 .ag-origin summary::-webkit-details-marker {
   display: none;
 }
@@ -2527,6 +2642,62 @@ button.ag-tool-call:hover {
 .ag-tool-title[data-mono="true"] {
   font-family: var(--ag-mono);
   font-size: 12px;
+}
+
+/* What an agent said to the person in a job's conversation: its words, with where they went. */
+.ag-said {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ag-said-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ag-faint);
+  font-size: 12px;
+}
+
+.ag-said[data-failed="true"] .ag-said-label {
+  color: var(--ag-amber);
+}
+
+/* An agent's thinking, when its model shares it: in place, dimmer and smaller than its answers. */
+.ag-thinking {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--ag-faint);
+  font-size: 13px;
+}
+
+.ag-thinking > svg {
+  flex: none;
+  margin-top: 3px;
+}
+
+.ag-thinking .ag-prose {
+  min-width: 0;
+  flex: 1;
+  color: inherit;
+  font-size: inherit;
+}
+
+/* A step the agent described: its words first, the command after them, dimmer. */
+.ag-tool-title:has(+ .ag-tool-command) {
+  flex: 0 1 auto;
+}
+
+.ag-tool-command {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--ag-faint);
+  font-family: var(--ag-mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ag-fold-detail {
@@ -4752,5 +4923,645 @@ button.ag-tool-call:hover {
 
   .ag-jobflow-main {
     padding: 14px 12px;
+  }
+}
+
+/* 맡긴 일의 대화 (AP-D069): the job's words and messages, then the reply box. */
+.ag-conversation {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding: 24px 40px 0;
+  overflow: auto;
+}
+
+.ag-conversation > * {
+  width: min(100%, 808px);
+  box-sizing: border-box;
+}
+
+.ag-conversation-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ag-conversation-goal {
+  font-size: 20px;
+  font-weight: 800;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ag-conversation-project {
+  padding: 1px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ag-conversation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ag-conversation-log {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  margin: 0;
+  padding: 8px 0 0;
+  list-style: none;
+}
+
+.ag-receipt {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 10px;
+  margin: 0;
+  color: var(--subtle);
+  font-size: 11.5px;
+}
+
+.ag-receipt span::before {
+  margin-right: 3px;
+  content: "○";
+}
+
+.ag-receipt span[data-done="true"] {
+  color: var(--muted);
+}
+
+.ag-receipt span[data-done="true"]::before {
+  color: var(--green);
+  content: "✓";
+}
+
+.ag-conversation-message .ag-turn-head {
+  flex-wrap: wrap;
+}
+
+.ag-conversation-open {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.ag-conversation-text {
+  align-self: stretch;
+  padding: 11px 15px;
+  border: 1px solid var(--line);
+  border-radius: 4px 16px 16px;
+  background: var(--panel-soft);
+  font-size: 14.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.ag-conversation-waiting {
+  justify-content: flex-start;
+}
+
+/* Questions, checks and result reports inside the conversation (AP-T27 step 2). */
+.ag-conversation-kind {
+  padding: 1px 8px;
+  border-radius: 999px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+.ag-conversation-card {
+  align-self: stretch;
+}
+
+.ag-conversation-card .ag-inbox-card {
+  max-width: none;
+}
+
+.ag-conversation-plain {
+  white-space: pre-wrap;
+}
+
+.ag-conversation-answer {
+  margin-top: 8px;
+  color: var(--green);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ag-conversation-check {
+  margin-top: 10px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.ag-conversation-decision {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 13.5px;
+}
+
+.ag-conversation-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ag-conversation-text .ag-conversation-actions {
+  margin-top: 12px;
+}
+
+/* A change outside the job's agents (AP-D071): a quiet line between the messages. */
+.ag-conversation-outside {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  color: var(--subtle);
+  font-size: 12px;
+  text-align: center;
+}
+
+.ag-conversation-outside p {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.ag-conversation-outside summary {
+  cursor: pointer;
+}
+
+.ag-conversation-outside ul {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ag-conversation-closed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 24px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.ag-conversation-reply {
+  position: sticky;
+  bottom: 0;
+  max-width: none;
+  margin-top: auto;
+  padding: 12px 0 18px;
+  background: var(--bg);
+}
+
+@media (max-width: 900px) {
+  .ag-conversation {
+    padding: 18px 20px 0;
+  }
+}
+
+/* 시안 판 (AP-D078): a work place's drafts as pictures under its preview. */
+.ag-drafts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.ag-drafts-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  font-size: 13px;
+}
+
+.ag-drafts-title {
+  font-weight: 700;
+}
+
+.ag-drafts-strip {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  padding: 2px 2px 6px;
+  overflow-x: auto;
+  list-style: none;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+}
+
+.ag-drafts-strip > li {
+  flex: none;
+  scroll-snap-align: end;
+}
+
+.ag-draft {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 132px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ag-draft[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.ag-draft-picture,
+.ag-draft-none {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  border-radius: 5px;
+  object-fit: cover;
+  object-position: top;
+  background: color-mix(in srgb, var(--subtle) 12%, transparent);
+}
+
+.ag-draft-none {
+  display: grid;
+  place-items: center;
+  color: var(--subtle);
+  font-size: 12px;
+}
+
+.ag-draft-label {
+  font-size: 12px;
+  text-align: left;
+}
+
+.ag-draft-star {
+  margin-right: 2px;
+  color: var(--ag-amber);
+}
+
+.ag-drafts-view {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.ag-drafts-view[data-count="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.ag-drafts-figure {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+}
+
+.ag-drafts-figure .ag-draft-picture,
+.ag-drafts-figure .ag-draft-none {
+  aspect-ratio: 16 / 10;
+  border: 1px solid var(--line);
+}
+
+.ag-drafts-figure figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.ag-drafts-note {
+  margin: 0;
+  color: var(--subtle);
+  font-size: 12px;
+}
+
+@media (max-width: 640px) {
+  .ag-drafts-view[data-count="2"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 확인할 판과 대안 (AP-D079): a request's version and its alternatives side by side. */
+.ag-handoff-drafts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ag-handoff-alternatives {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ag-handoff-alternatives[data-count="3"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.ag-handoff-alternative {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ag-handoff-alternative[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.ag-handoff-alternative:disabled {
+  cursor: default;
+}
+
+.ag-handoff-version {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ag-handoff-version p {
+  margin: 0;
+}
+
+.ag-handoff-version .ag-draft-picture,
+.ag-handoff-version .ag-draft-none {
+  max-width: 360px;
+}
+
+.ag-handoff-moved {
+  color: var(--ag-amber);
+  font-size: 13px;
+}
+
+@media (max-width: 640px) {
+  .ag-handoff-alternatives,
+  .ag-handoff-alternatives[data-count="3"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 사람 차례 (AP-D074): what only the person's hands can do, in order, with what comes next. */
+.ag-hands {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ag-hands-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 750;
+}
+
+.ag-hands-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ag-hand {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.ag-hand[data-first="true"] {
+  border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.ag-hand[data-lost="true"] {
+  border-color: color-mix(in srgb, var(--red) 45%, transparent);
+}
+
+.ag-hand-order {
+  min-width: 34px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  color: var(--subtle);
+  background: color-mix(in srgb, var(--subtle) 14%, transparent);
+  font-size: 12px;
+  font-weight: 750;
+  text-align: center;
+}
+
+.ag-hand[data-first="true"] .ag-hand-order {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.ag-hand-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ag-hand-body p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ag-hand-what {
+  font-weight: 700;
+}
+
+.ag-hand-meta,
+.ag-hand-next {
+  color: var(--subtle);
+  font-size: 13px;
+}
+
+.ag-hand-lost {
+  color: var(--red);
+  font-size: 13px;
+}
+
+.ag-hand-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+@media (max-width: 640px) {
+  .ag-hand {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .ag-hand-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+}
+
+/* 미리보기 (AP-D073): one address per work place, its state and the commit it serves. */
+.ag-previews {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ag-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.ag-preview[data-state="failing"],
+.ag-preview[data-state="not-answering"] {
+  border-color: color-mix(in srgb, var(--red) 45%, transparent);
+}
+
+.ag-preview-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.ag-preview-name {
+  overflow-wrap: anywhere;
+  font-weight: 700;
+}
+
+.ag-preview-state {
+  padding: 1px 9px;
+  border: 1px solid color-mix(in srgb, var(--subtle) 45%, transparent);
+  border-radius: 999px;
+  color: var(--subtle);
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.ag-preview-state[data-state="running"] {
+  border-color: color-mix(in srgb, var(--green) 45%, transparent);
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 10%, transparent);
+}
+
+.ag-preview-state[data-state="starting"],
+.ag-preview-state[data-state="ended"] {
+  border-color: color-mix(in srgb, var(--ag-amber) 50%, transparent);
+  color: var(--ag-amber);
+  background: color-mix(in srgb, var(--ag-amber) 10%, transparent);
+}
+
+.ag-preview-state[data-state="failing"],
+.ag-preview-state[data-state="not-answering"] {
+  border-color: color-mix(in srgb, var(--red) 45%, transparent);
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+}
+
+.ag-preview-commit {
+  color: var(--subtle);
+  font-family: var(--ag-mono);
+  font-size: 12px;
+}
+
+.ag-preview-behind {
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--ag-dark);
+  background: var(--ag-amber);
+  font-size: 11px;
+  font-weight: 750;
+}
+
+.ag-preview-url {
+  overflow-wrap: anywhere;
+  color: var(--accent);
+  font-family: var(--ag-mono);
+  font-size: 13px;
+}
+
+.ag-preview-note {
+  margin: 0;
+  color: var(--subtle);
+  font-size: 13px;
+}
+
+.ag-preview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+@media (max-width: 640px) {
+  .ag-conversation {
+    gap: 12px;
+    padding: 14px 12px 0;
+  }
+
+  .ag-conversation-goal {
+    font-size: 17px;
+  }
+
+  .ag-conversation-reply {
+    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* The reply box needs the width; the note under the hero says the same. */
+  .ag-conversation-reply .ag-ask-hint {
+    display: none;
   }
 }

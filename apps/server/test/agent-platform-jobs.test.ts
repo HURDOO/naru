@@ -199,6 +199,60 @@ describe("completing a job (AP-D036)", () => {
     );
   });
 
+  it("ends a merged worktree's preview before it removes the worktree (AP-D073)", async () => {
+    const f = fixture();
+    const work = f.task("태그 목록", f.worker);
+    const worktree = f.repository.createProject(
+      "/tmp/naru-jobs-project-tags",
+      "blog-tags",
+      undefined,
+      {
+        panes: false,
+      },
+    );
+    f.repository.agentPlatform.insertWorktree({
+      projectId: worktree.id,
+      parentProjectId: f.project.id,
+      taskId: work.id,
+      branch: "naru/tags",
+      createdByAgentSessionId: f.orchestrator,
+      createdAt: "2026-10-16T01:00:00.000Z",
+    });
+    f.core.publishArtifact(f.ctx(agent(f.worker)), {
+      taskId: work.id,
+      kind: "commit",
+      reference: "a".repeat(40),
+    });
+    f.finish(work.id);
+    const order: string[] = [];
+    const jobs = new JobLifecycle({
+      core: f.core,
+      runtime: fakeRuntime(f.core).runtime,
+      previews: {
+        endWorkPlace: (id) => {
+          order.push(`end preview ${id}`);
+          return Promise.resolve();
+        },
+      },
+      worktrees: {
+        removeMergedWorktree: (item, mergeCommit) => {
+          order.push(`remove ${item.projectId} ${mergeCommit}`);
+          return Promise.resolve({
+            branch: item.branch,
+            removed: true,
+            branchDeleted: true,
+            reason: null,
+          });
+        },
+      },
+    });
+    await jobs.complete(f.ctx(HUMAN), f.goal.id, []);
+    expect(order).toEqual([
+      `end preview ${worktree.id}`,
+      `remove ${worktree.id} ${"a".repeat(40)}`,
+    ]);
+  });
+
   it("keeps an agent the person keeps, one in a turn and one a person holds", async () => {
     const f = fixture();
     const reviewed = f.task("태그 목록", f.worker);

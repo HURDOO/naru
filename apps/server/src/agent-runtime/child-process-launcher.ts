@@ -29,7 +29,10 @@ export class ChildProcessRunnerLauncher implements RunnerLauncher {
         if (line.trim() !== "") this.options.onOutput?.(agentSessionId, line);
       }
     });
-    child.on("exit", () => this.#children.delete(agentSessionId));
+    // A runner that stopped by itself may exit after its agent was launched again: forget only it.
+    child.on("exit", () => {
+      if (this.#children.get(agentSessionId) === child) this.#children.delete(agentSessionId);
+    });
     this.#children.set(agentSessionId, child);
     return Promise.resolve();
   }

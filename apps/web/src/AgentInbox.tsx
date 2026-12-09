@@ -4,6 +4,8 @@ import { useAgentApp } from "./agent-context";
 import { approvalKindLabel, processStatusLabel } from "./agent-labels";
 import { ago, type InboxItem, inboxKindLabel } from "./agent-model";
 import { Icon, Sheet } from "./agent-ui";
+import { HandoffDraftView } from "./HandoffDrafts";
+import { useHandoffDrafts } from "./handoff-drafts";
 import { jobProgress, stallAge, stallText } from "./jobs-model";
 
 /** One thing that waits for the person, answerable in place when it is a yes/no (AP-D022). */
@@ -279,6 +281,8 @@ function HandoffSheet({
   const [option, setOption] = useState<string | null>(null);
   const [decision, setDecision] = useState("");
   const [busy, setBusy] = useState(false);
+  // The draft the person looks at goes with their answer (AP-D079).
+  const { drafts, seenDraftId, refresh } = useHandoffDrafts(handoff);
   const requester = item.requester;
   const processes =
     handoff.kind === "terminal-control" && requester !== undefined
@@ -308,6 +312,11 @@ function HandoffSheet({
         )}
       </section>
       <CheckDetails handoff={handoff} />
+      <HandoffDraftView
+        drafts={drafts}
+        chosen={option}
+        {...(app.mutationAllowed ? { onChoose: setOption } : {})}
+      />
       <section className="ag-sheet-section ag-recommend">
         <h3>추천</h3>
         <p>{payload.recommendation}</p>
@@ -320,10 +329,14 @@ function HandoffSheet({
           if (text === "") return;
           setBusy(true);
           void app
-            .act("답을 보냈습니다.", () => app.api.resolveHandoff(handoff.id, text, option))
+            .act("답을 보냈습니다.", () =>
+              app.api.resolveHandoff(handoff.id, text, option, seenDraftId),
+            )
             .then((done) => {
               setBusy(false);
               if (done) onClose();
+              // A refused answer is usually a newer draft: show it to look at again.
+              else refresh();
             });
         }}
       >
@@ -467,7 +480,13 @@ export function ProceedButton({
         const extra = note.trim();
         void app
           .act("진행하라고 전했습니다.", () =>
-            app.api.resolveHandoff(handoff.id, extra === "" ? "진행" : `진행\n\n${extra}`, null),
+            // The card is about the request's draft: a newer one is looked at in the sheet.
+            app.api.resolveHandoff(
+              handoff.id,
+              extra === "" ? "진행" : `진행\n\n${extra}`,
+              null,
+              handoff.draftId,
+            ),
           )
           .then((done) => {
             setBusy(false);

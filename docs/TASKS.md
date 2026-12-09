@@ -128,6 +128,25 @@ ownership과 integration gate를 지킨다.
 
 ## 대기 작업
 
+### T76. Antigravity Pane과 작업 재개
+
+- [x] Claude Pane처럼 Antigravity CLI(`agy`) Pane을 추가하고 "Antigravity 작업 재개"와 "새 Antigravity
+      시작"을 제공한다. 재개는 마지막 대화를 `agy --conversation <id>`로 연다(D026).
+- 선행 조건: T71 hook·재개 경로, 사용자 결정(2026-12-04: 전용 Pane과 재개, 전역 Naru plugin 방식).
+- 범위: contracts Pane 종류·선택 필드·오류 코드, DB v20, launch profile, 전역 plugin hook과 CLI,
+  standalone·Durable Host integration, `new-antigravity` API, web 메뉴·재개 UI, distribution
+  `--antigravity`, plugin 설치 스크립트. 운영 배포·plugin 설치는 별도 plan 승인 뒤 수행한다.
+- 완료 조건: unit(migration v20, hook 매핑·no-op, 재개 인수, Host bootstrap fence, API), fake agy E2E의
+  재개·새로 시작·키보드와 768/360px, distribution 테스트, typecheck·lint·format·build, 운영 배포 뒤 실제
+  agy 재개 사용자 인수.
+- 실측(2026-12-04, agy 1.4.12): hook payload의 `conversationId`·`cwd`, 전역 plugin 인식, 환경변수 상속,
+  `--conversation` 재개 시 같은 ID 유지·`SessionStart` 미발생, 턴마다 `invocationNum` 0 재시작을
+  격리 작업공간에서 확인했다. 시험용 전역 plugin은 즉시 제거했다.
+- 완료(2026-12-05): primary에 upgrade·reconfigure로 배포하고(status healthy, Doctor 전체 통과, DB v20
+  migration의 Pane·Claude 대화 ID 보존 확인) 전역 Naru plugin을 설치했다. 다른 도구의 전역 `hooks.json`은
+  바뀌지 않았다. 실제 agy에서 대화 뒤 종료하고 "Antigravity 작업 재개"로 같은 대화가 이어지는 것을
+  사용자가 인수했다.
+
 ### T73. Gateway와 Naru의 독립 배포
 
 - [x] Gateway 단독 코드·추가 앱 등록 변경은 Gateway만 갱신하고, 변경되지 않은 Naru와 Host의

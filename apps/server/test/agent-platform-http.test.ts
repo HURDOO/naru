@@ -596,6 +596,75 @@ describe("Agent Platform job completion (AP-D036)", () => {
   });
 });
 
+describe("Agent Platform job conversation (AP-D069)", () => {
+  it("reads a job as its conversation and takes the person's reply with the device lease", async () => {
+    const fixture = await createFixture(true);
+    const core = fixture.core!;
+    let ordinal = 1_200;
+    const key = () => `90000000-0000-4000-8000-${String(++ordinal).padStart(12, "0")}`;
+    const ctx = (actor: Actor) => ({ actor, idempotencyKey: key() });
+    const orchestrator = core.registerAgentSession(ctx({ kind: "human" }), {
+      projectId: fixture.projectId,
+      role: "project-orchestrator",
+      runtime: "claude",
+      native: false,
+      observation: "transcript",
+      conversationWriter: "orchestrator",
+    });
+    core.updateAgentRuntimeState(
+      { kind: "system" },
+      { agentSessionId: orchestrator.id, status: "idle" },
+    );
+    const goal = core.createHumanInstruction(ctx({ kind: "human" }), {
+      scope: { kind: "project", projectId: fixture.projectId },
+      verbatim: "태그 페이지",
+    });
+    core.getDelegatedWork({ kind: "agent", agentSessionId: orchestrator.id });
+    core.postJobMessage(ctx({ kind: "agent", agentSessionId: orchestrator.id }), {
+      goalId: goal.id,
+      text: "태그 페이지로 이해했습니다.",
+    });
+    const login = await fixture.login();
+    const read = (url: string) =>
+      fixture.app.inject({ method: "GET", url, headers: { cookie: login.cookie } });
+
+    const conversation = await read(`/api/agent/jobs/${goal.id}/conversation`);
+    expect(conversation.statusCode).toBe(200);
+    expect(conversation.json()).toMatchObject({
+      job: { goal: { id: goal.id }, replies: [] },
+      words: [{ id: goal.id }],
+      messages: [{ authorAgentSessionId: orchestrator.id, text: "태그 페이지로 이해했습니다." }],
+      receipts: [{ instructionId: goal.id, agentSessionId: orchestrator.id }],
+      recipientAgentSessionIds: [orchestrator.id],
+      agents: [{ id: orchestrator.id, nameWord: orchestrator.nameWord }],
+    });
+    expect((await read(`/api/agent/jobs/${orchestrator.id}/conversation`)).statusCode).toBe(404);
+
+    const reply = (headers: Record<string, string>, verbatim = "응, 그렇게") =>
+      fixture.app.inject({
+        method: "POST",
+        url: `/api/agent/jobs/${goal.id}/reply`,
+        headers,
+        payload: { verbatim, idempotencyKey: key() },
+      });
+    const withoutLease = await reply({
+      origin,
+      cookie: login.cookie,
+      "x-csrf-token": login.csrfToken,
+    });
+    expect(withoutLease.json()).toMatchObject({ code: "LEASE_REQUIRED" });
+    const headers = await fixture.controller(login);
+    expect((await reply(headers, "   ")).statusCode).toBe(400);
+    const sent = await reply(headers);
+    expect(sent.statusCode).toBe(200);
+    expect(sent.json()).toMatchObject({ verbatim: "응, 그렇게", originUserInstructionId: goal.id });
+    expect((await read(`/api/agent/jobs/${goal.id}/conversation`)).json()).toMatchObject({
+      job: { round: 1, followUps: [], replies: [{ verbatim: "응, 그렇게" }] },
+      words: [{ id: goal.id }, { verbatim: "응, 그렇게" }],
+    });
+  });
+});
+
 describe("Agent Platform stalls, jobs and agent Panes (AP-D034)", () => {
   it("shows a stall that reached the person, lets them nudge and keeps agent Panes", async () => {
     const fixture = await createFixture(true);
@@ -862,15 +931,16 @@ describe("Agent Platform managed runtime API", () => {
     expect((await post("/api/agent/agents", createPayload)).json<AgentSession>().id).toBe(agent.id);
     expect(runtime.launches).toEqual([agent.id]);
 
-    // The global main orchestrator is hosted in a workspace the person chooses.
+    // Naru starts no main orchestrator any more: the person gives work to a project (AP-D058).
     const main = await post("/api/agent/agents", {
       role: "main-orchestrator",
       hostProjectId: fixture.projectId,
       runtime: "claude",
       idempotencyKey: "91000000-0000-4000-8000-000000000009",
     });
-    expect(main.json<AgentSession>()).toMatchObject({ role: "main-orchestrator", projectId: null });
-    expect(runtime.launchOptions.at(-1)).toEqual({ hostProjectId: fixture.projectId });
+    expect(main.statusCode).toBe(403);
+    expect(main.json()).toMatchObject({ code: "AGENT_ROLE_DENIED" });
+    expect(runtime.launches).toEqual([agent.id]);
     const missingHost = await post("/api/agent/agents", {
       role: "main-orchestrator",
       runtime: "claude",

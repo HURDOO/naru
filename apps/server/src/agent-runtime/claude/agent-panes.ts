@@ -13,7 +13,7 @@ import type { AgentPaneLaunchResolver, PaneLaunchCommand } from "../../launch-pr
 import type { NaruSessionFacade } from "../../session-facade.js";
 import type { RunnerPlan } from "../channel-protocol.js";
 import type { RunnerEnvironment, RunnerLauncher } from "../supervisor.js";
-import { orchestrationGuidance } from "../orchestration-skill.js";
+import { managedAgentIdentity, orchestrationGuidance } from "../orchestration-skill.js";
 import { naruClaudeHookSettings } from "./hook-settings.js";
 import { cliPermissionMode, personPermissionMode } from "./permission-mode.js";
 
@@ -153,21 +153,24 @@ export class ClaudeAgentPanes implements AgentPaneLaunchResolver, RunnerLauncher
     }
     // TUI form: the same conversation, resumed in the real Claude TUI (stop-resume, AP-D011).
     const capability = this.#mintCapability(agent.id);
-    const settings = mergeHookSettings(
-      naruClaudeHookSettings({
-        runner: this.#config.node.file,
-        runnerArgs: this.#config.node.args,
-        entry: this.#config.entries.hook,
-        socketPath: this.#config.agentSocketPath,
-        capability,
-        mode: "tui",
-      }),
-      this.#config.activityHookCommand === undefined
-        ? {}
-        : (JSON.parse(claudeActivityHookSettings(this.#config.activityHookCommand)) as Record<
-            string,
-            unknown
-          >),
+    const settings = roleSettings(
+      agent.role,
+      mergeHookSettings(
+        naruClaudeHookSettings({
+          runner: this.#config.node.file,
+          runnerArgs: this.#config.node.args,
+          entry: this.#config.entries.hook,
+          socketPath: this.#config.agentSocketPath,
+          capability,
+          mode: "tui",
+        }),
+        this.#config.activityHookCommand === undefined
+          ? {}
+          : (JSON.parse(claudeActivityHookSettings(this.#config.activityHookCommand)) as Record<
+              string,
+              unknown
+            >),
+      ),
     );
     return {
       file: base.claudeExecutable,
@@ -205,14 +208,17 @@ export class ClaudeAgentPanes implements AgentPaneLaunchResolver, RunnerLauncher
       model: this.#model(agent),
       resumeRef: agent.runtimeSessionRef,
       nativeName: nativeSessionName(agent.id),
-      settings: naruClaudeHookSettings({
-        runner: this.#config.node.file,
-        runnerArgs: this.#config.node.args,
-        entry: this.#config.entries.hook,
-        socketPath: this.#config.agentSocketPath,
-        capability,
-        mode: "runner",
-      }),
+      settings: roleSettings(
+        agent.role,
+        naruClaudeHookSettings({
+          runner: this.#config.node.file,
+          runnerArgs: this.#config.node.args,
+          entry: this.#config.entries.hook,
+          socketPath: this.#config.agentSocketPath,
+          capability,
+          mode: "runner",
+        }),
+      ),
       mcpServers: this.#mcpServers(capability),
       instructions: roleInstructions(agent),
       // The person's own mode, explicitly: a resumed conversation would otherwise keep its old
@@ -270,9 +276,35 @@ function paneTitle(agent: AgentSession): string {
 function roleInstructions(agent: AgentSession): string {
   return orchestrationGuidance(
     agent.role,
-    `You are a Naru-managed ${agent.role} agent (${nativeSessionName(agent.id)}). Your naru MCP ` +
-      "tools act as you; Naru checks every call against your role and project.",
+    managedAgentIdentity(agent, nativeSessionName(agent.id)),
   );
+}
+
+/**
+ * What an orchestrator may not use (AP-D089): it watches, answers and asks; workers write. Deny
+ * rules hold under every permission mode, so it never stops at an approval prompt for them
+ * (why AP-D023 kept the person's mode).
+ */
+export const ORCHESTRATOR_DENIED_TOOLS = [
+  "Edit",
+  "Write",
+  "MultiEdit",
+  "NotebookEdit",
+  "Bash",
+] as const;
+
+/** Claude settings for a role: an orchestrator's deny its write tools (AP-D089). */
+export function roleSettings(
+  role: AgentRole,
+  settings: Record<string, unknown>,
+): Record<string, unknown> {
+  if (role !== "project-orchestrator" && role !== "main-orchestrator") return settings;
+  const permissions = (settings.permissions ?? {}) as Record<string, unknown>;
+  const deny = Array.isArray(permissions.deny) ? (permissions.deny as unknown[]) : [];
+  return {
+    ...settings,
+    permissions: { ...permissions, deny: [...deny, ...ORCHESTRATOR_DENIED_TOOLS] },
+  };
 }
 
 /** Concatenates hook matchers per event; other keys come from the first settings object. */

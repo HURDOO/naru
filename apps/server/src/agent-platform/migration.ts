@@ -1,4 +1,307 @@
 import type { DatabaseMigration } from "../database.js";
+import { pickAgentNameWord } from "./agent-names.js";
+
+/**
+ * v38 (AP-D095): when each agent took the person's words in. A busy agent takes them only with its
+ * next turn (AP-D011), so the room shows them as waiting until then and places them where they
+ * were taken. A row per recipient is written with the words (`delivered_at` empty) and filled when
+ * a turn carrying them is accepted. New table only; earlier words have no rows and stay as shown.
+ */
+export const AGENT_TALK_RECEIPTS_MIGRATION: DatabaseMigration = {
+  version: 38,
+  migrate(database) {
+    database.exec(`
+      CREATE TABLE agent_talk_receipts (
+        talk_id TEXT NOT NULL REFERENCES agent_talk(id) ON DELETE CASCADE,
+        agent_session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+        delivered_at TEXT,
+        PRIMARY KEY (talk_id, agent_session_id)
+      );
+      CREATE INDEX agent_talk_receipts_agent ON agent_talk_receipts(agent_session_id, delivered_at);
+    `);
+  },
+};
+
+/**
+ * v35 (AP-D087~D091): rooms. A job the person opened with a button (`agent_rooms`), who is in it
+ * (`agent_room_members`), every word in rooms and project places verbatim with whom it is for
+ * (`agent_talk`), the documents workers shared there and the merges they asked for. New tables
+ * only; no existing value changes, and jobs opened before stay as they are.
+ */
+export const AGENT_ROOMS_MIGRATION: DatabaseMigration = {
+  version: 35,
+  migrate(database) {
+    database.exec(`
+      CREATE TABLE agent_rooms (
+        goal_instruction_id TEXT PRIMARY KEY REFERENCES agent_instructions(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL,
+        title TEXT,
+        stage TEXT CHECK (stage IN ('talk', 'doc', 'build')),
+        worker_limit INTEGER NOT NULL CHECK (worker_limit > 0),
+        limit_ask_json TEXT,
+        stopped_at TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX agent_rooms_project ON agent_rooms(project_id, created_at);
+
+      CREATE TABLE agent_room_members (
+        goal_instruction_id TEXT NOT NULL
+          REFERENCES agent_rooms(goal_instruction_id) ON DELETE CASCADE,
+        agent_session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+        called_by TEXT,
+        joined_at TEXT NOT NULL,
+        PRIMARY KEY (goal_instruction_id, agent_session_id)
+      );
+      CREATE INDEX agent_room_members_agent ON agent_room_members(agent_session_id);
+
+      CREATE TABLE agent_talk (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        goal_instruction_id TEXT REFERENCES agent_rooms(goal_instruction_id) ON DELETE CASCADE,
+        author_agent_session_id TEXT REFERENCES agent_sessions(id) ON DELETE SET NULL,
+        to_json TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('say', 'watch', 'joined', 'note')),
+        text TEXT NOT NULL,
+        opens_from TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX agent_talk_room ON agent_talk(goal_instruction_id, created_at);
+      CREATE INDEX agent_talk_project ON agent_talk(project_id, created_at);
+
+      CREATE TABLE agent_room_documents (
+        id TEXT PRIMARY KEY,
+        goal_instruction_id TEXT NOT NULL
+          REFERENCES agent_rooms(goal_instruction_id) ON DELETE CASCADE,
+        work_project_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        title TEXT NOT NULL,
+        by_agent_session_id TEXT REFERENCES agent_sessions(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (goal_instruction_id, work_project_id, path)
+      );
+
+      CREATE TABLE agent_merge_requests (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES agent_tasks(id) ON DELETE CASCADE,
+        goal_instruction_id TEXT NOT NULL
+          REFERENCES agent_rooms(goal_instruction_id) ON DELETE CASCADE,
+        requested_by TEXT NOT NULL,
+        head_commit TEXT NOT NULL,
+        note TEXT NOT NULL,
+        person TEXT CHECK (person IN ('approved', 'declined')),
+        person_at TEXT,
+        lead TEXT CHECK (lead IN ('ok', 'wait')),
+        lead_by TEXT,
+        lead_note TEXT,
+        lead_at TEXT,
+        status TEXT NOT NULL CHECK (status IN ('open', 'merged', 'closed')),
+        created_at TEXT NOT NULL,
+        closed_at TEXT
+      );
+      CREATE INDEX agent_merge_requests_task ON agent_merge_requests(task_id, created_at);
+    `);
+  },
+};
+
+/**
+ * v34 (AP-D080): the conversation map. A conversation the person opened in a Pane gets a name
+ * word (unique with the agents' words), and what other conversations said to it waits over that
+ * Pane; a managed agent's role line. New tables and a nullable column; no existing value changes.
+ */
+export const AGENT_CONVERSATION_MAP_MIGRATION: DatabaseMigration = {
+  version: 34,
+  migrate(database) {
+    database.exec(`
+      ALTER TABLE agent_sessions ADD COLUMN role_line TEXT;
+
+      CREATE TABLE agent_pane_conversations (
+        pane_id TEXT PRIMARY KEY REFERENCES panes(id) ON DELETE CASCADE,
+        name_word TEXT NOT NULL UNIQUE,
+        role_line TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE agent_pane_messages (
+        id TEXT PRIMARY KEY,
+        pane_id TEXT NOT NULL REFERENCES panes(id) ON DELETE CASCADE,
+        from_name TEXT NOT NULL,
+        from_agent_session_id TEXT REFERENCES agent_sessions(id) ON DELETE SET NULL,
+        from_pane_id TEXT REFERENCES panes(id) ON DELETE SET NULL,
+        text TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending', 'put', 'dropped')),
+        created_at TEXT NOT NULL,
+        decided_at TEXT
+      );
+      CREATE INDEX agent_pane_messages_pending ON agent_pane_messages(pane_id, status);
+    `);
+  },
+};
+
+/**
+ * v33 (AP-D079): the draft a request asks the person to check, and an agent's name for a draft.
+ * Two nullable columns; no existing value changes.
+ */
+export const AGENT_DRAFT_VERSIONS_MIGRATION: DatabaseMigration = {
+  version: 33,
+  migrate(database) {
+    database.exec(`
+      ALTER TABLE agent_handoffs ADD COLUMN draft_id TEXT REFERENCES agent_drafts(id) ON DELETE SET NULL;
+      ALTER TABLE agent_drafts ADD COLUMN label TEXT;
+    `);
+  },
+};
+
+/**
+ * v32 (AP-D075): Naru tools in the person's own Panes. A credential bound to a Pane (only its
+ * digest), and what the Pane's agent proposed to hand over until the person sends or drops it. New
+ * tables; no row changes.
+ */
+export const AGENT_PANE_HANDOVERS_MIGRATION: DatabaseMigration = {
+  version: 32,
+  migrate(database) {
+    database.exec(`
+      CREATE TABLE agent_pane_capabilities (
+        digest TEXT PRIMARY KEY,
+        pane_id TEXT NOT NULL REFERENCES panes(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        revoked_at TEXT
+      );
+      CREATE INDEX agent_pane_capabilities_pane ON agent_pane_capabilities(pane_id);
+
+      CREATE TABLE agent_pane_handovers (
+        id TEXT PRIMARY KEY,
+        pane_id TEXT NOT NULL REFERENCES panes(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('ask', 'say')),
+        project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+        agent_session_id TEXT REFERENCES agent_sessions(id) ON DELETE CASCADE,
+        text TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending', 'sent', 'dropped')),
+        instruction_id TEXT REFERENCES agent_instructions(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        decided_at TEXT
+      );
+      CREATE INDEX agent_pane_handovers_pending ON agent_pane_handovers(status, created_at);
+    `);
+  },
+};
+
+/**
+ * v31 (AP-D078): each work place's drafts, at hidden git refs with a picture. A new table; no row
+ * changes.
+ */
+export const AGENT_DRAFTS_MIGRATION: DatabaseMigration = {
+  version: 31,
+  migrate(database) {
+    database.exec(`
+      CREATE TABLE agent_drafts (
+        id TEXT PRIMARY KEY,
+        work_project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        ref TEXT NOT NULL,
+        commit_sha TEXT NOT NULL,
+        tree_sha TEXT NOT NULL,
+        head_sha TEXT,
+        picture TEXT NOT NULL CHECK (picture IN ('taken', 'none')),
+        agent_session_id TEXT REFERENCES agent_sessions(id) ON DELETE SET NULL,
+        starred_at TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE (work_project_id, seq)
+      );
+    `);
+  },
+};
+
+/**
+ * v30 (AP-D074): when the person's answer to a request reached the requesting agent and when it read
+ * it. A new table; no row changes.
+ */
+export const AGENT_HANDOFF_RECEIPTS_MIGRATION: DatabaseMigration = {
+  version: 30,
+  migrate(database) {
+    database.exec(`
+      CREATE TABLE agent_handoff_receipts (
+        handoff_id TEXT NOT NULL REFERENCES agent_handoffs(id) ON DELETE CASCADE,
+        agent_session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+        delivered_at TEXT,
+        read_at TEXT,
+        PRIMARY KEY (handoff_id, agent_session_id)
+      );
+    `);
+  },
+};
+
+/**
+ * v29 (AP-D073): each work place's preview on a port Naru fixed for it. A new table; no row changes.
+ */
+export const AGENT_PREVIEWS_MIGRATION: DatabaseMigration = {
+  version: 29,
+  migrate(database) {
+    database.exec(`
+      CREATE TABLE agent_previews (
+        work_project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        port INTEGER NOT NULL UNIQUE,
+        command TEXT NOT NULL,
+        path TEXT NOT NULL,
+        process_id TEXT REFERENCES agent_shared_processes(id) ON DELETE SET NULL,
+        commit_sha TEXT,
+        started_at TEXT,
+        stopped_at TEXT,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX agent_previews_project ON agent_previews(project_id);
+    `);
+  },
+};
+
+/**
+ * v28 (AP-D069, AP-D070): a job's conversation and agent names.
+ * - `agent_sessions.name_word`: the word of the name `project-word`, unique among agents not cleaned
+ *   up. Existing agents get one here, oldest first; cleaned-up ones keep theirs out of the count.
+ * - `agent_job_messages`: what agents said to the person in a job's conversation.
+ * - `agent_instruction_receipts`: when an instruction reached an agent's turn and when it read it.
+ * New columns and tables; no existing value changes.
+ */
+export const AGENT_JOB_CONVERSATION_MIGRATION: DatabaseMigration = {
+  version: 28,
+  migrate(database) {
+    database.exec("ALTER TABLE agent_sessions ADD COLUMN name_word TEXT;");
+    const sessions = database
+      .prepare("SELECT id, retired_at FROM agent_sessions ORDER BY created_at, id")
+      .all() as { id: string; retired_at: string | null }[];
+    const taken = new Set<string>();
+    const name = database.prepare("UPDATE agent_sessions SET name_word = ? WHERE id = ?");
+    for (const session of sessions) {
+      const word = pickAgentNameWord(session.id, session.retired_at === null ? taken : new Set());
+      if (session.retired_at === null) taken.add(word);
+      name.run(word, session.id);
+    }
+    database.exec(`
+      CREATE UNIQUE INDEX agent_sessions_live_name_word ON agent_sessions(name_word)
+        WHERE retired_at IS NULL AND name_word IS NOT NULL;
+
+      CREATE TABLE agent_job_messages (
+        id TEXT PRIMARY KEY,
+        goal_instruction_id TEXT NOT NULL REFERENCES agent_instructions(id) ON DELETE CASCADE,
+        author_agent_session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+        text TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX agent_job_messages_goal ON agent_job_messages(goal_instruction_id, created_at);
+
+      CREATE TABLE agent_instruction_receipts (
+        instruction_id TEXT NOT NULL REFERENCES agent_instructions(id) ON DELETE CASCADE,
+        agent_session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+        delivered_at TEXT,
+        read_at TEXT,
+        PRIMARY KEY (instruction_id, agent_session_id)
+      );
+    `);
+  },
+};
 
 /**
  * v26 (AP-D052): an orchestrator's result report for a round of a job, for the person to check.

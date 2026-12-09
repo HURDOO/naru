@@ -14,6 +14,7 @@ import {
   JobReportCheckSchema,
   JobTestStepSchema,
   NARU_AGENT_LIMITS,
+  RoleLineSchema,
   ReviewKindSchema,
   ReviewVerdictSchema,
   type Actor,
@@ -25,7 +26,11 @@ import {
   type HandoffPayload,
   type InstructionScope,
   type SharedProcess,
+  type WorkPreview,
+  type WorkDraft,
 } from "@naru/contracts/naru-agent/v1";
+import { TALK_ALL, TALK_PERSON } from "@naru/contracts/naru-agent/v1/room";
+import type { RoomWorkPlace } from "../agent-runtime/workspace.js";
 import {
   AgentPlatformError,
   type AgentPlatformCore,
@@ -60,9 +65,15 @@ export interface AgentToolRuntime {
         readonly role: AgentSession["role"];
         readonly runtime: "claude" | "codex";
         readonly taskId?: string;
+        readonly roleLine?: string;
       },
     ): Promise<AgentSession>;
     interrupt(actor: Actor, agentSessionId: string): AgentRuntimeState;
+    /** Calls an agent into the caller's room and starts it (AP-D089). */
+    call?(
+      context: CommandContext,
+      input: Parameters<AgentPlatformCore["callRoomAgent"]>[1],
+    ): Promise<AgentSession>;
   };
   /** Worktrees, view Panes and merge (AP-D004 L5/L6, AP-D016). */
   readonly workspace?: {
@@ -85,6 +96,26 @@ export interface AgentToolRuntime {
       projectId: string | null,
       attachments: readonly HandoffAttachment[],
     ): Promise<void>;
+    /** A room's merge ask at the branch's commit now (AP-D090). */
+    requestMerge?(
+      context: CommandContext,
+      input: { readonly taskId: string; readonly note: string },
+    ): Promise<unknown>;
+    /** What a room's work places changed (AP-D092). */
+    roomChanges?(places: readonly RoomWorkPlace[]): Promise<unknown>;
+  };
+  /** Work places' drafts (AP-D078, AP-D079): a request's version and named alternatives. */
+  readonly drafts?: {
+    version(workProjectId: string, agentSessionId: string | null): Promise<WorkDraft | null>;
+    stack(workProjectId: string, agentSessionId: string, label: string): Promise<WorkDraft | null>;
+  };
+  /** Work places' previews on their fixed ports (AP-D073). */
+  readonly previews?: {
+    startPreview(
+      context: CommandContext,
+      input: { readonly workProjectId: string; readonly command: string; readonly path?: string },
+    ): Promise<unknown>;
+    view(preview: WorkPreview): Promise<unknown>;
   };
   /** This computer on the internal network, where the person opens a job's result (AP-D052). */
   readonly network?: {
@@ -124,6 +155,13 @@ const CheckNote = z
 const IdempotencyKey = Id.optional().describe(
   "Reuse the same UUID when retrying this exact call so Naru applies it once.",
 );
+/** An agent by id or by name (AP-D070): its word (`nameWord` in list_agents) or `project-word`. */
+const AgentRef = z
+  .string()
+  .trim()
+  .min(1)
+  .max(80)
+  .describe("The agent's id or its name word from list_agents (nameWord), e.g. maple.");
 
 function readTool<S extends z.ZodObject>(
   name: string,
@@ -192,7 +230,21 @@ const HandoffFields = {
   blocking_task_ids: z.array(Id).max(NARU_AGENT_LIMITS.listItems),
   independent_work_to_continue: List.describe("Work that continues while waiting."),
   options: z
-    .array(z.strictObject({ label: Text(NARU_AGENT_LIMITS.titleCharacters), description: Text() }))
+    .array(
+      z.strictObject({
+        label: Text(NARU_AGENT_LIMITS.titleCharacters),
+        description: Text(),
+        draft_seq: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe(
+            "An alternative you stacked with stack_draft: its draft number. The person sees the " +
+              "alternatives side by side.",
+          ),
+      }),
+    )
     .max(8),
   recommendation: Text(),
   risks: List,
@@ -227,7 +279,7 @@ function handoffPayload(input: {
   reason: string;
   blocking_task_ids: string[];
   independent_work_to_continue: string[];
-  options: { label: string; description: string }[];
+  options: { label: string; description: string; draft_seq?: number | undefined }[];
   recommendation: string;
   risks: string[];
   prepared_environment: string[];
@@ -239,7 +291,11 @@ function handoffPayload(input: {
     reason: input.reason,
     blockingTaskIds: input.blocking_task_ids,
     independentWorkToContinue: input.independent_work_to_continue,
-    options: input.options,
+    // Draft numbers become draft ids in `withVersion`, where the work place is known.
+    options: input.options.map((option) => ({
+      label: option.label,
+      description: option.description,
+    })),
     recommendation: input.recommendation,
     risks: input.risks,
     preparedEnvironment: input.prepared_environment,
@@ -260,8 +316,16 @@ async function requestHandoff(
     job_goal_id?: string | undefined;
   },
 ): Promise<Handoff> {
-  const payload = handoffPayload(input);
-  if (!core.commandRecorded(context.actor, context.idempotencyKey)) {
+  const recorded = core.commandRecorded(context.actor, context.idempotencyKey);
+  const { payload, draftId } = await withVersion(
+    core,
+    context,
+    runtime,
+    handoffPayload(input),
+    input.options,
+    recorded,
+  );
+  if (!recorded) {
     await runtime?.workspace?.checkAttachments(
       context.actor,
       input.project_id,
@@ -273,7 +337,37 @@ async function requestHandoff(
     kind,
     payload,
     ...(input.job_goal_id === undefined ? {} : { jobGoalId: input.job_goal_id }),
+    ...(draftId === undefined ? {} : { draftId }),
   });
+}
+
+/**
+ * A request's version and alternatives (AP-D079): options naming a draft number get that draft,
+ * and the requester's work place as it is now becomes the version the person checks. A retried
+ * call takes nothing new.
+ */
+async function withVersion(
+  core: AgentPlatformCore,
+  context: CommandContext,
+  runtime: AgentToolRuntime | undefined,
+  payload: HandoffPayload,
+  options: readonly { readonly draft_seq?: number | undefined }[],
+  recorded: boolean,
+): Promise<{ readonly payload: HandoffPayload; readonly draftId?: string }> {
+  if (context.actor.kind !== "agent") return { payload };
+  const place = workPlace(core, context.actor);
+  const withDrafts: HandoffPayload = {
+    ...payload,
+    options: payload.options.map((option, index) => {
+      const seq = options[index]?.draft_seq;
+      return seq === undefined
+        ? option
+        : { ...option, draftId: core.draftIdBySeq(context.actor, place, seq) };
+    }),
+  };
+  if (recorded || runtime?.drafts === undefined) return { payload: withDrafts };
+  const version = await runtime.drafts.version(place, context.actor.agentSessionId);
+  return version === null ? { payload: withDrafts } : { payload: withDrafts, draftId: version.id };
 }
 
 /**
@@ -376,6 +470,16 @@ async function resolveCheck(
   };
 }
 
+/** Where an agent works: its worktree if it has one, else its project (AP-D049). */
+function workPlace(core: AgentPlatformCore, actor: Actor): string {
+  if (actor.kind === "agent") {
+    const session = core.getAgentSession(actor, actor.agentSessionId);
+    const place = session.workProjectId ?? session.projectId;
+    if (place !== null) return place;
+  }
+  throw new AgentPlatformError("AGENT_SCOPE_DENIED", "project_id is required for this agent.");
+}
+
 function ownProject(core: AgentPlatformCore, actor: Actor, projectId: string | undefined): string {
   if (projectId !== undefined) return projectId;
   if (actor.kind === "agent") {
@@ -395,8 +499,9 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
   ),
   readTool(
     "list_projects",
-    "Main orchestrator only: the user's connected projects with task, handoff and agent counts and " +
-      "whether a project orchestrator is running.",
+    "The person's connected projects (not worktrees) with task, handoff and agent counts and " +
+      "whether a project orchestrator is running. A project orchestrator finds the project to ask " +
+      "here.",
     z.strictObject({}),
     (core, actor) => core.listProjects(actor),
   ),
@@ -427,17 +532,26 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
   ),
   writeTool(
     "delegate",
-    "Send a delegation message. It must cite the original user instruction it serves. Who receives " +
+    "Send a delegation message. It must cite the original user instruction it serves, and carries " +
+      "only project rules the receiver does not load and coordination only you know (who does " +
+      "what, dependencies, conditions it cannot find out), usually in a few lines; leave out what " +
+      "it finds by reading the project, choices that are its own to make, how to finish (checks, " +
+      "commits, reports, reviews), what it already loads (AGENTS.md, CLAUDE.md, Naru's guidance) " +
+      "and standing safety or process lines. Who receives " +
       "it depends on scope_kind: `agent` reaches exactly agent_session_id (use it for a reviewer or " +
-      "any agent that is not the task's assignee); `task` reaches the task's assignee only; " +
-      "`project` reaches the project's orchestrator. Arguments that do not belong to the scope are " +
-      "rejected. An agent that is not running is started again to receive it. Fails with " +
-      "AGENT_HELD_BY_HUMAN while a human works directly with the target agent.",
+      "any agent that is not the task's assignee); `task` reaches the task's assignee only and is " +
+      "refused while the task has none (set it with create_task or update_task); " +
+      "`project` reaches the project's orchestrator. A project orchestrator asks another project " +
+      "with scope_kind `project` and that project's id, citing the job's goal: the request becomes " +
+      "part of that job and that project's orchestrator (started if there is none) joins its " +
+      "conversation. Arguments that do not belong to the scope are rejected. An agent that is not " +
+      "running is started again to receive it. Fails with AGENT_HELD_BY_HUMAN while a human works " +
+      "directly with the target agent.",
     z.strictObject({
       scope_kind: z.enum(["project", "task", "agent"]),
       project_id: Id,
       task_id: Id.optional(),
-      agent_session_id: Id.optional(),
+      agent_session_id: AgentRef.optional(),
       verbatim: Text(NARU_AGENT_LIMITS.instructionCharacters),
       origin_user_instruction_id: Id,
     }),
@@ -459,7 +573,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
         scope = {
           kind: "agent",
           projectId: input.project_id,
-          agentSessionId: input.agent_session_id,
+          agentSessionId: core.resolveAgentReference(context.actor, input.agent_session_id),
         };
       } else {
         scope = { kind: "project", projectId: input.project_id };
@@ -470,6 +584,23 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
         originUserInstructionId: input.origin_user_instruction_id,
       });
     },
+  ),
+  writeTool(
+    "post_job_message",
+    "Say something to the person in a job's conversation, where they follow the job. An " +
+      "orchestrator says what it understood, its plan and how the work goes; a worker reports " +
+      "its own piece when it finishes. Write it as you would in a direct conversation with them, " +
+      "in their language. It is kept verbatim and wakes nobody; their answer comes back as a user " +
+      "instruction of the job.",
+    z.strictObject({
+      job_id: Id.describe(
+        "The job: the person's goal instruction, any of their later words in it, or the " +
+          "delegation you were given for it.",
+      ),
+      text: Text(NARU_AGENT_LIMITS.instructionCharacters),
+    }),
+    (core, context, input) =>
+      core.postJobMessage(context, { goalId: input.job_id, text: input.text }),
   ),
   writeTool(
     "propose_intent_contract",
@@ -515,7 +646,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       purpose: z.string().max(NARU_AGENT_LIMITS.freeTextCharacters),
       completion_criteria: List,
       priority: z.number().int().min(0).max(1_000).optional(),
-      assignee_agent_session_id: Id.optional(),
+      assignee_agent_session_id: AgentRef.optional(),
       origin_instruction_id: Id,
       depends_on: z.array(Id).max(NARU_AGENT_LIMITS.listItems).optional(),
     }),
@@ -529,7 +660,12 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
         ...(input.priority === undefined ? {} : { priority: input.priority }),
         ...(input.assignee_agent_session_id === undefined
           ? {}
-          : { assigneeAgentSessionId: input.assignee_agent_session_id }),
+          : {
+              assigneeAgentSessionId: core.resolveAgentReference(
+                context.actor,
+                input.assignee_agent_session_id,
+              ),
+            }),
         originInstructionId: input.origin_instruction_id,
         ...(input.depends_on === undefined ? {} : { dependsOn: input.depends_on }),
       }),
@@ -543,7 +679,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       expected_revision: z.number().int().positive(),
       status: AgentTaskStatusSchema.optional(),
       priority: z.number().int().min(0).max(1_000).optional(),
-      assignee_agent_session_id: Id.nullable().optional(),
+      assignee_agent_session_id: AgentRef.nullable().optional(),
       depends_on: z.array(Id).max(NARU_AGENT_LIMITS.listItems).optional(),
     }),
     (core, context, input) =>
@@ -554,7 +690,12 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
         ...(input.priority === undefined ? {} : { priority: input.priority }),
         ...(input.assignee_agent_session_id === undefined
           ? {}
-          : { assigneeAgentSessionId: input.assignee_agent_session_id }),
+          : {
+              assigneeAgentSessionId:
+                input.assignee_agent_session_id === null
+                  ? null
+                  : core.resolveAgentReference(context.actor, input.assignee_agent_session_id),
+            }),
         ...(input.depends_on === undefined ? {} : { dependsOn: input.depends_on }),
       }),
   ),
@@ -563,14 +704,16 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
     "Record the start of a task attempt.",
     z.strictObject({
       task_id: Id,
-      agent_session_id: Id.optional(),
+      agent_session_id: AgentRef.optional(),
       runtime: AgentRuntimeSchema,
       model: z.string().max(200).optional(),
     }),
     (core, context, input) =>
       core.startRun(context, {
         taskId: input.task_id,
-        ...(input.agent_session_id === undefined ? {} : { agentSessionId: input.agent_session_id }),
+        ...(input.agent_session_id === undefined
+          ? {}
+          : { agentSessionId: core.resolveAgentReference(context.actor, input.agent_session_id) }),
         runtime: input.runtime,
         ...(input.model === undefined ? {} : { model: input.model }),
       }),
@@ -591,19 +734,31 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       error_class: z.string().max(80).optional(),
       summary: Text().optional(),
     }),
-    (core, context, input) =>
-      core.finishRun(context, {
+    (core, context, input) => {
+      const run = core.finishRun(context, {
         runId: input.run_id,
         status: input.status,
         ...(input.error_class === undefined ? {} : { errorClass: input.error_class }),
         ...(input.summary === undefined ? {} : { summary: input.summary }),
-      }),
+      });
+      // A worker that has not told the person about its piece hears so once more (AP-D057).
+      return core.pieceUnreported(context.actor, run.id)
+        ? {
+            ...run,
+            reminder:
+              "You have not told the person about your piece yet: post_job_message in the job's " +
+              "conversation, the way you end your work in a direct conversation.",
+          }
+        : run;
+    },
   ),
   writeTool(
     "request_human_handoff",
     "Ask the human for a decision, manual test, terminal control or approval. Prepare the " +
       "recommendation, options, risks and environment first, and keep doing independent work. " +
-      "Use terminal_control when a password or other secret prompt appears; never type secrets.",
+      "Use terminal_control when a password or other secret prompt appears; never type secrets. " +
+      "Attach the terminal's process: the person opens it from the request, and handing it back " +
+      "closes the request.",
     z.strictObject({ kind: HandoffKindSchema, ...HandoffFields }),
     (core, context, input, runtime) => requestHandoff(core, context, runtime, input.kind, input),
   ),
@@ -623,15 +778,27 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
     z.strictObject({ handoff_id: Id, ...HandoffPayloadFields }),
     async (core, context, input, runtime) => {
       const current = core.getHandoff(context.actor, input.handoff_id);
-      const payload = handoffPayload(input);
-      if (!core.commandRecorded(context.actor, context.idempotencyKey)) {
+      const recorded = core.commandRecorded(context.actor, context.idempotencyKey);
+      const { payload, draftId } = await withVersion(
+        core,
+        context,
+        runtime,
+        handoffPayload(input),
+        input.options,
+        recorded,
+      );
+      if (!recorded) {
         await runtime?.workspace?.checkAttachments(
           context.actor,
           current.projectId,
           payload.attachments ?? [],
         );
       }
-      return core.updateHandoff(context, { handoffId: input.handoff_id, payload });
+      return core.updateHandoff(context, {
+        handoffId: input.handoff_id,
+        payload,
+        ...(draftId === undefined ? {} : { draftId }),
+      });
     },
   ),
   writeTool(
@@ -752,7 +919,8 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
   writeTool(
     "submit_review",
     "Submit a correctness or intent review. Judge intent against the original user instructions " +
-      "and approved contract, not only the worker's summary.",
+      "and approved contract, not only the worker's summary. A verdict other than pass sends a task " +
+      "in review back to running.",
     z.strictObject({
       task_id: Id,
       run_id: Id.optional(),
@@ -836,6 +1004,98 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       }),
   ),
   writeTool(
+    "start_preview",
+    "Serve what the person checks from your work place on the port Naru keeps for it, so they keep " +
+      "one address through new versions and restarts. Give the command that serves it: Naru runs " +
+      "it with PORT and HOST=0.0.0.0 set, so it must listen on them (for example `pnpm dev --port " +
+      "$PORT --host $HOST`). It replaces the work place's last preview, and Naru starts it again " +
+      "while the job is open. Returns the address on the internal network, the port, the commit it " +
+      "serves and its process_id, which a result report's check can name.",
+    z.strictObject({
+      project_id: Id.optional().describe(
+        "The work place: your worktree or your project. Where you work by default.",
+      ),
+      command: Text(1_024),
+      path: z.string().trim().max(1_024).optional().describe("Path to open, such as /tags."),
+    }),
+    (core, context, input, runtime) =>
+      requireRuntime(runtime, "previews").startPreview(context, {
+        workProjectId: input.project_id ?? workPlace(core, context.actor),
+        command: input.command,
+        ...(input.path === undefined ? {} : { path: input.path }),
+      }),
+  ),
+  readTool(
+    "list_previews",
+    "List your project's previews: each work place's address, port, status and the commit it " +
+      "serves next to the work place's HEAD now.",
+    z.strictObject({}),
+    (core, actor, _input, runtime) =>
+      Promise.all(
+        core
+          .listPreviews(actor)
+          .map((preview) => requireRuntime(runtime, "previews").view(preview)),
+      ),
+  ),
+  writeTool(
+    "stack_draft",
+    "Stack a draft of your work place now, under a name: an alternative you will offer the person " +
+      "(e.g. 'A: 목록형'). Make one alternative, stack it, make the next, stack it, then ask a " +
+      "product-decision whose options name their draft_seq: the person sees them side by side " +
+      "and picks one. Continue from the picked draft's ref. Returns its draft_seq and ref.",
+    z.strictObject({
+      label: Text(80).describe("Its name for the person, e.g. 'A: 목록형'."),
+      project_id: Id.optional().describe(
+        "The work place: your worktree or your project. Where you work by default.",
+      ),
+    }),
+    async (core, context, input, runtime) => {
+      if (context.actor.kind !== "agent") {
+        throw new AgentPlatformError("AGENT_ROLE_DENIED", "Agents stack drafts.");
+      }
+      const place = input.project_id ?? workPlace(core, context.actor);
+      core.authorizePreview(context.actor, place);
+      const draft = await requireRuntime(runtime, "drafts").stack(
+        place,
+        context.actor.agentSessionId,
+        input.label,
+      );
+      if (draft === null) {
+        throw new AgentPlatformError(
+          "AGENT_INVALID_STATE",
+          "No draft: the work place is not a git repository Naru can read.",
+        );
+      }
+      return {
+        draft_seq: draft.seq,
+        ref: draft.ref,
+        label: draft.label ?? null,
+        picture: draft.picture,
+      };
+    },
+  ),
+  readTool(
+    "list_drafts",
+    "List the drafts Naru stacked of a work place, oldest first: each draft's number (the person " +
+      "names a draft by it, e.g. '3번 판'), its git ref, whether the person starred it and whether " +
+      "it has a picture. To go back to a draft or show it again, restore the work place's files " +
+      "from its ref and start the preview; Naru stacks the result as the next draft.",
+    z.strictObject({
+      project_id: Id.optional().describe(
+        "The work place: your worktree or your project. Where you work by default.",
+      ),
+    }),
+    (core, actor, input) =>
+      core.listDrafts(actor, input.project_id ?? workPlace(core, actor)).map((draft) => ({
+        seq: draft.seq,
+        ref: draft.ref,
+        commit: draft.commit,
+        starred: draft.starredAt !== null,
+        picture: draft.picture,
+        createdAt: draft.createdAt,
+      })),
+  ),
+  writeTool(
     "send_process_input",
     "Type into your own process (include \\r to press Enter); recorded verbatim. Fails with " +
       "AGENT_HELD_BY_HUMAN while the user holds it. Never type secrets: when a password or secret " +
@@ -893,19 +1153,224 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       task_id: Id.optional().describe(
         "The task it will work on or review; it starts in that task's worktree if there is one.",
       ),
+      role_line: RoleLineSchema.optional().describe(
+        "What it is for, in one short line in the person's language (e.g. '로그인 화면 리뷰'). The " +
+          "person and other agents see it beside its name.",
+      ),
     }),
-    (core, context, input, runtime) =>
-      requireRuntime(runtime, "agents").spawn(context, {
+    (core, context, input, runtime) => {
+      // A room's worker calls its peers into its room instead (AP-D089).
+      const agents = requireRuntime(runtime, "agents");
+      if (input.role !== "project-orchestrator" && core.agentRoom(context.actor) !== null) {
+        if (agents.call === undefined) throw runtimeUnavailable();
+        return agents.call(context, {
+          projectId: input.project_id ?? ownProject(core, context.actor, undefined),
+          role: input.role,
+          runtime: input.runtime,
+          ...(input.task_id === undefined ? {} : { taskId: input.task_id }),
+          ...(input.role_line === undefined ? {} : { roleLine: input.role_line }),
+        });
+      }
+      return agents.spawn(context, {
         projectId: ownProject(core, context.actor, input.project_id),
         role: input.role,
         runtime: input.runtime,
         ...(input.task_id === undefined ? {} : { taskId: input.task_id }),
+        ...(input.role_line === undefined ? {} : { roleLine: input.role_line }),
+      });
+    },
+  ),
+  // Rooms (AP-D087~D091) ------------------------------------------------------------------------
+  writeTool(
+    "say",
+    "Say something in your room (the job the person opened with you), or, as a project " +
+      "orchestrator, answer the person in your project's place (leave room_id out). Name whom it " +
+      "is for in `to`: `person`, `all` (everyone in the room) or agents by name word. Words wake " +
+      "only whom they are for, and everyone in the room sees them, the person too. Write to the " +
+      "person as in a direct conversation, in their language: first paragraph the point. Words " +
+      "between agents stop after a limit until the person speaks; then tell the person.",
+    z.strictObject({
+      room_id: Id.optional().describe("The room (its job id). Leave out for your project's place."),
+      to: z
+        .array(z.string().trim().min(1).max(80))
+        .min(1)
+        .max(12)
+        .describe(`Whom it is for: "${TALK_PERSON}", "${TALK_ALL}" or agents' name words.`),
+      text: Text(NARU_AGENT_LIMITS.instructionCharacters),
+      opens_room_from: Id.optional().describe(
+        "Orchestrator only, in the place: the id of the person's words that belong in a room of " +
+          "their own (a new feature or a plan). The person gets a button to open it with them.",
+      ),
+    }),
+    (core, context, input) =>
+      core.say(context, {
+        roomId:
+          input.room_id ??
+          (core.isOrchestrator(context.actor) ? null : core.agentRoom(context.actor)),
+        to: input.to,
+        text: input.text,
+        ...(input.opens_room_from === undefined ? {} : { opensFrom: input.opens_room_from }),
       }),
   ),
   readTool(
+    "read_room",
+    "Read a room: the person's first words, who is in it (members and the orchestrators " +
+      "watching), the last words verbatim with who said them to whom, its tasks, shared " +
+      "documents, open merge asks and how many words agents exchanged since the person last spoke.",
+    z.strictObject({
+      room_id: Id.optional().describe("The room (its job id); yours when left out."),
+    }),
+    (core, actor, input) => core.readRoom(actor, input.room_id ?? null),
+  ),
+  writeTool(
+    "call_worker",
+    "Call another agent into your room: a worker for a piece of the work, a worker of another " +
+      "project for its part there (it works in that project's own worktree), or a reviewer for a " +
+      "task. Then tell it what to do with `say`. A room calls up to its limit of workers itself; " +
+      "past it Naru asks the person. Split rooms only when the person asks.",
+    z.strictObject({
+      project_id: Id.optional().describe("The project it works in; yours when left out."),
+      role: z.enum(["worker", "reviewer", "specialist"]),
+      runtime: z
+        .enum(["claude", "codex", "antigravity"])
+        .default("claude")
+        .describe(
+          "Which coding agent runs it; pick what the person asks for. `antigravity` is Google's " +
+            "Antigravity CLI (agy, Gemini models such as Gemini 4 Neon): call it so instead of " +
+            "running agy in a terminal, so it is in the room.",
+        ),
+      task_id: Id.optional().describe("The task it works on or reviews."),
+      role_line: RoleLineSchema.describe(
+        "What it is for, in one short line in the person's language (e.g. 'Pi에 coturn 올리기').",
+      ),
+      why: Text(NARU_AGENT_LIMITS.listItemCharacters)
+        .optional()
+        .describe("Why the room needs it, for the person if Naru has to ask them."),
+    }),
+    (core, context, input, runtime) => {
+      const agents = requireRuntime(runtime, "agents");
+      if (agents.call === undefined) throw runtimeUnavailable();
+      return agents.call(context, {
+        projectId: input.project_id ?? ownProject(core, context.actor, undefined),
+        role: input.role,
+        runtime: input.runtime,
+        roleLine: input.role_line,
+        ...(input.task_id === undefined ? {} : { taskId: input.task_id }),
+        ...(input.why === undefined ? {} : { why: input.why }),
+      });
+    },
+  ),
+  writeTool(
+    "name_room",
+    "Give your room a short name the person sees in their stream (e.g. 'coturn 붙이기'), once " +
+      "you understand the work, and say which stage it is in when that changes: `talk` (still " +
+      "understanding), `doc` (writing the plan document), `build` (making it).",
+    z.strictObject({
+      room_id: Id.optional(),
+      title: Text(80).optional(),
+      stage: z.enum(["talk", "doc", "build"]).optional(),
+    }),
+    (core, context, input) =>
+      core.setRoomTitle(context, {
+        ...(input.title === undefined ? {} : { title: input.title }),
+        ...(input.stage === undefined ? {} : { stage: input.stage }),
+        ...(input.room_id === undefined ? {} : { roomId: input.room_id }),
+      }),
+  ),
+  writeTool(
+    "share_document",
+    "Share a document you wrote with your room, e.g. the plan in docs/plans/<name>.md of your " +
+      "worktree. The person reads it beside the conversation; share the same path again after " +
+      "changing it.",
+    z.strictObject({
+      room_id: Id.optional(),
+      path: Text(1_024).describe("Path relative to your work place (your worktree, else project)."),
+      title: Text(NARU_AGENT_LIMITS.titleCharacters),
+      work_project_id: Id.optional().describe("Another of your work places, if not your own."),
+    }),
+    (core, context, input) =>
+      core.shareRoomDocument(context, {
+        path: input.path,
+        title: input.title,
+        ...(input.room_id === undefined ? {} : { roomId: input.room_id }),
+        ...(input.work_project_id === undefined ? {} : { workProjectId: input.work_project_id }),
+      }),
+  ),
+  writeTool(
+    "request_merge",
+    "Ask to merge your room's task once it is done, reviewed and committed in its worktree. " +
+      "First tell the person in the room what changed, how you got there and what you checked. " +
+      "Naru keeps the branch's commit now. The person approves on their stream, your project's " +
+      "orchestrator gives its OK, and you wake for each answer; then call merge_task. A new " +
+      "commit needs a new ask.",
+    z.strictObject({
+      task_id: Id,
+      note: Text(NARU_AGENT_LIMITS.listItemCharacters).describe(
+        "One or two lines for the person and the orchestrator: what merging brings in.",
+      ),
+    }),
+    (_core, context, input, runtime) => {
+      const workspace = requireRuntime(runtime, "workspace");
+      if (workspace.requestMerge === undefined) throw runtimeUnavailable();
+      return workspace.requestMerge(context, { taskId: input.task_id, note: input.note });
+    },
+  ),
+  writeTool(
+    "answer_merge",
+    "As the project orchestrator, answer a room's merge ask: look at what other rooms change and " +
+      "run now (get_changes, list_tasks), then say OK, or say to wait and why (the order, an " +
+      "overlap, a shared resource). Several asks at once: answer in the order to merge.",
+    z.strictObject({
+      request_id: Id,
+      ok: z.boolean(),
+      note: Text(NARU_AGENT_LIMITS.listItemCharacters).optional(),
+    }),
+    (core, context, input) =>
+      core.answerMerge(context, {
+        requestId: input.request_id,
+        as: "lead",
+        approve: input.ok,
+        ...(input.note === undefined ? {} : { note: input.note }),
+      }),
+  ),
+  readTool(
+    "get_changes",
+    "What a room's work places changed against their project: files with added and removed " +
+      "lines, per task worktree. An orchestrator uses it to see overlaps between rooms.",
+    z.strictObject({ room_id: Id.optional() }),
+    (core, actor, input, runtime) => {
+      const workspace = requireRuntime(runtime, "workspace");
+      if (workspace.roomChanges === undefined) throw runtimeUnavailable();
+      const read = core.readRoom(actor, input.room_id ?? null);
+      return workspace.roomChanges(core.roomWorkPlaces(read.room.id));
+    },
+  ),
+  readTool(
+    "list_conversations",
+    "The conversation map of your project: its agents and the conversations the person opened " +
+      "in Naru Panes, each with its name, one-line role, work place and state. Use a person's " +
+      "conversation's name with talk_to_pane.",
+    z.strictObject({ project_id: Id.optional() }),
+    (core, actor, input) =>
+      core.listConversations(actor, ownProject(core, actor, input.project_id)),
+  ),
+  writeTool(
+    "talk_to_pane",
+    "Say something to a conversation the person opened in a Naru Pane, by its name (the word or " +
+      "project-word, from list_conversations). It waits over that Pane until the person puts it " +
+      "in; its agent answers you by your name. Usually a few lines: leave out what that " +
+      "conversation can read itself and standing rules it already loads.",
+    z.strictObject({
+      pane: Text(80).describe("The conversation's name word or full name."),
+      text: Text(NARU_AGENT_LIMITS.instructionCharacters),
+    }),
+    (core, context, input) => core.talkToPane(context, { pane: input.pane, text: input.text }),
+  ),
+  readTool(
     "list_agents",
-    "List the Naru-managed agents of a project: role, runtime, status, parent and whether a person " +
-      "holds them.",
+    "List the Naru-managed agents of a project: name word, role, runtime, status, parent and " +
+      "whether a person holds them. An agent's name is `project-word`; the word alone names it, " +
+      "for the person and in every tool that takes an agent.",
     z.strictObject({ project_id: Id.optional() }),
     (core, actor, input) =>
       core.listAgentSessions(actor, ownProject(core, actor, input.project_id)),
@@ -920,9 +1385,12 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
     "interrupt_agent",
     "Stop the running turn of a worker, reviewer or specialist in your project (orchestrators " +
       "only). Fails while a person holds or writes to it.",
-    z.strictObject({ agent_session_id: Id }),
-    (_core, actor, input, runtime) =>
-      requireRuntime(runtime, "agents").interrupt(actor, input.agent_session_id),
+    z.strictObject({ agent_session_id: AgentRef }),
+    (core, actor, input, runtime) =>
+      requireRuntime(runtime, "agents").interrupt(
+        actor,
+        core.resolveAgentReference(actor, input.agent_session_id),
+      ),
   ),
   writeTool(
     "create_worktree",
@@ -942,8 +1410,9 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
   writeTool(
     "merge_task",
     "Integrate a task's branch into the branch checked out in its project with a merge commit " +
-      "once the merge gate is open. Naru never pushes. A conflict is undone and refused: merge the " +
-      "project branch into the task branch in its worktree, resolve it, get it reviewed again.",
+      "once the merge gate is open, and mark the task done. Naru never pushes. A conflict is undone " +
+      "and refused: merge the project branch into the task branch in its worktree, resolve it, get " +
+      "it reviewed again.",
     z.strictObject({ task_id: Id }),
     (_core, context, input, runtime) =>
       requireRuntime(runtime, "workspace").merge(context, { taskId: input.task_id }),
@@ -1035,6 +1504,13 @@ function ownProjectOrNull(
   actor: Actor & { kind: "agent" },
 ): string | null {
   return core.getAgentSession(actor, actor.agentSessionId).projectId;
+}
+
+function runtimeUnavailable(): AgentPlatformError {
+  return new AgentPlatformError(
+    "AGENT_RUNTIME_UNAVAILABLE",
+    "Naru runs without managed runtimes here.",
+  );
 }
 
 function invalid(field: string): AgentPlatformError {

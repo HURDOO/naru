@@ -65,6 +65,7 @@ const RawConfigSchema = z.object({
   NARU_APP_BASE_PATH: z.string().default("/"),
   NARU_CODEX_PATH: z.string().min(1).optional(),
   NARU_CLAUDE_PATH: z.string().min(1).optional(),
+  NARU_ANTIGRAVITY_PATH: z.string().min(1).optional(),
   NARU_DEFAULT_AGENT_PANE_KIND: z.enum(["codex", "claude"]).default("codex"),
   /** Agent Platform (docs/agent-platform-v0) is off unless explicitly enabled. */
   NARU_AGENT_PLATFORM: z.enum(["0", "1"]).default("0"),
@@ -161,6 +162,7 @@ interface AppConfigBase {
   appBasePath: string;
   codexExecutable?: string;
   claudeExecutable?: string;
+  antigravityExecutable?: string;
   defaultAgentPaneKind?: "codex" | "claude";
   agentPlatform?: boolean;
   claudeAgentSdkPath?: string;
@@ -289,6 +291,14 @@ export function loadConfig(
     ...(raw.NARU_CLAUDE_PATH === undefined
       ? {}
       : { claudeExecutable: validateExecutablePath(raw.NARU_CLAUDE_PATH, "NARU_CLAUDE_PATH") }),
+    ...(raw.NARU_ANTIGRAVITY_PATH === undefined
+      ? {}
+      : {
+          antigravityExecutable: validateExecutablePath(
+            raw.NARU_ANTIGRAVITY_PATH,
+            "NARU_ANTIGRAVITY_PATH",
+          ),
+        }),
     ...(codexIntegrationSocketPath === undefined ? {} : { codexIntegrationSocketPath }),
     ...(tls === undefined ? {} : { tls }),
     ...(push === undefined ? {} : { push }),

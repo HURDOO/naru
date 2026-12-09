@@ -28,6 +28,16 @@ import {
   type Workspace,
 } from "@naru/contracts";
 import type { AgentHistoryWindow } from "@naru/contracts/naru-agent/v1/history";
+import type {
+  MergeRequest,
+  ProjectPlaceView,
+  RoomChangesView,
+  RoomDocument,
+  RoomView,
+  StopResult,
+  Talk,
+} from "@naru/contracts/naru-agent/v1/room";
+import type { OpenPreviewResult } from "@naru/contracts/previews/v1";
 import {
   GatewayPreviewTicketResponseV1Schema,
   WORKSTATION_GATEWAY_PREVIEW_ENTER_PATH,
@@ -52,9 +62,17 @@ import type {
   AgentTask,
   AgentTaskDetail,
   Handoff,
+  HandoffReceipt,
   Instruction,
+  InstructionReceipt,
   InstructionScope,
   IntentContract,
+  JobMessage,
+  WorkPreview,
+  WorkDraft,
+  PaneHandover,
+  PaneConversation,
+  PaneMessage,
   JobReport,
   Plan,
   ProjectStall,
@@ -122,6 +140,8 @@ export interface AgentJob {
   readonly tasks: readonly AgentJobTask[];
   /** What the person asked in later rounds (AP-D036); absent from older servers. */
   readonly followUps?: readonly Instruction[];
+  /** The person's other words in its conversation, no new round (AP-D069); absent before. */
+  readonly replies?: readonly Instruction[];
   readonly round?: number;
   /** When the person completed it; null while open, absent from older servers. */
   readonly completedAt?: string | null;
@@ -131,6 +151,70 @@ export interface AgentJob {
   readonly report?: JobReport | null;
   /** When Naru or the person asked for this round's report. */
   readonly reportRequestedAt?: string | null;
+}
+
+/** A job as its conversation (`GET /api/agent/jobs/:id/conversation`, AP-D069). */
+export interface JobConversation {
+  readonly job: AgentJob;
+  /** The person's words in the job, oldest first: the goal, later rounds and replies. */
+  readonly words: readonly Instruction[];
+  /** What the job's agents said to the person, oldest first. */
+  readonly messages: readonly JobMessage[];
+  /** The job's questions and checks, open or answered (AP-D050); absent before AP-T27 step 2. */
+  readonly handoffs?: readonly Handoff[];
+  /** The orchestrator's result reports, one per round (AP-D052). */
+  readonly reports?: readonly JobReport[];
+  /** Changes to its projects outside its agents' turns (AP-D071); absent before AP-T28. */
+  readonly outsideChanges?: readonly AgentEvent[];
+  /** Whom each of the person's words reached and who read it, as Naru saw it. */
+  readonly receipts: readonly InstructionReceipt[];
+  /** Whether the person's answers reached the agents that asked (AP-D074); absent before AP-T30. */
+  readonly handoffReceipts?: readonly HandoffReceipt[];
+  /** What its orchestrator asked other projects, verbatim (AP-D077); absent before AP-T28. */
+  readonly requests?: readonly Instruction[];
+  /** Other projects' orchestrators that joined the job; naming one reaches it (AP-D077). */
+  readonly joinedAgentSessionIds?: readonly string[];
+  /**
+   * The agents its work went to (AP-D085): assignees, agents started for its tasks, those given
+   * work in it by name and its reviewers. Absent before.
+   */
+  readonly memberAgentSessionIds?: readonly string[];
+  /** Who the person's words go to now: the project's orchestrator. */
+  readonly recipientAgentSessionIds: readonly string[];
+  /** The agents named above, including cleaned-up ones. */
+  readonly agents: readonly AgentSession[];
+}
+
+/** A request's drafts (AP-D079): what it asked about, what is current, and its alternatives. */
+export interface HandoffDrafts {
+  readonly asked: WorkDraft | null;
+  /** Newer than `asked` when the work place moved on since. */
+  readonly current: WorkDraft | null;
+  readonly options: readonly { readonly label: string; readonly draft: WorkDraft }[];
+}
+
+/** A handover waiting over the person's Pane, with whom it goes to as they read it (AP-D075). */
+export interface PaneHandoverView extends PaneHandover {
+  /** The project, or the agent's `project-word`. */
+  readonly to: string;
+}
+
+/**
+ * A work place's preview (`GET /api/agent/previews`, AP-D073): one address per work place that
+ * stays through new versions and restarts, the commit it serves and whether it answers.
+ */
+export interface WorkPreviewView extends WorkPreview {
+  /** The work place's name: the project, or the worktree Naru made for a task. */
+  readonly name: string;
+  readonly state: "running" | "starting" | "not-answering" | "ended" | "failing" | "off";
+  /** The terminal it runs in, where an ended preview's last output stays. */
+  readonly paneId: string | null;
+  readonly exitCode: number | null;
+  /** On the internal network; null when this computer has no such address. */
+  readonly url: string | null;
+  readonly tailnetUrl: string | null;
+  /** HEAD of the work place now; differs from `commit` when the preview is behind. */
+  readonly currentCommit: string | null;
 }
 
 /** Everything a job left, for the result screen (`GET /api/agent/jobs/:id/record`, AP-D052). */
@@ -234,6 +318,7 @@ export class ApiFailure extends Error {
 
 export class NaruApi {
   #csrfToken: string | undefined;
+  #gatewayCsrfRefresh: Promise<void> | undefined;
   #authMode: SessionResponse["authMode"] | undefined;
   #projectRoots: readonly string[] = [];
   #terminalRestoreProtocol: TerminalRestoreProtocol | undefined;
@@ -283,7 +368,17 @@ export class NaruApi {
   async session(): Promise<SessionResponse> {
     const session = await this.#request<SessionResponse>("/api/session");
     this.setSession(session);
-    if (session.authMode === "gateway-managed") {
+    if (session.authMode === "gateway-managed") await this.#refreshGatewayCsrf();
+    return session;
+  }
+
+  /**
+   * Every `GET /_gateway/session` rotates the one CSRF token of the browser's Gateway session, so
+   * opening any Gateway app in another tab leaves this tab's token stale. Concurrent callers share
+   * one read; a second read would rotate the token the first one just handed out.
+   */
+  #refreshGatewayCsrf(): Promise<void> {
+    this.#gatewayCsrfRefresh ??= (async () => {
       const gatewaySession = await this.#request<{
         csrfToken: unknown;
         session?: { browserOrigin?: unknown };
@@ -304,8 +399,10 @@ export class NaruApi {
         );
       }
       this.#csrfToken = gatewaySession.csrfToken;
-    }
-    return session;
+    })().finally(() => {
+      this.#gatewayCsrfRefresh = undefined;
+    });
+    return this.#gatewayCsrfRefresh;
   }
 
   async login(password: string): Promise<SessionResponse> {
@@ -614,14 +711,26 @@ export class NaruApi {
     return this.#request<Pane>(`/api/panes/${paneId}/new-claude`, { method: "POST" }, true, true);
   }
 
+  startNewAntigravity(paneId: string): Promise<Pane> {
+    return this.#request<Pane>(
+      `/api/panes/${paneId}/new-antigravity`,
+      { method: "POST" },
+      true,
+      true,
+    );
+  }
+
   /** Whether this Naru can show a server on its computer inside the page (AP-D054). */
   browserPreviewAvailable(): boolean {
     return this.#browserPreview;
   }
 
-  /** Leases a preview slot for an address; calling it again for the same address renews it. */
-  openPreview(url: string): Promise<OpenPreviewResponse> {
-    return this.#request<OpenPreviewResponse>(
+  /**
+   * Leases a preview slot for an address; calling it again for the same address renews it. It
+   * also says when the server refuses every frame (AP-D085).
+   */
+  openPreview(url: string): Promise<OpenPreviewResult> {
+    return this.#request<OpenPreviewResult>(
       "/api/previews",
       { method: "POST", body: JSON.stringify({ url }) },
       true,
@@ -711,7 +820,123 @@ export class NaruApi {
     });
   }
 
+  jobConversation(goalId: string): Promise<JobConversation> {
+    return this.#request<JobConversation>(`/api/agent/jobs/${goalId}/conversation`);
+  }
+
+  /**
+   * The person writes in an open job's conversation; no new round starts (AP-D069). `to` names
+   * the project whose 총괄 gets it: the job's own or another it asked (AP-D085).
+   */
+  replyInJob(goalId: string, verbatim: string, to?: string): Promise<Instruction> {
+    return this.#agentWrite(`/api/agent/jobs/${goalId}/reply`, {
+      verbatim,
+      ...(to === undefined ? {} : { to }),
+      idempotencyKey: key(),
+    });
+  }
+
   /** The person asks the job's orchestrators for its result report again (AP-D052). */
+  /** What the agents in the person's own Panes proposed to hand over, waiting (AP-D075). */
+  handovers(): Promise<{ handovers: PaneHandoverView[] }> {
+    return this.#request(`/api/agent/handovers`);
+  }
+
+  /** The person sends a handover as written or edited: it becomes their own words. */
+  sendHandover(handoverId: string, text: string): Promise<unknown> {
+    return this.#agentWrite(`/api/agent/handovers/${handoverId}/send`, {
+      text,
+      idempotencyKey: key(),
+    });
+  }
+
+  /** The person drops a handover; nothing of it is recorded. */
+  dropHandover(handoverId: string): Promise<unknown> {
+    return this.#agentWrite(`/api/agent/handovers/${handoverId}/drop`, {
+      idempotencyKey: key(),
+    });
+  }
+
+  /** The conversations the person opened in Panes, named, for the conversation map (AP-D080). */
+  paneConversations(): Promise<{ panes: PaneConversation[] }> {
+    return this.#request(`/api/agent/conversations`);
+  }
+
+  /** The person writes or clears a managed agent's one-line role. */
+  setAgentRoleLine(agentSessionId: string, roleLine: string | null): Promise<AgentSession> {
+    return this.#request(
+      `/api/agent/sessions/${agentSessionId}/role-line`,
+      { method: "PUT", body: JSON.stringify({ roleLine }) },
+      true,
+      true,
+    );
+  }
+
+  /** The person writes or clears the one-line role of a conversation they opened. */
+  setPaneRoleLine(paneId: string, roleLine: string | null): Promise<{ panes: PaneConversation[] }> {
+    return this.#request(
+      `/api/agent/conversations/${paneId}/role-line`,
+      { method: "PUT", body: JSON.stringify({ roleLine }) },
+      true,
+      true,
+    );
+  }
+
+  /** What was said to the person's own conversations, waiting over their Panes. */
+  paneMessages(): Promise<{ messages: PaneMessage[] }> {
+    return this.#request(`/api/agent/pane-messages`);
+  }
+
+  /** After the browser pasted a message into its Pane's input (no Enter). */
+  putPaneMessage(messageId: string): Promise<PaneMessage> {
+    return this.#agentWrite(`/api/agent/pane-messages/${messageId}/put`, {
+      idempotencyKey: key(),
+    });
+  }
+
+  dropPaneMessage(messageId: string): Promise<PaneMessage> {
+    return this.#agentWrite(`/api/agent/pane-messages/${messageId}/drop`, {
+      idempotencyKey: key(),
+    });
+  }
+
+  /** A work place's drafts, oldest first (AP-D078). */
+  drafts(workProjectId: string): Promise<{ drafts: WorkDraft[] }> {
+    return this.#request(`/api/agent/drafts?workProjectId=${encodeURIComponent(workProjectId)}`);
+  }
+
+  /** Where a draft's picture is served, for an image. */
+  draftPictureUrl(draftId: string): string {
+    return currentAppPath(`/api/agent/drafts/${draftId}/picture`);
+  }
+
+  /** The person stars a draft or takes the star away. */
+  starDraft(draftId: string, starred: boolean): Promise<WorkDraft> {
+    return this.#agentWrite(`/api/agent/drafts/${draftId}/star`, {
+      starred,
+      idempotencyKey: key(),
+    });
+  }
+
+  /** Every work place's preview (AP-D073). */
+  previews(): Promise<{ previews: WorkPreviewView[] }> {
+    return this.#request(`/api/agent/previews`);
+  }
+
+  /** The person starts a work place's preview again with its own command. */
+  restartPreview(workProjectId: string): Promise<WorkPreviewView> {
+    return this.#agentWrite(`/api/agent/previews/${workProjectId}/restart`, {
+      idempotencyKey: key(),
+    });
+  }
+
+  /** The person turns a preview off; Naru does not start it again until someone starts it. */
+  stopPreview(workProjectId: string): Promise<WorkPreviewView> {
+    return this.#agentWrite(`/api/agent/previews/${workProjectId}/stop`, {
+      idempotencyKey: key(),
+    });
+  }
+
   requestJobReport(goalId: string): Promise<AgentJob> {
     return this.#agentWrite(`/api/agent/jobs/${goalId}/report-request`, { idempotencyKey: key() });
   }
@@ -850,16 +1075,37 @@ export class NaruApi {
     );
   }
 
+  /**
+   * `seenDraftId`: the draft the person looked at (AP-D079); when the request moved on since,
+   * Naru refuses the answer so they look again.
+   */
   resolveHandoff(
     handoffId: string,
     decision: string,
     chosenOption: string | null,
+    seenDraftId?: string | null,
   ): Promise<Handoff> {
-    return this.#agentWrite(`/api/agent/handoffs/${handoffId}/resolve`, {
+    return this.#agentWrite<Handoff>(`/api/agent/handoffs/${handoffId}/resolve`, {
       decision,
       ...(chosenOption === null ? {} : { chosenOption }),
+      ...(seenDraftId === undefined || seenDraftId === null ? {} : { seenDraftId }),
       idempotencyKey: key(),
+    }).catch((failure: unknown) => {
+      if (failure instanceof ApiFailure && failure.code === "AGENT_REVISION_STALE") {
+        throw new ApiFailure(
+          "요청한 뒤 판이 바뀌었습니다. 결정 창에서 지금 판을 보고 다시 답해 주세요.",
+          failure.code,
+          failure.status,
+          failure.requestId,
+        );
+      }
+      throw failure;
     });
+  }
+
+  /** What a request asks the person to look at: its draft, the current one, its alternatives. */
+  handoffDrafts(handoffId: string): Promise<HandoffDrafts> {
+    return this.#request(`/api/agent/handoffs/${handoffId}/drafts`);
   }
 
   /** Cleans up agents and processes that no longer run (AP-D033); their Panes are removed. */
@@ -885,6 +1131,97 @@ export class NaruApi {
     return this.#agentWrite(`/api/agent/processes/${processId}/stop`, {});
   }
 
+  // Rooms (AP-D087~D092) ------------------------------------------------------------------------
+
+  /** Open rooms and those completed in the last day, each with its last words. */
+  rooms(): Promise<{ rooms: RoomView[] }> {
+    return this.#request(`/api/agent/rooms`);
+  }
+
+  room(roomId: string): Promise<RoomView> {
+    return this.#request(`/api/agent/rooms/${roomId}`);
+  }
+
+  /**
+   * The person opens a room: their words and the project's worker (AP-D087), on the coding agent
+   * they pick or else the project's own (AP-D094).
+   */
+  openRoom(
+    projectId: string,
+    verbatim: string,
+    fromTalkId?: string,
+    runtime?: "claude" | "codex" | "antigravity",
+  ): Promise<RoomView> {
+    return this.#agentWrite(`/api/agent/rooms`, {
+      projectId,
+      verbatim,
+      ...(fromTalkId === undefined ? {} : { fromTalkId }),
+      ...(runtime === undefined ? {} : { runtime }),
+      idempotencyKey: key(),
+    });
+  }
+
+  /** Words in a room for whom the person chose (AP-D088). */
+  sayInRoom(roomId: string, to: readonly string[], text: string): Promise<Talk> {
+    return this.#agentWrite(`/api/agent/rooms/${roomId}/say`, {
+      to,
+      text,
+      idempotencyKey: key(),
+    });
+  }
+
+  projectPlace(projectId: string): Promise<ProjectPlaceView> {
+    return this.#request(`/api/agent/projects/${projectId}/place`);
+  }
+
+  /** The person asks a project's orchestrator about now (AP-D087). */
+  sayInPlace(projectId: string, text: string): Promise<Talk> {
+    return this.#agentWrite(`/api/agent/projects/${projectId}/say`, {
+      text,
+      idempotencyKey: key(),
+    });
+  }
+
+  stopRoom(roomId: string): Promise<StopResult> {
+    return this.#agentWrite(`/api/agent/rooms/${roomId}/stop`, { idempotencyKey: key() });
+  }
+
+  stopProject(projectId: string): Promise<StopResult> {
+    return this.#agentWrite(`/api/agent/projects/${projectId}/stop`, { idempotencyKey: key() });
+  }
+
+  /** The person's approval of a merge ask, or their answer for the orchestrator (AP-D090). */
+  answerMerge(requestId: string, as: "person" | "lead", approve: boolean): Promise<MergeRequest> {
+    return this.#agentWrite(`/api/agent/merge-requests/${requestId}/answer`, {
+      as,
+      approve,
+      idempotencyKey: key(),
+    });
+  }
+
+  answerWorkerLimit(roomId: string, allow: boolean): Promise<unknown> {
+    return this.#agentWrite(`/api/agent/rooms/${roomId}/worker-limit`, {
+      allow,
+      idempotencyKey: key(),
+    });
+  }
+
+  roomChanges(roomId: string): Promise<RoomChangesView> {
+    return this.#request(`/api/agent/rooms/${roomId}/changes`);
+  }
+
+  roomDiff(roomId: string, taskId: string, path: string): Promise<{ diff: string }> {
+    const query = new URLSearchParams({ taskId, path });
+    return this.#request(`/api/agent/rooms/${roomId}/diff?${query.toString()}`);
+  }
+
+  roomDocument(
+    roomId: string,
+    documentId: string,
+  ): Promise<{ document: RoomDocument; text: string }> {
+    return this.#request(`/api/agent/rooms/${roomId}/documents/${documentId}`);
+  }
+
   #agentWrite<T>(path: string, body: unknown): Promise<T> {
     return this.#request<T>(path, { method: "POST", body: JSON.stringify(body) }, true, true);
   }
@@ -903,15 +1240,17 @@ export class NaruApi {
     init: RequestInit = {},
     csrf = false,
     controlSurface = false,
+    csrfRetried = false,
   ): Promise<T> {
     const headers = new Headers(init.headers);
     headers.set("Accept", "application/json");
     if (init.body !== undefined) headers.set("Content-Type", "application/json");
+    const sentCsrf = csrf ? this.#csrfToken : undefined;
     if (csrf) {
-      if (!this.#csrfToken) throw new ApiFailure("로그인이 필요합니다.", "AUTH_REQUIRED", 401);
+      if (!sentCsrf) throw new ApiFailure("로그인이 필요합니다.", "AUTH_REQUIRED", 401);
       headers.set(
         this.#authMode === "gateway-managed" ? WORKSTATION_GATEWAY_CSRF_HEADER : "x-csrf-token",
-        this.#csrfToken,
+        sentCsrf,
       );
     }
     if (controlSurface) {
@@ -948,6 +1287,18 @@ export class NaruApi {
           this.#notifyAuthenticationRequired();
         }
         throw failure;
+      }
+      if (
+        csrf &&
+        !csrfRetried &&
+        response.status === 403 &&
+        this.#authMode === "gateway-managed" &&
+        gatewayFailureCode(errorBody) === "CSRF_DENIED"
+      ) {
+        // Another tab opened a Gateway app and rotated the session's CSRF token. The Gateway
+        // refused this request before forwarding it, so one retry cannot repeat a write.
+        if (this.#csrfToken === sentCsrf) await this.#refreshGatewayCsrf();
+        return this.#request<T>(path, init, csrf, controlSurface, true);
       }
       const gatewayAuthentication = gatewayAuthenticationRequired(errorBody);
       if (response.status === 401 && gatewayAuthentication !== null) {
@@ -986,4 +1337,9 @@ function gatewayAuthenticationRequired(value: unknown): { readonly requestId: st
   return parsed.success && parsed.data.error.code === "AUTHENTICATION_REQUIRED"
     ? { requestId: parsed.data.requestId }
     : null;
+}
+
+function gatewayFailureCode(value: unknown): string | null {
+  const parsed = GatewayBrowserFailureResponseV1Schema.safeParse(value);
+  return parsed.success ? parsed.data.error.code : null;
 }

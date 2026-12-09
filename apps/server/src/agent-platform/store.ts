@@ -9,26 +9,39 @@ import {
   type Artifact,
   type Handoff,
   type Instruction,
+  type InstructionReceipt,
   type InstructionScope,
   type IntentContract,
+  type JobMessage,
   type JobReport,
   type Plan,
   type Review,
   type Run,
   type SharedProcess,
+  type WorkPreview,
+  type WorkDraft,
+  type PaneHandover,
+  type PaneConversation,
+  type PaneMessage,
+  type HandoffReceipt,
   HandoffPayloadSchema,
   HandoffResolutionSchema,
   IntentContractBodySchema,
   JobReportSchema,
 } from "@naru/contracts/naru-agent/v1";
 import { z } from "zod";
+import { pickAgentNameWord } from "./agent-names.js";
+import { AgentRoomStore } from "./room-store.js";
 
 /** SQL mapping for the v20 Agent Platform tables. Policy lives in AgentPlatformCore. */
 export class AgentPlatformStore {
   readonly #database: Database.Database;
+  /** Rooms (v35, AP-D087): the same database, so their writes join the same transactions. */
+  readonly rooms: AgentRoomStore;
 
   constructor(database: Database.Database) {
     this.#database = database;
+    this.rooms = new AgentRoomStore(database);
   }
 
   transaction<T>(work: () => T): T {
@@ -150,7 +163,13 @@ export class AgentPlatformStore {
                OR (i.scope_kind = 'task' AND i.task_id IN (
                  SELECT id FROM agent_tasks WHERE assignee_agent_session_id = @agentSessionId
                ))
-               OR (i.scope_kind = 'project' AND i.project_id = @projectId)
+               -- A room's goal is its workers', not the project orchestrator's (AP-D088).
+               OR (i.scope_kind = 'project' AND i.project_id = @projectId
+                 AND i.id NOT IN (SELECT goal_instruction_id FROM agent_rooms))
+               OR i.id IN (
+                 SELECT goal_instruction_id FROM agent_room_members
+                 WHERE agent_session_id = @agentSessionId
+               )
              )
              AND NOT EXISTS (
                SELECT 1 FROM agent_instructions AS later WHERE later.supersedes_id = i.id
@@ -499,8 +518,8 @@ export class AgentPlatformStore {
         `INSERT INTO agent_sessions (
            id, project_id, role, runtime, runtime_session_ref, parent_agent_session_id, native,
            observation, conversation_writer, human_hold_since, status, pane_id, launch_mode,
-           task_id, work_project_id, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           task_id, work_project_id, name_word, role_line, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         session.id,
@@ -518,9 +537,45 @@ export class AgentPlatformStore {
         session.launchMode,
         session.taskId ?? null,
         session.workProjectId ?? null,
+        session.nameWord ?? null,
+        session.roleLine ?? null,
         session.createdAt,
         session.updatedAt,
       );
+  }
+
+  /** What an agent is for, in one line (AP-D080); null clears it. */
+  setAgentRoleLine(agentSessionId: string, roleLine: string | null, updatedAt: string): void {
+    this.#database
+      .prepare("UPDATE agent_sessions SET role_line = ?, updated_at = ? WHERE id = ?")
+      .run(roleLine, updatedAt, agentSessionId);
+  }
+
+  /** A word no agent that is not cleaned up has (AP-D070), for a new agent with this id. */
+  freeNameWord(agentSessionId: string): string {
+    return pickAgentNameWord(agentSessionId, this.#liveNameWords());
+  }
+
+  /** Words of agents not cleaned up and of the person's own conversations (AP-D070, AP-D080). */
+  #liveNameWords(): Set<string> {
+    return new Set(
+      this.#database
+        .prepare(
+          `SELECT name_word FROM agent_sessions
+           WHERE retired_at IS NULL AND name_word IS NOT NULL
+           UNION SELECT name_word FROM agent_pane_conversations`,
+        )
+        .pluck()
+        .all() as string[],
+    );
+  }
+
+  /** The agent that is not cleaned up and has this word (AP-D070). */
+  findLiveAgentSessionByNameWord(word: string): AgentSession | null {
+    const row = this.#database
+      .prepare("SELECT * FROM agent_sessions WHERE name_word = ? AND retired_at IS NULL")
+      .get(word) as AgentSessionRow | undefined;
+    return row === undefined ? null : agentSessionFromRow(row);
   }
 
   /** Live agents started for any of the tasks (AP-D049): members of those tasks' jobs. */
@@ -577,11 +632,19 @@ export class AgentPlatformStore {
       .run(at, at, id);
   }
 
-  /** A job's reopening brings back the agents its completion cleaned up (AP-D036). */
+  /**
+   * A job's reopening brings back the agents its completion cleaned up (AP-D036). Its word went back
+   * to the list (AP-D070): when another agent has it now, this one gets a free word.
+   */
   unretireAgentSession(id: string, at: string): void {
+    const current = this.getAgentSession(id)?.nameWord ?? null;
+    const taken = this.#liveNameWords();
+    const word = current !== null && !taken.has(current) ? current : pickAgentNameWord(id, taken);
     this.#database
-      .prepare("UPDATE agent_sessions SET retired_at = NULL, updated_at = ? WHERE id = ?")
-      .run(at, id);
+      .prepare(
+        "UPDATE agent_sessions SET retired_at = NULL, name_word = ?, updated_at = ? WHERE id = ?",
+      )
+      .run(word, at, id);
   }
 
   retireSharedProcess(id: string, at: string): void {
@@ -800,8 +863,9 @@ export class AgentPlatformStore {
       .prepare(
         `INSERT INTO agent_handoffs (
            id, project_id, kind, status, requested_by_kind, requested_by_agent_session_id,
-           payload_json, resolution_json, job_goal_id, round, created_at, updated_at, resolved_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           payload_json, resolution_json, job_goal_id, round, created_at, updated_at, resolved_at,
+           draft_id
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         handoff.id,
@@ -817,6 +881,7 @@ export class AgentPlatformStore {
         handoff.createdAt,
         handoff.updatedAt ?? null,
         handoff.resolvedAt,
+        handoff.draftId ?? null,
       );
   }
 
@@ -825,13 +890,14 @@ export class AgentPlatformStore {
     return (
       this.#database
         .prepare(
-          `UPDATE agent_handoffs SET payload_json = ?, round = ?, updated_at = ?
+          `UPDATE agent_handoffs SET payload_json = ?, round = ?, updated_at = ?, draft_id = ?
            WHERE id = ? AND status = 'open'`,
         )
         .run(
           JSON.stringify(handoff.payload),
           handoff.round ?? 1,
           handoff.updatedAt ?? null,
+          handoff.draftId ?? null,
           handoff.id,
         ).changes === 1
     );
@@ -1178,6 +1244,25 @@ export class AgentPlatformStore {
     ).map(eventFromRow);
   }
 
+  /** Events of one type in some projects since a time, oldest first. */
+  listProjectEventsSince(
+    projectIds: readonly string[],
+    type: AgentEventType,
+    since: string,
+  ): AgentEvent[] {
+    if (projectIds.length === 0) return [];
+    return (
+      this.#database
+        .prepare(
+          `SELECT * FROM agent_events
+           WHERE type = ? AND created_at >= ?
+             AND project_id IN (${projectIds.map(() => "?").join(", ")})
+           ORDER BY seq`,
+        )
+        .all(type, since, ...projectIds) as EventRow[]
+    ).map(eventFromRow);
+  }
+
   /** The person's goals (global or project scope), newest first, still in force (AP-D034). */
   listHumanGoals(limit: number): Instruction[] {
     return (
@@ -1198,17 +1283,19 @@ export class AgentPlatformStore {
   }
 
   /**
-   * Tasks and agent delegations that serve the given goals, directly or through a delegation, and
-   * the person's later rounds of each goal (AP-D036), whose work belongs to the same goal.
+   * Tasks and agent delegations that serve the given goals, directly or through a delegation, the
+   * person's later rounds of each goal (AP-D036, AP-D052) and their other words in its conversation
+   * (AP-D069), whose work belongs to the same goal.
    */
   listGoalWork(goalIds: readonly string[]): {
     readonly tasks: { readonly goalId: string; readonly task: AgentTask }[];
     readonly delegations: { readonly goalId: string; readonly instruction: Instruction }[];
     readonly followUps: { readonly goalId: string; readonly instruction: Instruction }[];
+    readonly replies: { readonly goalId: string; readonly instruction: Instruction }[];
   } {
-    if (goalIds.length === 0) return { tasks: [], delegations: [], followUps: [] };
+    if (goalIds.length === 0) return { tasks: [], delegations: [], followUps: [], replies: [] };
     const marks = goalIds.map(() => "?").join(", ");
-    const followUps = (
+    const later = (
       this.#database
         .prepare(
           `SELECT * FROM agent_instructions
@@ -1217,8 +1304,21 @@ export class AgentPlatformStore {
         )
         .all(...goalIds) as InstructionRow[]
     ).map(instructionFromRow);
+    // A reopening or a follow-up names the instruction that opened its round.
+    const rounds = new Set(
+      this.#database
+        .prepare(
+          `SELECT correlation_id FROM agent_events
+           WHERE type IN ('job.reopened', 'job.follow_up') AND subject_id IN (${marks})
+             AND correlation_id IS NOT NULL`,
+        )
+        .pluck()
+        .all(...goalIds) as string[],
+    );
+    const followUps = later.filter((instruction) => rounds.has(instruction.id));
+    const replies = later.filter((instruction) => !rounds.has(instruction.id));
     const goalOf = new Map<string, string>(goalIds.map((id) => [id, id]));
-    for (const followUp of followUps) goalOf.set(followUp.id, followUp.originUserInstructionId!);
+    for (const followUp of later) goalOf.set(followUp.id, followUp.originUserInstructionId!);
     const asked = [...goalOf.keys()];
     const delegations = (
       this.#database
@@ -1251,6 +1351,10 @@ export class AgentPlatformStore {
         instruction,
       })),
       followUps: followUps.map((instruction) => ({
+        goalId: instruction.originUserInstructionId!,
+        instruction,
+      })),
+      replies: replies.map((instruction) => ({
         goalId: instruction.originUserInstructionId!,
         instruction,
       })),
@@ -1356,6 +1460,483 @@ export class AgentPlatformStore {
     ).map((json) => JobReportSchema.parse(JSON.parse(json)));
   }
 
+  // Naru tools in the person's own Panes (AP-D075) ----------------------------------------------
+
+  insertPaneCapability(digest: string, paneId: string, createdAt: string): void {
+    this.#database
+      .prepare("INSERT INTO agent_pane_capabilities (digest, pane_id, created_at) VALUES (?, ?, ?)")
+      .run(digest, paneId, createdAt);
+  }
+
+  /** The Pane a credential is bound to, while neither it nor its Pane is gone. */
+  findPaneByCapability(digest: string): string | null {
+    const row = this.#database
+      .prepare(
+        `SELECT c.pane_id FROM agent_pane_capabilities AS c JOIN panes AS p ON p.id = c.pane_id
+         WHERE c.digest = ? AND c.revoked_at IS NULL`,
+      )
+      .get(digest) as { pane_id: string } | undefined;
+    return row?.pane_id ?? null;
+  }
+
+  /** A Pane's kind, for the runtime its handovers' orchestrator starts with. */
+  getPaneKind(paneId: string): string | null {
+    const row = this.#database.prepare("SELECT kind FROM panes WHERE id = ?").get(paneId) as
+      { kind: string } | undefined;
+    return row?.kind ?? null;
+  }
+
+  revokePaneCapabilities(paneId: string, at: string): void {
+    this.#database
+      .prepare(
+        "UPDATE agent_pane_capabilities SET revoked_at = ? WHERE pane_id = ? AND revoked_at IS NULL",
+      )
+      .run(at, paneId);
+  }
+
+  insertHandover(handover: PaneHandover): void {
+    this.#database
+      .prepare(
+        `INSERT INTO agent_pane_handovers (
+           id, pane_id, kind, project_id, agent_session_id, text, status, instruction_id,
+           created_at, decided_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        handover.id,
+        handover.paneId,
+        handover.kind,
+        handover.projectId,
+        handover.agentSessionId,
+        handover.text,
+        handover.status,
+        handover.instructionId,
+        handover.createdAt,
+        handover.decidedAt,
+      );
+  }
+
+  getHandover(id: string): PaneHandover | null {
+    const row = this.#database
+      .prepare("SELECT * FROM agent_pane_handovers WHERE id = ?")
+      .get(id) as HandoverRow | undefined;
+    return row === undefined ? null : handoverFromRow(row);
+  }
+
+  /** Pending handovers of every Pane, or a Pane's latest ones, oldest first. */
+  listHandovers(filter: { readonly pending: true } | { readonly paneId: string }): PaneHandover[] {
+    const rows =
+      "pending" in filter
+        ? this.#database
+            .prepare(
+              "SELECT * FROM agent_pane_handovers WHERE status = 'pending' ORDER BY created_at",
+            )
+            .all()
+        : this.#database
+            .prepare(
+              `SELECT * FROM (SELECT * FROM agent_pane_handovers WHERE pane_id = ?
+               ORDER BY created_at DESC LIMIT 20) ORDER BY created_at`,
+            )
+            .all(filter.paneId);
+    return (rows as HandoverRow[]).map(handoverFromRow);
+  }
+
+  decideHandover(
+    id: string,
+    decision: {
+      readonly status: "sent" | "dropped";
+      readonly text: string;
+      readonly instructionId: string | null;
+      readonly at: string;
+    },
+  ): void {
+    this.#database
+      .prepare(
+        `UPDATE agent_pane_handovers SET status = ?, text = ?, instruction_id = ?, decided_at = ?
+         WHERE id = ? AND status = 'pending'`,
+      )
+      .run(decision.status, decision.text, decision.instructionId, decision.at, id);
+  }
+
+  // The person's own conversations (AP-D080) ------------------------------------------------------
+
+  /**
+   * Claude and Codex Panes no managed agent runs in that have run (running, or a conversation to
+   * resume): the conversations the person opened. A project's Codex Pane never started is not one.
+   */
+  #personPaneIds(): string[] {
+    return this.#database
+      .prepare(
+        `SELECT id FROM panes WHERE kind IN ('claude', 'codex')
+         AND id NOT IN (SELECT pane_id FROM agent_sessions WHERE pane_id IS NOT NULL)
+         AND (status = 'running' OR codex_session_id IS NOT NULL OR claude_session_id IS NOT NULL)
+         ORDER BY created_at`,
+      )
+      .pluck()
+      .all() as string[];
+  }
+
+  /**
+   * Names every conversation the person opened that has none yet, each with a word no live agent
+   * or other conversation has. Returns the ones that got a name.
+   */
+  nameNewPaneConversations(at: string): string[] {
+    const named = this.#database
+      .prepare(`SELECT pane_id FROM agent_pane_conversations`)
+      .pluck()
+      .all() as string[];
+    const has = new Set(named);
+    const added: string[] = [];
+    for (const paneId of this.#personPaneIds()) {
+      if (has.has(paneId)) continue;
+      const word = pickAgentNameWord(paneId, this.#liveNameWords());
+      this.#database
+        .prepare(
+          `INSERT INTO agent_pane_conversations (pane_id, name_word, role_line, created_at, updated_at)
+           VALUES (?, ?, NULL, ?, ?)`,
+        )
+        .run(paneId, word, at, at);
+      added.push(paneId);
+    }
+    return added;
+  }
+
+  /** The person's own conversations with their Pane's run and the messages waiting for them. */
+  listPaneConversations(): PaneConversation[] {
+    const rows = this.#database
+      .prepare(
+        `SELECT c.pane_id, p.project_id, p.kind, c.name_word, c.role_line, p.status,
+                COALESCE(p.custom_title, p.title) AS title,
+                p.activity_state, c.created_at, c.updated_at,
+                (SELECT COUNT(*) FROM agent_pane_messages m
+                 WHERE m.pane_id = c.pane_id AND m.status = 'pending') AS waiting
+         FROM agent_pane_conversations c JOIN panes p ON p.id = c.pane_id
+         WHERE p.kind IN ('claude', 'codex')
+           AND p.id NOT IN (SELECT pane_id FROM agent_sessions WHERE pane_id IS NOT NULL)
+         ORDER BY c.created_at`,
+      )
+      .all() as PaneConversationRow[];
+    return rows.map(paneConversationFromRow);
+  }
+
+  getPaneConversation(paneId: string): PaneConversation | null {
+    return (
+      this.listPaneConversations().find((conversation) => conversation.paneId === paneId) ?? null
+    );
+  }
+
+  findPaneConversationByNameWord(word: string): PaneConversation | null {
+    return (
+      this.listPaneConversations().find((conversation) => conversation.nameWord === word) ?? null
+    );
+  }
+
+  setPaneRoleLine(paneId: string, roleLine: string | null, at: string): void {
+    this.#database
+      .prepare(
+        "UPDATE agent_pane_conversations SET role_line = ?, updated_at = ? WHERE pane_id = ?",
+      )
+      .run(roleLine, at, paneId);
+  }
+
+  insertPaneMessage(message: PaneMessage): void {
+    this.#database
+      .prepare(
+        `INSERT INTO agent_pane_messages (
+           id, pane_id, from_name, from_agent_session_id, from_pane_id, text, status, created_at,
+           decided_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        message.id,
+        message.paneId,
+        message.fromName,
+        message.fromAgentSessionId,
+        message.fromPaneId,
+        message.text,
+        message.status,
+        message.createdAt,
+        message.decidedAt,
+      );
+  }
+
+  getPaneMessage(id: string): PaneMessage | null {
+    const row = this.#database.prepare("SELECT * FROM agent_pane_messages WHERE id = ?").get(id) as
+      PaneMessageRow | undefined;
+    return row === undefined ? null : paneMessageFromRow(row);
+  }
+
+  /** Messages waiting over every Pane, oldest first. */
+  listPendingPaneMessages(): PaneMessage[] {
+    return (
+      this.#database
+        .prepare("SELECT * FROM agent_pane_messages WHERE status = 'pending' ORDER BY created_at")
+        .all() as PaneMessageRow[]
+    ).map(paneMessageFromRow);
+  }
+
+  decidePaneMessage(id: string, status: "put" | "dropped", at: string): boolean {
+    return (
+      this.#database
+        .prepare(
+          `UPDATE agent_pane_messages SET status = ?, decided_at = ?
+           WHERE id = ? AND status = 'pending'`,
+        )
+        .run(status, at, id).changes === 1
+    );
+  }
+
+  // Work place drafts (AP-D078) ---------------------------------------------------------------
+
+  insertDraft(draft: WorkDraft & { readonly tree: string }): void {
+    this.#database
+      .prepare(
+        `INSERT INTO agent_drafts (
+           id, work_project_id, project_id, seq, ref, commit_sha, tree_sha, head_sha, picture,
+           agent_session_id, starred_at, created_at, label
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        draft.id,
+        draft.workProjectId,
+        draft.projectId,
+        draft.seq,
+        draft.ref,
+        draft.commit,
+        draft.tree,
+        draft.head,
+        draft.picture,
+        draft.agentSessionId,
+        draft.starredAt,
+        draft.createdAt,
+        draft.label ?? null,
+      );
+  }
+
+  /** The latest draft of a work place, if any. */
+  latestDraft(workProjectId: string): WorkDraft | null {
+    const row = this.#database
+      .prepare("SELECT * FROM agent_drafts WHERE work_project_id = ? ORDER BY seq DESC LIMIT 1")
+      .get(workProjectId) as DraftRow | undefined;
+    return row === undefined ? null : draftFromRow(row);
+  }
+
+  /** A work place's draft by its number. */
+  findDraft(workProjectId: string, seq: number): WorkDraft | null {
+    const row = this.#database
+      .prepare("SELECT * FROM agent_drafts WHERE work_project_id = ? AND seq = ?")
+      .get(workProjectId, seq) as DraftRow | undefined;
+    return row === undefined ? null : draftFromRow(row);
+  }
+
+  getDraft(id: string): WorkDraft | null {
+    const row = this.#database.prepare("SELECT * FROM agent_drafts WHERE id = ?").get(id) as
+      DraftRow | undefined;
+    return row === undefined ? null : draftFromRow(row);
+  }
+
+  /** A work place's drafts, oldest first. */
+  listDrafts(workProjectId: string): WorkDraft[] {
+    return (
+      this.#database
+        .prepare("SELECT * FROM agent_drafts WHERE work_project_id = ? ORDER BY seq")
+        .all(workProjectId) as DraftRow[]
+    ).map(draftFromRow);
+  }
+
+  /** The latest draft's number and tree, to number the next and skip an unchanged one. */
+  lastDraft(workProjectId: string): { readonly seq: number; readonly tree: string } | null {
+    const row = this.#database
+      .prepare(
+        "SELECT seq, tree_sha FROM agent_drafts WHERE work_project_id = ? ORDER BY seq DESC LIMIT 1",
+      )
+      .get(workProjectId) as { seq: number; tree_sha: string } | undefined;
+    return row === undefined ? null : { seq: row.seq, tree: row.tree_sha };
+  }
+
+  setDraftStar(id: string, starredAt: string | null): void {
+    this.#database
+      .prepare("UPDATE agent_drafts SET starred_at = ? WHERE id = ?")
+      .run(starredAt, id);
+  }
+
+  // Work place previews (AP-D073) -------------------------------------------------------------
+
+  getPreview(workProjectId: string): WorkPreview | null {
+    const row = this.#database
+      .prepare("SELECT * FROM agent_previews WHERE work_project_id = ?")
+      .get(workProjectId) as PreviewRow | undefined;
+    return row === undefined ? null : previewFromRow(row);
+  }
+
+  /** Previews of some projects (and their worktrees), or of all when none are named. */
+  listPreviews(projectIds?: readonly string[]): WorkPreview[] {
+    const rows =
+      projectIds === undefined
+        ? this.#database.prepare("SELECT * FROM agent_previews ORDER BY port").all()
+        : projectIds.length === 0
+          ? []
+          : this.#database
+              .prepare(
+                `SELECT * FROM agent_previews
+                 WHERE project_id IN (${projectIds.map(() => "?").join(", ")}) ORDER BY port`,
+              )
+              .all(...projectIds);
+    return (rows as PreviewRow[]).map(previewFromRow);
+  }
+
+  savePreview(preview: WorkPreview): void {
+    this.#database
+      .prepare(
+        `INSERT INTO agent_previews (
+           work_project_id, project_id, port, command, path, process_id, commit_sha, started_at,
+           stopped_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (work_project_id) DO UPDATE SET port = excluded.port,
+           command = excluded.command, path = excluded.path, process_id = excluded.process_id,
+           commit_sha = excluded.commit_sha, started_at = excluded.started_at,
+           stopped_at = excluded.stopped_at, updated_at = excluded.updated_at`,
+      )
+      .run(
+        preview.workProjectId,
+        preview.projectId,
+        preview.port,
+        preview.command,
+        preview.path,
+        preview.processId,
+        preview.commit,
+        preview.startedAt,
+        preview.stoppedAt,
+        preview.updatedAt,
+      );
+  }
+
+  // Job conversations (AP-D069) ---------------------------------------------------------------
+
+  insertJobMessage(message: JobMessage): void {
+    this.#database
+      .prepare(
+        `INSERT INTO agent_job_messages (
+           id, goal_instruction_id, author_agent_session_id, text, created_at
+         ) VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(
+        message.id,
+        message.goalId,
+        message.authorAgentSessionId,
+        message.text,
+        message.createdAt,
+      );
+  }
+
+  getJobMessage(id: string): JobMessage | null {
+    const row = this.#database.prepare("SELECT * FROM agent_job_messages WHERE id = ?").get(id) as
+      JobMessageRow | undefined;
+    return row === undefined ? null : jobMessageFromRow(row);
+  }
+
+  /** A job's messages, oldest first. */
+  listJobMessages(goalId: string): JobMessage[] {
+    return (
+      this.#database
+        .prepare(
+          `SELECT * FROM agent_job_messages WHERE goal_instruction_id = ?
+           ORDER BY created_at, rowid`,
+        )
+        .all(goalId) as JobMessageRow[]
+    ).map(jobMessageFromRow);
+  }
+
+  /** The first time each instruction reached a turn of the agent; later ones keep that time. */
+  recordInstructionDeliveries(
+    agentSessionId: string,
+    instructionIds: readonly string[],
+    at: string,
+  ): void {
+    const record = this.#database.prepare(
+      `INSERT INTO agent_instruction_receipts (instruction_id, agent_session_id, delivered_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT (instruction_id, agent_session_id)
+       DO UPDATE SET delivered_at = COALESCE(delivered_at, excluded.delivered_at)`,
+    );
+    for (const id of instructionIds) record.run(id, agentSessionId, at);
+  }
+
+  /** The first time the agent's tool call returned each instruction. */
+  recordInstructionReads(
+    agentSessionId: string,
+    instructionIds: readonly string[],
+    at: string,
+  ): void {
+    const record = this.#database.prepare(
+      `INSERT INTO agent_instruction_receipts (instruction_id, agent_session_id, read_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT (instruction_id, agent_session_id)
+       DO UPDATE SET read_at = COALESCE(read_at, excluded.read_at)`,
+    );
+    for (const id of instructionIds) record.run(id, agentSessionId, at);
+  }
+
+  listInstructionReceipts(instructionIds: readonly string[]): InstructionReceipt[] {
+    if (instructionIds.length === 0) return [];
+    return (
+      this.#database
+        .prepare(
+          `SELECT * FROM agent_instruction_receipts
+           WHERE instruction_id IN (${instructionIds.map(() => "?").join(", ")})
+           ORDER BY COALESCE(delivered_at, read_at), agent_session_id`,
+        )
+        .all(...instructionIds) as ReceiptRow[]
+    ).map((row) => ({
+      instructionId: row.instruction_id,
+      agentSessionId: row.agent_session_id,
+      deliveredAt: row.delivered_at,
+      readAt: row.read_at,
+    }));
+  }
+
+  /**
+   * The first time the person's answer to each request reached a turn of its agent, or that agent
+   * read it (AP-D074); later ones keep that time.
+   */
+  recordHandoffReceipt(
+    agentSessionId: string,
+    handoffIds: readonly string[],
+    field: "delivered_at" | "read_at",
+    at: string,
+  ): void {
+    const record = this.#database.prepare(
+      `INSERT INTO agent_handoff_receipts (handoff_id, agent_session_id, ${field})
+       VALUES (?, ?, ?)
+       ON CONFLICT (handoff_id, agent_session_id)
+       DO UPDATE SET ${field} = COALESCE(${field}, excluded.${field})`,
+    );
+    for (const id of handoffIds) record.run(id, agentSessionId, at);
+  }
+
+  listHandoffReceipts(handoffIds: readonly string[]): HandoffReceipt[] {
+    if (handoffIds.length === 0) return [];
+    return (
+      this.#database
+        .prepare(
+          `SELECT * FROM agent_handoff_receipts
+           WHERE handoff_id IN (${handoffIds.map(() => "?").join(", ")})
+           ORDER BY COALESCE(delivered_at, read_at), agent_session_id`,
+        )
+        .all(...handoffIds) as {
+        handoff_id: string;
+        agent_session_id: string;
+        delivered_at: string | null;
+        read_at: string | null;
+      }[]
+    ).map((row) => ({
+      handoffId: row.handoff_id,
+      agentSessionId: row.agent_session_id,
+      deliveredAt: row.delivered_at,
+      readAt: row.read_at,
+    }));
+  }
+
   /** Every handoff of a job, oldest first (AP-D052 shows its questions and checks). */
   listJobHandoffs(goalId: string): Handoff[] {
     return (
@@ -1424,6 +2005,35 @@ export class AgentPlatformStore {
       )
       .pluck()
       .all() as string[];
+  }
+
+  /**
+   * Projects where a word the person gave to the project since `since`, in a job that is not
+   * completed, has not been read by a project orchestrator (AP-D069).
+   */
+  listProjectsWithUnreadHumanWords(since: string): string[] {
+    return this.#database
+      .prepare(
+        `SELECT DISTINCT i.project_id FROM agent_instructions AS i
+         WHERE i.author_kind = 'human' AND i.scope_kind = 'project' AND i.forgotten_at IS NULL
+           AND i.created_at >= ?
+           -- A room's goal is its workers' to read, not an orchestrator's (AP-D088).
+           AND i.id NOT IN (SELECT goal_instruction_id FROM agent_rooms)
+           AND NOT EXISTS (
+             SELECT 1 FROM agent_instruction_receipts AS receipt
+             JOIN agent_sessions AS reader ON reader.id = receipt.agent_session_id
+             WHERE receipt.instruction_id = i.id AND receipt.read_at IS NOT NULL
+               AND reader.role = 'project-orchestrator'
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM agent_jobs AS job
+             WHERE job.goal_instruction_id = COALESCE(i.origin_user_instruction_id, i.id)
+               AND job.completed_at IS NOT NULL
+           )
+         ORDER BY i.project_id`,
+      )
+      .pluck()
+      .all(since) as string[];
   }
 
   /** Events after `afterSeq`; a project filter still includes global (null project) events. */
@@ -1738,6 +2348,8 @@ interface AgentSessionRow {
   retired_at: string | null;
   task_id: string | null;
   work_project_id: string | null;
+  name_word: string | null;
+  role_line?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1760,9 +2372,180 @@ function agentSessionFromRow(row: AgentSessionRow): AgentSession {
     retiredAt: row.retired_at,
     taskId: row.task_id,
     workProjectId: row.work_project_id,
+    nameWord: row.name_word,
+    ...(row.role_line === null || row.role_line === undefined ? {} : { roleLine: row.role_line }),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+interface PaneConversationRow {
+  pane_id: string;
+  project_id: string;
+  kind: "claude" | "codex";
+  name_word: string;
+  title: string;
+  role_line: string | null;
+  status: PaneConversation["status"];
+  activity_state: PaneConversation["activity"];
+  waiting: number;
+  created_at: string;
+  updated_at: string;
+}
+
+function paneConversationFromRow(row: PaneConversationRow): PaneConversation {
+  return {
+    paneId: row.pane_id,
+    projectId: row.project_id,
+    kind: row.kind,
+    nameWord: row.name_word,
+    title: row.title,
+    roleLine: row.role_line,
+    status: row.status,
+    activity: row.activity_state,
+    waitingMessages: row.waiting,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+interface PaneMessageRow {
+  id: string;
+  pane_id: string;
+  from_name: string;
+  from_agent_session_id: string | null;
+  from_pane_id: string | null;
+  text: string;
+  status: PaneMessage["status"];
+  created_at: string;
+  decided_at: string | null;
+}
+
+function paneMessageFromRow(row: PaneMessageRow): PaneMessage {
+  return {
+    id: row.id,
+    paneId: row.pane_id,
+    fromName: row.from_name,
+    fromAgentSessionId: row.from_agent_session_id,
+    fromPaneId: row.from_pane_id,
+    text: row.text,
+    status: row.status,
+    createdAt: row.created_at,
+    decidedAt: row.decided_at,
+  };
+}
+
+interface HandoverRow {
+  id: string;
+  pane_id: string;
+  kind: "ask" | "say";
+  project_id: string | null;
+  agent_session_id: string | null;
+  text: string;
+  status: "pending" | "sent" | "dropped";
+  instruction_id: string | null;
+  created_at: string;
+  decided_at: string | null;
+}
+
+function handoverFromRow(row: HandoverRow): PaneHandover {
+  return {
+    id: row.id,
+    paneId: row.pane_id,
+    kind: row.kind,
+    projectId: row.project_id,
+    agentSessionId: row.agent_session_id,
+    text: row.text,
+    status: row.status,
+    instructionId: row.instruction_id,
+    createdAt: row.created_at,
+    decidedAt: row.decided_at,
+  };
+}
+
+interface DraftRow {
+  id: string;
+  work_project_id: string;
+  project_id: string;
+  seq: number;
+  ref: string;
+  commit_sha: string;
+  head_sha: string | null;
+  picture: "taken" | "none";
+  agent_session_id: string | null;
+  starred_at: string | null;
+  created_at: string;
+  label: string | null;
+}
+
+function draftFromRow(row: DraftRow): WorkDraft {
+  return {
+    id: row.id,
+    workProjectId: row.work_project_id,
+    projectId: row.project_id,
+    seq: row.seq,
+    ref: row.ref,
+    commit: row.commit_sha,
+    head: row.head_sha,
+    picture: row.picture,
+    agentSessionId: row.agent_session_id,
+    label: row.label,
+    starredAt: row.starred_at,
+    createdAt: row.created_at,
+  };
+}
+
+interface PreviewRow {
+  work_project_id: string;
+  project_id: string;
+  port: number;
+  command: string;
+  path: string;
+  process_id: string | null;
+  commit_sha: string | null;
+  started_at: string | null;
+  stopped_at: string | null;
+  updated_at: string;
+}
+
+function previewFromRow(row: PreviewRow): WorkPreview {
+  return {
+    workProjectId: row.work_project_id,
+    projectId: row.project_id,
+    port: row.port,
+    command: row.command,
+    path: row.path,
+    processId: row.process_id,
+    commit: row.commit_sha,
+    startedAt: row.started_at,
+    stoppedAt: row.stopped_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+interface JobMessageRow {
+  id: string;
+  goal_instruction_id: string;
+  author_agent_session_id: string;
+  text: string;
+  created_at: string;
+}
+
+function jobMessageFromRow(row: JobMessageRow): JobMessage {
+  return {
+    id: row.id,
+    goalId: row.goal_instruction_id,
+    authorAgentSessionId: row.author_agent_session_id,
+    text: row.text,
+    createdAt: row.created_at,
+  };
+}
+
+interface ReceiptRow {
+  instruction_id: string;
+  agent_session_id: string;
+  delivered_at: string | null;
+  read_at: string | null;
 }
 
 interface SharedProcessRow {
@@ -1816,6 +2599,7 @@ interface HandoffRow {
   resolution_json: string | null;
   job_goal_id: string | null;
   round: number;
+  draft_id: string | null;
   created_at: string;
   updated_at: string | null;
   resolved_at: string | null;
@@ -1838,6 +2622,7 @@ function handoffFromRow(row: HandoffRow): Handoff {
         : HandoffResolutionSchema.parse(JSON.parse(row.resolution_json)),
     jobGoalId: row.job_goal_id,
     round: row.round,
+    draftId: row.draft_id,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     resolvedAt: row.resolved_at,

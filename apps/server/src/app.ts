@@ -46,7 +46,8 @@ import {
   UpdatePaneViewStateRequestSchema,
 } from "@naru/contracts";
 import { OpenPreviewRequestSchema } from "@naru/contracts";
-import type { OpenPreviewResponse, Project } from "@naru/contracts";
+import type { Project } from "@naru/contracts";
+import type { OpenPreviewResult } from "@naru/contracts/previews/v1";
 import Fastify, { LogController, type FastifyInstance, type FastifyRequest } from "fastify";
 import { z, ZodError } from "zod";
 import { normalizeClientIp, type AppConfig, type AppManagedConfig } from "./config.js";
@@ -66,6 +67,7 @@ import {
   PreviewRequestAuthenticator,
   PreviewSlots,
   parsePreviewAddress,
+  previewRefusesFraming,
   relayPreviewHttp,
   relayPreviewWebSocket,
   systemLocalAddresses,
@@ -75,9 +77,16 @@ import { GitMetadataAdapter } from "./git-metadata.js";
 import { LeaseManager, type LeaseOwner } from "./lease.js";
 import { AgentPlatformError, type AgentPlatformCore } from "./agent-platform/core.js";
 import {
+  registerRoomRoutes,
+  type RoomRuntime,
+  type RoomWorkspace,
+} from "./agent-platform/room-routes.js";
+import {
   registerAgentPlatformRoutes,
   type AgentRuntimeControl,
   type SharedProcessControl,
+  type WorkPreviewControl,
+  type WorkDraftPictures,
 } from "./agent-platform/http-routes.js";
 import { JobLifecycle, type JobLifecycleOptions } from "./agent-runtime/jobs.js";
 import { OPEN_PANE_CONTROL, type PaneControlPolicy } from "./agent-runtime/shared-processes.js";
@@ -168,6 +177,14 @@ export interface AppDependencies {
   sharedProcesses?: SharedProcessControl;
   /** Removes merged worktrees when the person completes a job (AP-D036). */
   agentWorktrees?: JobLifecycleOptions["worktrees"];
+  /** Work places' previews on their fixed ports (AP-D073). */
+  workPreviews?: WorkPreviewControl;
+  /** Work places' drafts' pictures (AP-D078). */
+  workDrafts?: WorkDraftPictures;
+  /** Calling agents into rooms (AP-D089). */
+  roomRuntime?: RoomRuntime;
+  /** Rooms' changes and documents (AP-D092). */
+  roomWorkspace?: RoomWorkspace;
   /** Which Panes a person's controller device should control; agent-run Panes wait for a hold. */
   paneControlPolicy?: PaneControlPolicy;
   /** IPv4 addresses of this computer, for deciding what a browser Pane may show (AP-D054). */
@@ -588,7 +605,7 @@ export async function buildApp(
   });
 
   // A browser Pane asks for a preview slot before it frames a server on this computer (AP-D054).
-  app.post("/api/previews", (request) => {
+  app.post("/api/previews", async (request) => {
     requireUnsafeRequest(request, config, sessions);
     const input = OpenPreviewRequestSchema.parse(request.body);
     if (previewRelay === undefined) {
@@ -599,10 +616,15 @@ export async function buildApp(
       );
     }
     const parsed = parsePreviewAddress(input.url, previewRelay.policy);
-    const response: OpenPreviewResponse = {
-      ...previewRelay.slots.open(parsed.target),
+    const slot = previewRelay.slots.open(parsed.target);
+    // A server that refuses every frame shows a blank "blocked" page there; the screen says why
+    // and opens it in a new tab instead (AP-D085).
+    const refused = await previewRefusesFraming(parsed.target, parsed.path);
+    const response: OpenPreviewResult = {
+      ...slot,
       path: parsed.path,
       url: parsed.url,
+      ...(refused ? { framing: "refused" as const } : {}),
     };
     return response;
   });
@@ -741,7 +763,32 @@ export async function buildApp(
         ...(dependencies.agentWorktrees === undefined
           ? {}
           : { worktrees: dependencies.agentWorktrees }),
+        ...(dependencies.workPreviews === undefined ? {} : { previews: dependencies.workPreviews }),
       }),
+      dependencies.workPreviews,
+      dependencies.workDrafts,
+    );
+    registerRoomRoutes(
+      app,
+      dependencies.agentPlatform,
+      {
+        requireSession: (request) => {
+          requireSession(request, sessions);
+        },
+        requireUnsafeRequest: (request) => {
+          requireUnsafeRequest(request, config, sessions);
+        },
+        requireSurfaceController: (request) => requireSurfaceController(request, leases),
+      },
+      {
+        ...(dependencies.roomRuntime === undefined ? {} : { runtime: dependencies.roomRuntime }),
+        ...(dependencies.sharedProcesses === undefined
+          ? {}
+          : { processes: dependencies.sharedProcesses }),
+        ...(dependencies.roomWorkspace === undefined
+          ? {}
+          : { workspace: dependencies.roomWorkspace }),
+      },
     );
   }
 
@@ -777,7 +824,7 @@ export async function buildApp(
     const project = await projectCatalog.connect(id, validated.realPath);
     const workspace = dependencies.repository.getWorkspace(project.id);
     for (const pane of workspace.panes) {
-      if (pane.kind === "codex" || pane.kind === "claude") {
+      if (pane.kind === "codex" || pane.kind === "claude" || pane.kind === "antigravity") {
         await startPaneWithPersistedFailure(dependencies.supervisor, pane.id, observability);
       }
     }
@@ -795,7 +842,7 @@ export async function buildApp(
     );
     const workspace = dependencies.repository.getWorkspace(project.id);
     for (const pane of workspace.panes) {
-      if (pane.kind === "codex" || pane.kind === "claude") {
+      if (pane.kind === "codex" || pane.kind === "claude" || pane.kind === "antigravity") {
         await startPaneWithPersistedFailure(dependencies.supervisor, pane.id, observability);
       }
     }
@@ -918,6 +965,13 @@ export async function buildApp(
         "Claude Code 실행 파일이 Host에 설정되지 않았습니다.",
       );
     }
+    if (
+      input.kind === "antigravity" &&
+      config.sessionRuntime?.owner === "durable-host" &&
+      config.antigravityExecutable === undefined
+    ) {
+      throw antigravityExecutableMissing();
+    }
   };
 
   app.post("/api/projects/:id/panes", async (request, reply) => {
@@ -928,7 +982,12 @@ export async function buildApp(
     const input = CreatePaneRequestSchema.parse(request.body);
     await assertNewPaneUsable(project, input);
     const pane = dependencies.repository.createPane(id, input);
-    if (pane.kind === "terminal" || pane.kind === "codex" || pane.kind === "claude") {
+    if (
+      pane.kind === "terminal" ||
+      pane.kind === "codex" ||
+      pane.kind === "claude" ||
+      pane.kind === "antigravity"
+    ) {
       await startPaneWithPersistedFailure(dependencies.supervisor, pane.id, observability);
     }
     return reply.code(201).send(dependencies.repository.getWorkspace(id));
@@ -970,7 +1029,12 @@ export async function buildApp(
     const input = CreateWorkspaceViewPaneRequestSchema.parse(request.body);
     await assertNewPaneUsable(project, input);
     const pane = dependencies.repository.createWorkspaceViewPane(id, viewId, input);
-    if (pane.kind === "terminal" || pane.kind === "codex" || pane.kind === "claude") {
+    if (
+      pane.kind === "terminal" ||
+      pane.kind === "codex" ||
+      pane.kind === "claude" ||
+      pane.kind === "antigravity"
+    ) {
       await startPaneWithPersistedFailure(dependencies.supervisor, pane.id, observability);
     }
     return reply.code(201).send(dependencies.repository.getWorkspace(id));
@@ -1012,6 +1076,13 @@ export async function buildApp(
         "Claude Code 실행 파일이 Host에 설정되지 않았습니다.",
       );
     }
+    if (
+      pane.kind === "antigravity" &&
+      config.sessionRuntime?.owner === "durable-host" &&
+      config.antigravityExecutable === undefined
+    ) {
+      throw antigravityExecutableMissing();
+    }
     await requireUsableProject(pane.projectId, dependencies);
     await dependencies.supervisor.restart(id);
     return dependencies.repository.getPaneContext(id)?.pane;
@@ -1049,6 +1120,30 @@ export async function buildApp(
     }
     await requireUsableProject(pane.projectId, dependencies);
     await dependencies.supervisor.startNewClaude(id);
+    return dependencies.repository.getPaneContext(id)?.pane;
+  });
+
+  app.post("/api/panes/:id/new-antigravity", async (request) => {
+    requireUnsafeRequest(request, config, sessions);
+    requireSurfaceController(request, leases);
+    const { id } = IdParamsSchema.parse(request.params);
+    const pane = dependencies.repository.getPaneContext(id)?.pane;
+    if (!pane) throw new AppError("PANE_MISSING", 404, "Pane을 찾을 수 없습니다.");
+    if (pane.kind !== "antigravity") {
+      throw new AppError(
+        "REQUEST_INVALID",
+        400,
+        "Antigravity Pane에서만 새 대화를 시작할 수 있습니다.",
+      );
+    }
+    if (
+      config.sessionRuntime?.owner === "durable-host" &&
+      config.antigravityExecutable === undefined
+    ) {
+      throw antigravityExecutableMissing();
+    }
+    await requireUsableProject(pane.projectId, dependencies);
+    await dependencies.supervisor.startNewAntigravity(id);
     return dependencies.repository.getPaneContext(id)?.pane;
   });
 
@@ -1393,17 +1488,27 @@ export async function buildApp(
         });
       });
       // A Pane changed hands (an agent hold started or ended): follow the policy if we control.
-      const stopFollowingPaneControl = paneControl.onChange((paneId) => {
+      // 끼어들기 was pressed on the controller device, so after a takeover it takes the Pane even
+      // from another holder; otherwise it only takes a Pane that is free (AP-D086).
+      const stopFollowingPaneControl = paneControl.onChange((paneId, takenOver) => {
         const attachment = attached.get(paneId);
         if (attachment === undefined) return;
+        const mayControl = leases.isController(owner) && paneControl.humanMayControl(paneId);
         void Promise.resolve(
-          dependencies.supervisor.setControlDesired(
-            paneId,
-            leases.isController(owner) && paneControl.humanMayControl(paneId),
-            attachment.cols,
-            attachment.rows,
-            attachment.attachmentKey,
-          ),
+          mayControl && takenOver === true
+            ? dependencies.supervisor.preemptControl(
+                paneId,
+                attachment.cols,
+                attachment.rows,
+                attachment.attachmentKey,
+              )
+            : dependencies.supervisor.setControlDesired(
+                paneId,
+                mayControl,
+                attachment.cols,
+                attachment.rows,
+                attachment.attachmentKey,
+              ),
         ).catch(() => undefined);
       });
       socket.on("close", () => {
@@ -1463,29 +1568,35 @@ export async function buildApp(
             break;
           }
           case "surface.takeover": {
-            if (frame.target !== null) {
-              const attachment = requireAttachedPane(frame.target.paneId);
-              attachment.cols = frame.target.cols;
-              attachment.rows = frame.target.rows;
+            // Taking the surface to this device never takes an agent's Pane from its agent; that
+            // takes 끼어들기 (AP-D005, AP-D086).
+            const target =
+              frame.target !== null && paneControl.humanMayControl(frame.target.paneId)
+                ? frame.target
+                : null;
+            if (target !== null) {
+              const attachment = requireAttachedPane(target.paneId);
+              attachment.cols = target.cols;
+              attachment.rows = target.rows;
               await dependencies.supervisor.preemptControl(
-                frame.target.paneId,
-                frame.target.cols,
-                frame.target.rows,
+                target.paneId,
+                target.cols,
+                target.rows,
                 attachment.attachmentKey,
               );
               if (legacySessionRuntime) {
-                legacyTerminalSizes.set(frame.target.paneId, {
-                  cols: frame.target.cols,
-                  rows: frame.target.rows,
+                legacyTerminalSizes.set(target.paneId, {
+                  cols: target.cols,
+                  rows: target.rows,
                 });
               }
             }
             if (leases.takeover(owner, frame.leaseGeneration) === undefined) {
-              if (frame.target !== null) {
-                const attachment = attached.get(frame.target.paneId);
+              if (target !== null) {
+                const attachment = attached.get(target.paneId);
                 if (attachment !== undefined) {
                   await dependencies.supervisor.releaseControl(
-                    frame.target.paneId,
+                    target.paneId,
                     attachment.attachmentKey,
                   );
                 }
@@ -1502,6 +1613,14 @@ export async function buildApp(
           case "pane.control.preempt": {
             requireSurfaceSocketController(frame.leaseGeneration);
             const attachment = requireAttachedPane(frame.paneId);
+            if (!paneControl.humanMayControl(frame.paneId)) {
+              // Typing into an agent's Pane goes through its hold, so the agent knows (AP-D086).
+              throw new AppError(
+                "AGENT_INVALID_STATE",
+                409,
+                "에이전트가 쓰는 터미널입니다. 끼어들기로 잡은 뒤 입력하세요.",
+              );
+            }
             await dependencies.supervisor.preemptControl(
               frame.paneId,
               frame.cols,
@@ -2150,3 +2269,11 @@ const AGENT_ERROR_STATUS: Record<AgentPlatformError["code"], number> = {
   AGENT_RUNTIME_UNAVAILABLE: 503,
   AGENT_WRITER_REQUIRED: 409,
 };
+
+function antigravityExecutableMissing(): AppError {
+  return new AppError(
+    "ANTIGRAVITY_EXECUTABLE_MISSING",
+    503,
+    "Antigravity 실행 파일이 Host에 설정되지 않았습니다.",
+  );
+}

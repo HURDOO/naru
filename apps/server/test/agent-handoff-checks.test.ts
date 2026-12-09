@@ -8,6 +8,7 @@ import type {
 import { HandoffPayloadSchema } from "@naru/contracts/naru-agent/v1";
 import { AgentPlatformCore, AgentPlatformError } from "../src/agent-platform/core.js";
 import { AGENT_TOOLS, type AgentToolRuntime } from "../src/agent-platform/tools.js";
+import { OrchestratorWakeups, type WakeupBatch } from "../src/agent-platform/wakeups.js";
 import { AgentWorkspace } from "../src/agent-runtime/workspace.js";
 import { NaruRepository } from "../src/database.js";
 
@@ -88,6 +89,13 @@ function fixture() {
   });
   const events: AgentEvent[] = [];
   core.subscribe((event) => events.push(event));
+  /** The person checks a worker's piece once both its reviews passed (AP-D057). */
+  const passReviews = (taskId: string = list.id) => {
+    const reviewer = spawn("reviewer", taskId);
+    for (const kind of ["correctness", "intent"] as const) {
+      core.submitReview(ctx(agent(reviewer)), { taskId, kind, verdict: "pass", findings: "ok" });
+    }
+  };
   return {
     repository,
     core,
@@ -103,6 +111,7 @@ function fixture() {
     worker,
     preview,
     events,
+    passReviews,
   };
 }
 
@@ -132,8 +141,57 @@ function expectCode(action: () => unknown, code: string): void {
 }
 
 describe("check requests (AP-D050)", () => {
+  it("hold a worker's check of its piece until both reviews passed (AP-D057)", () => {
+    const f = fixture();
+    const check = () =>
+      f.core.requestHandoff(f.ctx(agent(f.worker)), {
+        projectId: f.project.id,
+        kind: "manual-test",
+        payload: payload(),
+      });
+    expectCode(check, "AGENT_INVALID_STATE");
+    // Choosing between drafts is a question and goes at once.
+    expect(
+      f.core.requestHandoff(f.ctx(agent(f.worker)), {
+        projectId: f.project.id,
+        kind: "product-decision",
+        payload: payload({
+          reason: "시안 둘 중 고르기",
+          options: [
+            { label: "A", description: "목록형" },
+            { label: "B", description: "카드형" },
+          ],
+        }),
+      }).status,
+    ).toBe("open");
+    const reviewer = f.spawn("reviewer", f.list.id);
+    f.core.submitReview(f.ctx(agent(reviewer)), {
+      taskId: f.list.id,
+      kind: "correctness",
+      verdict: "pass",
+      findings: "ok",
+    });
+    expectCode(check, "AGENT_INVALID_STATE");
+    f.core.submitReview(f.ctx(agent(reviewer)), {
+      taskId: f.list.id,
+      kind: "intent",
+      verdict: "pass",
+      findings: "ok",
+    });
+    expect(check().status).toBe("open");
+    // The orchestrator's checks of the whole job are not held.
+    expect(
+      f.core.requestHandoff(f.ctx(agent(f.orchestrator)), {
+        projectId: f.project.id,
+        kind: "manual-test",
+        payload: payload({ blockingTaskIds: [f.list.id] }),
+      }).status,
+    ).toBe("open");
+  });
+
   it("carry a checklist and attachments, in the job of the worker's task", () => {
     const f = fixture();
+    f.passReviews();
     const attachments: HandoffAttachment[] = [
       { kind: "process", processId: f.preview.id, label: "미리보기 서버" },
       { kind: "file", path: "src/pages/tags.astro" },
@@ -217,6 +275,7 @@ describe("check requests (AP-D050)", () => {
 
   it("goes to its next round only by its own agent while it is open", () => {
     const f = fixture();
+    f.passReviews();
     const handoff = f.core.requestHandoff(f.ctx(agent(f.worker)), {
       projectId: f.project.id,
       kind: "manual-test",
@@ -278,6 +337,7 @@ describe("check request tools (AP-D050)", () => {
 
   it("checks file attachments where the agent works before recording, and updates rounds", async () => {
     const f = fixture();
+    f.passReviews();
     const checked: string[] = [];
     const workspace = new AgentWorkspace({
       core: f.core,
@@ -353,5 +413,173 @@ describe("check request tools (AP-D050)", () => {
     expect(updated.round).toBe(2);
     expect(updated.payload.checklist).toEqual(["정렬", "빈 태그"]);
     expect(updated.payload.attachments).toBeUndefined();
+  });
+});
+
+/** One Naru process's wakeups for an agent; `ready` false is a runtime not connected yet. */
+function wakeupsFor(core: AgentPlatformCore, agentSessionId: string, ready = true) {
+  const batches: WakeupBatch[] = [];
+  const timers: (() => void)[] = [];
+  const wakeups = new OrchestratorWakeups(
+    core,
+    {
+      deliver: (batch) => {
+        batches.push(batch);
+        return Promise.resolve();
+      },
+      ready: () => ready,
+    },
+    {
+      minIntervalMs: 0,
+      now: () => Date.now(),
+      setTimer: (callback) => {
+        timers.push(callback);
+        return { cancel: () => undefined };
+      },
+    },
+  );
+  wakeups.register(agentSessionId);
+  return {
+    wakeups,
+    batches,
+    /** Ends the turn in flight and lets the next one go. */
+    turnEnded: async () => {
+      wakeups.turnCompleted(agentSessionId);
+      await flush();
+    },
+    types: () => batches.flatMap((batch) => batch.events.map((event) => event.type)),
+  };
+}
+
+async function flush(): Promise<void> {
+  for (let index = 0; index < 5; index += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+describe("people's hands (AP-D074)", () => {
+  const terminal = (f: ReturnType<typeof fixture>) =>
+    f.core.requestHandoff(f.ctx(agent(f.worker)), {
+      projectId: f.project.id,
+      kind: "terminal-control",
+      payload: payload({
+        reason: "배포에 비밀번호가 필요합니다",
+        resumeCondition: "입력하면 배포를 이어 갑니다",
+        attachments: [{ kind: "process", processId: f.preview.id }],
+      }),
+    });
+
+  it("gives an orchestrator's request to its project's only open job unless it names one", () => {
+    const f = fixture();
+    const ask = () =>
+      f.core.requestHandoff(f.ctx(agent(f.orchestrator)), {
+        projectId: f.project.id,
+        kind: "security-or-external",
+        payload: payload({ reason: "배포 대시보드에서 승인을 눌러 주세요" }),
+      });
+    expect(ask().jobGoalId).toBe(f.tags.id);
+    // With two open jobs it cannot tell which: it belongs to none until named.
+    const search = f.goal("검색을 고쳐 줘");
+    expect(ask().jobGoalId).toBeNull();
+    expect(
+      f.core.requestHandoff(f.ctx(agent(f.orchestrator)), {
+        projectId: f.project.id,
+        kind: "security-or-external",
+        payload: payload({ reason: "검색 색인 재생성 승인" }),
+        jobGoalId: search.id,
+      }).jobGoalId,
+    ).toBe(search.id);
+  });
+
+  it("wakes the agent whose own process failed or was lost to a restart", async () => {
+    const f = fixture();
+    const own = wakeupsFor(f.core, f.worker);
+    await flush();
+    await own.turnEnded();
+    const before = own.batches.length;
+    // Another agent's process ending, and its own ending normally, are not its to act on.
+    const other = f.spawn("worker");
+    const theirs = f.core.startSharedProcess(f.ctx(agent(other)), {
+      projectId: f.project.id,
+      purpose: "watch",
+      command: "pnpm test --watch",
+      ports: [],
+      keep: "keep",
+    });
+    f.core.updateSharedProcessState(SYSTEM, { processId: theirs.id, status: "failed" });
+    await flush();
+    expect(own.batches).toHaveLength(before);
+    // Its terminal lost to a Host restart wakes it to prepare it again.
+    f.core.updateSharedProcessState(SYSTEM, { processId: f.preview.id, status: "unknown" });
+    await flush();
+    expect(own.batches.slice(before).flatMap((batch) => batch.events.map((e) => e.type))).toEqual([
+      "shared_process.updated",
+    ]);
+    own.wakeups.close();
+  });
+
+  it("records when the answer reached the requesting agent and when it read it (T7)", async () => {
+    const f = fixture();
+    const own = wakeupsFor(f.core, f.worker);
+    await flush();
+    await own.turnEnded();
+    const request = terminal(f);
+    // Read before the answer: nothing to receive yet.
+    f.core.getHandoff(agent(f.worker), request.id);
+    f.core.resolveHandoff(f.ctx(HUMAN), { handoffId: request.id, decision: "입력했습니다" });
+    await flush();
+    expect(own.types()).toContain("handoff.resolved");
+    // Another agent reading it is not the requester receiving it.
+    f.core.getHandoff(agent(f.orchestrator), request.id);
+    let receipts = f.core.getJobConversation(HUMAN, f.tags.id).handoffReceipts;
+    expect(receipts).toEqual([
+      {
+        handoffId: request.id,
+        agentSessionId: f.worker,
+        deliveredAt: expect.any(String) as string,
+        readAt: null,
+      },
+    ]);
+    f.core.getHandoff(agent(f.worker), request.id);
+    receipts = f.core.getJobConversation(HUMAN, f.tags.id).handoffReceipts;
+    expect(receipts[0]!.readAt).toEqual(expect.any(String));
+    own.wakeups.close();
+  });
+
+  it("keeps an answer across restarts and applies it once (T9)", async () => {
+    const f = fixture();
+    // Saved, then Naru restarts before its runtime took the turn.
+    const first = wakeupsFor(f.core, f.worker, false);
+    await flush();
+    const request = terminal(f);
+    f.core.resolveHandoff(f.ctx(HUMAN), { handoffId: request.id, decision: "입력했습니다" });
+    await flush();
+    expect(first.batches).toHaveLength(0);
+    first.wakeups.close();
+
+    // The next Naru delivers it.
+    const second = wakeupsFor(f.core, f.worker);
+    await flush();
+    expect(second.types()).toContain("handoff.resolved");
+    expect(second.batches.at(-1)!.resent).toBeUndefined();
+    const delivered = f.core.getJobConversation(HUMAN, f.tags.id).handoffReceipts[0]!.deliveredAt;
+    expect(delivered).toEqual(expect.any(String));
+    second.wakeups.close();
+
+    // Delivered, then Naru restarts before the turn ended: sent again, marked as sent before.
+    const third = wakeupsFor(f.core, f.worker);
+    await flush();
+    expect(third.types()).toContain("handoff.resolved");
+    expect(third.batches.at(-1)!.resent).toBe(true);
+    expect(f.core.getJobConversation(HUMAN, f.tags.id).handoffReceipts[0]!.deliveredAt).toBe(
+      delivered,
+    );
+    third.wakeups.close();
+
+    // The same answer is not applied twice.
+    expectCode(
+      () => f.core.resolveHandoff(f.ctx(HUMAN), { handoffId: request.id, decision: "다시" }),
+      "AGENT_INVALID_STATE",
+    );
   });
 });

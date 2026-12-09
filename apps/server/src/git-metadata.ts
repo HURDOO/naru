@@ -67,7 +67,16 @@ export type GitProjectInspection =
     };
 
 export interface GitCommandRunner {
-  run(cwd: string, approvedRoot: string, args: readonly string[]): Promise<Buffer>;
+  /**
+   * `environment` adds git variables to Naru's fixed git environment, e.g. a private index for a
+   * draft snapshot (AP-D078). It never replaces the fixed ones.
+   */
+  run(
+    cwd: string,
+    approvedRoot: string,
+    args: readonly string[],
+    environment?: Readonly<Record<string, string>>,
+  ): Promise<Buffer>;
 }
 
 export interface RawGitWorktree {
@@ -331,11 +340,21 @@ export class SystemGitCommandRunner implements GitCommandRunner {
     this.#timeoutMs = timeoutMs;
   }
 
-  run(cwd: string, approvedRoot: string, args: readonly string[]): Promise<Buffer> {
+  run(
+    cwd: string,
+    approvedRoot: string,
+    args: readonly string[],
+    environment: Readonly<Record<string, string>> = {},
+  ): Promise<Buffer> {
+    for (const name of Object.keys(environment)) {
+      if (!ADDED_GIT_ENVIRONMENT.has(name)) {
+        return Promise.reject(new Error(`Naru does not pass ${name} to git.`));
+      }
+    }
     return new Promise((resolve, reject) => {
       const child = spawn(this.#executable, ["--no-pager", ...args], {
         cwd,
-        env: gitEnvironment(approvedRoot),
+        env: { ...environment, ...gitEnvironment(approvedRoot) },
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
       });
@@ -476,6 +495,15 @@ function branchName(reference: string): string {
   }
   return reference.slice(prefix.length);
 }
+
+/** What a caller may add to git's environment: a private index and the draft commit's identity. */
+const ADDED_GIT_ENVIRONMENT: ReadonlySet<string> = new Set([
+  "GIT_INDEX_FILE",
+  "GIT_AUTHOR_NAME",
+  "GIT_AUTHOR_EMAIL",
+  "GIT_COMMITTER_NAME",
+  "GIT_COMMITTER_EMAIL",
+]);
 
 function gitEnvironment(approvedRoot: string): NodeJS.ProcessEnv {
   return {

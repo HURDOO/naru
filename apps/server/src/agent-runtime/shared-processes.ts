@@ -27,11 +27,13 @@ const REACQUIRE_INTERVAL_MS = 250;
 /**
  * Whether a person's controller device should hold Host control of a Pane right now. Panes run by
  * agents (shared processes, managed agent consoles) are observed until a person takes them over
- * (AP-D005), so merely looking at one never takes control away from its agent.
+ * (AP-D005), so merely looking at one never takes control away from its agent. Taking one over
+ * brings its control to the device that did it (AP-D086): `takenOver` says the change is a person
+ * pressing 끼어들기, not a Pane that merely became free.
  */
 export interface PaneControlPolicy {
   humanMayControl(paneId: string): boolean;
-  onChange(listener: (paneId: string) => void): () => void;
+  onChange(listener: (paneId: string, takenOver?: boolean) => void): () => void;
 }
 
 export const OPEN_PANE_CONTROL: PaneControlPolicy = {
@@ -58,7 +60,7 @@ export class SharedProcessRuntime implements PaneControlPolicy {
   readonly #repository: NaruRepository;
   readonly #sessions: () => NaruSessionFacade;
   readonly #watches = new Map<string, Watch>();
-  readonly #listeners = new Set<(paneId: string) => void>();
+  readonly #listeners = new Set<(paneId: string, takenOver?: boolean) => void>();
   readonly #unsubscribe: () => void;
 
   constructor(options: {
@@ -84,14 +86,17 @@ export class SharedProcessRuntime implements PaneControlPolicy {
     return true;
   }
 
-  onChange(listener: (paneId: string) => void): () => void {
+  onChange(listener: (paneId: string, takenOver?: boolean) => void): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
   }
 
-  /** Tells browsers to re-evaluate control of a Pane (e.g. after an agent hold changed). */
-  notifyControlChanged(paneId: string): void {
-    for (const listener of this.#listeners) listener(paneId);
+  /**
+   * Tells browsers to re-evaluate control of a Pane (e.g. after an agent hold changed). After a
+   * takeover the person's controller device takes the Pane even if something else still holds it.
+   */
+  notifyControlChanged(paneId: string, takenOver = false): void {
+    for (const listener of this.#listeners) listener(paneId, takenOver);
   }
 
   // Agent operations -------------------------------------------------------------------------------
@@ -217,7 +222,7 @@ export class SharedProcessRuntime implements PaneControlPolicy {
           // Not the controller any more; the person's browser can take control either way.
         }
       }
-      if (process.paneId !== null) this.notifyControlChanged(process.paneId);
+      if (process.paneId !== null) this.notifyControlChanged(process.paneId, true);
       return process;
     }
     if (process.paneId !== null) this.notifyControlChanged(process.paneId);

@@ -68,8 +68,13 @@ describe("workspace views migration (v21, AP-D031)", () => {
           .prepare("SELECT * FROM panes ORDER BY id")
           .all()
           .map((row) => {
-            const { custom_title: customTitle, ...rest } = row as Record<string, unknown>;
+            const {
+              custom_title: customTitle,
+              antigravity_session_id: antigravity,
+              ...rest
+            } = row as Record<string, unknown>;
             expect(customTitle).toBeNull();
+            expect(antigravity).toBeNull();
             return rest;
           }),
       ).toEqual(panesBefore);

@@ -10,10 +10,42 @@ import type { CodexAgentPaneLaunchResolver, PaneLaunchCommand } from "../../laun
 import type { NaruSessionFacade } from "../../session-facade.js";
 import type { CodexRunnerPlan } from "../channel-protocol.js";
 import type { NodeCommand } from "../claude/agent-panes.js";
-import { orchestrationGuidance } from "../orchestration-skill.js";
+import { managedAgentIdentity, orchestrationGuidance } from "../orchestration-skill.js";
 import type { RunnerEnvironment, RunnerLauncher } from "../supervisor.js";
 
 const SYSTEM = { kind: "system" } as const;
+
+/**
+ * Codex's arguments for a role (AP-D089): an orchestrator runs read-only and never asks for
+ * approval, so a write it tries fails instead of stopping for the person (why AP-D023 kept the
+ * person's mode for workers).
+ */
+export function roleCodexArguments(role: AgentRole, args: readonly string[]): string[] {
+  const next = [...args];
+  if (role !== "project-orchestrator" && role !== "main-orchestrator") return next;
+  const set = (flag: string, value: string) => {
+    const at = next.indexOf(flag);
+    if (at >= 0 && at + 1 < next.length) next[at + 1] = value;
+    else next.push(flag, value);
+  };
+  set("--sandbox", "read-only");
+  set("--ask-for-approval", "never");
+  return next;
+}
+
+/**
+ * Naru's MCP server as a role's thread gets it (AP-D089). With approval "never", Codex refuses an
+ * MCP call that would ask ("requires approval, but approval policy is never"), so an orchestrator's
+ * Naru tools are approved up front; they are capability-gated by Naru, as for Claude, where Naru's
+ * tools never ask. Workers keep the person's own approval flow.
+ */
+export function roleMcpServer(
+  role: AgentRole,
+  server: Record<string, unknown>,
+): Record<string, unknown> {
+  if (role !== "project-orchestrator" && role !== "main-orchestrator") return server;
+  return { ...server, default_tools_approval_mode: "approve" };
+}
 
 /**
  * Model per role, always explicit (AP-D011). Validation runs use Astra with the codex-main profile's
@@ -99,7 +131,7 @@ export class CodexAgentPanes implements CodexAgentPaneLaunchResolver, RunnerLaun
     // The relay resumes Naru's thread itself; the profile never carries a resume here.
     return {
       file: base.codexExecutable,
-      args: [...base.profileArgs],
+      args: roleCodexArguments(agent.role, base.profileArgs),
       environment: base.environment,
       launcherEnvironment,
     };
@@ -114,19 +146,18 @@ export class CodexAgentPanes implements CodexAgentPaneLaunchResolver, RunnerLaun
       resumeRef: agent.runtimeSessionRef,
       model: (this.#config.models ?? CODEX_AGENT_MODELS)[agent.role],
       mcpServers: {
-        naru: {
+        naru: roleMcpServer(agent.role, {
           command: this.#config.node.file,
           args: [...this.#config.node.args, this.#config.entries.mcp],
           env: {
             [NARU_AGENT_SOCKET_ENV]: this.#config.agentSocketPath,
             [NARU_AGENT_CAPABILITY_ENV]: capability,
           },
-        },
+        }),
       },
       instructions: orchestrationGuidance(
         agent.role,
-        `You are a Naru-managed ${agent.role} agent (${nativeSessionName(agent.id)}). Your naru MCP ` +
-          "tools act as you; Naru checks every call against your role and project.",
+        managedAgentIdentity(agent, nativeSessionName(agent.id)),
       ),
     };
   }

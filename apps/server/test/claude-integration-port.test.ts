@@ -12,8 +12,11 @@ import { NaruRepository } from "../src/database.js";
 import type { DurableHostConfig } from "../src/durable-session-host-client.js";
 import type { PaneLaunchResolver } from "../src/launch-profiles.js";
 import {
+  ANTIGRAVITY_INTEGRATION_SPEC,
+  CLAUDE_INTEGRATION_SPEC,
+  type HookedAgentIntegrationSpec,
+  NaruAntigravityIntegration,
   NaruClaudeIntegration,
-  NARU_CLAUDE_INTEGRATION_POLICY_REF,
 } from "../src/integrations/claude/port.js";
 
 const CREDENTIAL = "naru-claude-fixture-credential-0123456789abcdef";
@@ -170,6 +173,68 @@ describe("Naru-owned Claude Host integration", () => {
     }
   });
 
+  it("binds an Antigravity runtime and follows its resumed conversation", () => {
+    const fixture = integrationFixture("antigravity");
+    try {
+      expect(fixture.integration.descriptor("binding")).toEqual({
+        kind: "antigravity",
+        config: { policyRef: "naru-antigravity-v0", bindingId: "binding" },
+      });
+      const bindingId = randomUUID();
+      const pending = fixture.repository.preparePaneSessionOperation(
+        fixture.paneId,
+        "create",
+        null,
+        bindingId,
+      );
+      const session = sessionView();
+      // A Claude-signed bootstrap for the same binding cannot launch or report for this Pane.
+      expect(() =>
+        fixture.integration.launch(fixture.bootstrap(bindingId, session, CLAUDE_INTEGRATION_SPEC)),
+      ).toThrow(/binding mismatch/);
+      const bootstrap = fixture.bootstrap(bindingId, session);
+      expect(fixture.integration.launch(bootstrap)).toEqual({
+        executable: "/fixture/claude",
+        args: ["--settings", "fixture"],
+      });
+      const conversation = "88888888-8888-4888-8888-888888888888";
+      // `agy --conversation` reports no SessionStart; the first turn arrives before binding.
+      expect(
+        fixture.integration.acceptHook(bootstrap, {
+          type: "turn-start",
+          sessionId: conversation,
+          cwd: "/safe/project",
+        }),
+      ).toBe(true);
+      fixture.repository.completePaneSessionOperation(
+        fixture.paneId,
+        "create",
+        pending.operationKey as string,
+        session,
+      );
+      fixture.integration.bindRuntime(fixture.paneId, session);
+      const pane = () => fixture.repository.getPaneContext(fixture.paneId)?.pane;
+      expect(pane()?.antigravitySessionId).toBe(conversation);
+      expect(pane()?.activity.state).toBe("running");
+      expect(
+        fixture.integration.acceptHook(bootstrap, {
+          type: "turn-completed",
+          sessionId: conversation,
+          cwd: "/safe/project",
+        }),
+      ).toBe(true);
+      expect(pane()?.activity.state).toBe("completed");
+      expect(
+        fixture.integration.acceptHook(
+          fixture.bootstrap(bindingId, session, CLAUDE_INTEGRATION_SPEC),
+          { type: "turn-start", sessionId: conversation, cwd: "/safe/project" },
+        ),
+      ).toBe(false);
+    } finally {
+      fixture.repository.close();
+    }
+  });
+
   it("retains a Host runtime across Naru integration reinitialization", () => {
     const fixture = integrationFixture();
     try {
@@ -225,7 +290,7 @@ describe("Naru-owned Claude Host integration", () => {
   });
 });
 
-function integrationFixture() {
+function integrationFixture(kind: "claude" | "antigravity" = "claude") {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "naru-claude-port-")));
   const credentialDirectory = join(root, "credentials");
   mkdirSync(credentialDirectory, { mode: 0o700 });
@@ -237,10 +302,18 @@ function integrationFixture() {
     defaultAgentPaneKind: "claude",
   });
   const project = repository.createProject("/safe/project", "project");
-  const pane = repository
-    .getWorkspace(project.id)
-    .panes.find((candidate) => candidate.kind === "claude");
-  if (pane === undefined) throw new Error("Fixture Claude Pane is missing.");
+  const workspace = repository.getWorkspace(project.id);
+  const pane =
+    kind === "claude"
+      ? workspace.panes.find((candidate) => candidate.kind === "claude")
+      : repository.createPane(project.id, {
+          kind: "antigravity",
+          workspaceVersion: workspace.version,
+          targetPaneId: workspace.activePaneId,
+          direction: "horizontal",
+        });
+  if (pane === undefined) throw new Error("Fixture agent Pane is missing.");
+  const spec = kind === "claude" ? CLAUDE_INTEGRATION_SPEC : ANTIGRAVITY_INTEGRATION_SPEC;
   const config: DurableHostConfig = {
     owner: "durable-host",
     socketPath: "/safe/host.sock",
@@ -249,7 +322,7 @@ function integrationFixture() {
     subject: "local-owner",
     callerTtlMs: 60_000,
     idempotencyTtlMs: 30_000,
-    profileIds: ["claude-code"],
+    profileIds: [spec.profileId],
     roots: [{ rootId: "safe", path: "/safe" }],
   };
   const launchProfiles = {
@@ -259,14 +332,21 @@ function integrationFixture() {
       environment: {},
     }),
   } satisfies PaneLaunchResolver;
-  const integration = new NaruClaudeIntegration(repository, config, launchProfiles, () => 1_000);
+  const integration =
+    kind === "claude"
+      ? new NaruClaudeIntegration(repository, config, launchProfiles, () => 1_000)
+      : new NaruAntigravityIntegration(repository, config, launchProfiles, () => 1_000);
   return {
     repository,
     paneId: pane.id,
     config,
     launchProfiles,
     integration,
-    bootstrap: (bindingId: string, session: SessionView) =>
+    bootstrap: (
+      bindingId: string,
+      session: SessionView,
+      signed: HookedAgentIntegrationSpec = spec,
+    ) =>
       createIntegrationBootstrap(
         {
           version: 0,
@@ -274,11 +354,11 @@ function integrationFixture() {
           subject: config.subject,
           sessionId: session.sessionId,
           runtimeId: session.runtimeId as string,
-          profileId: "claude-code",
+          profileId: signed.profileId,
           cwd: { rootId: "safe", relativePath: "project" },
           integration: {
-            kind: "claude",
-            config: { policyRef: NARU_CLAUDE_INTEGRATION_POLICY_REF, bindingId },
+            kind: signed.kind,
+            config: { policyRef: signed.policyRef, bindingId },
           },
           issuedAtMs: 1_000,
         },

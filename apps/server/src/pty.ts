@@ -140,7 +140,8 @@ export class PtySupervisor {
     if (
       context.pane.kind !== "terminal" &&
       context.pane.kind !== "codex" &&
-      context.pane.kind !== "claude"
+      context.pane.kind !== "claude" &&
+      context.pane.kind !== "antigravity"
     ) {
       throw new AppError("REQUEST_INVALID", 400, "읽기 전용 Pane은 PTY를 시작하지 않습니다.");
     }
@@ -153,7 +154,7 @@ export class PtySupervisor {
     let codexSessionHookRegistration: CodexSessionHookRegistration | null = null;
     let claudeHookRegistration: CodexSessionHookRegistration | null = null;
     try {
-      launchCommand = this.launchProfiles.resolve(context);
+      launchCommand = this.launchProfiles.resolve(context, "launch");
       if (context.pane.kind === "codex" && this.codexSessionHooks !== undefined) {
         codexSessionHookRegistration = this.codexSessionHooks.register({
           paneId,
@@ -176,8 +177,14 @@ export class PtySupervisor {
           },
         };
       }
-      if (context.pane.kind === "claude" && this.codexSessionHooks?.registerClaude !== undefined) {
-        claudeHookRegistration = this.codexSessionHooks.registerClaude({
+      const registerAgentHook =
+        context.pane.kind === "claude"
+          ? this.codexSessionHooks?.registerClaude?.bind(this.codexSessionHooks)
+          : context.pane.kind === "antigravity"
+            ? this.codexSessionHooks?.registerAntigravity?.bind(this.codexSessionHooks)
+            : undefined;
+      if (registerAgentHook !== undefined) {
+        claudeHookRegistration = registerAgentHook({
           paneId,
           runtimeId,
           cwd: context.projectPath,
@@ -252,7 +259,9 @@ export class PtySupervisor {
           ? "Codex CLI 프로세스를 시작하지 못했습니다."
           : context.pane.kind === "claude"
             ? "Claude Code 프로세스를 시작하지 못했습니다."
-            : "터미널 프로세스를 시작하지 못했습니다.",
+            : context.pane.kind === "antigravity"
+              ? "Antigravity 프로세스를 시작하지 못했습니다."
+              : "터미널 프로세스를 시작하지 못했습니다.",
       );
     }
 
@@ -279,12 +288,14 @@ export class PtySupervisor {
             })
           : null,
       claudeSemantics:
-        context.pane.kind === "claude" && claudeHookRegistration !== null
+        (context.pane.kind === "claude" || context.pane.kind === "antigravity") &&
+        claudeHookRegistration !== null
           ? new ClaudeActivitySemantics({
               repository: this.repository,
               paneId,
               runtimeId,
               emitActivity: (change) => this.#emitActivity(change),
+              paneKind: context.pane.kind,
             })
           : null,
       codexSessionHookRegistration,
@@ -551,6 +562,18 @@ export class PtySupervisor {
     this.start(paneId);
   }
 
+  startNewAntigravity(paneId: string): void {
+    if (this.#runtimes.has(paneId)) {
+      throw new AppError(
+        "REQUEST_INVALID",
+        409,
+        "실행 중인 Antigravity Pane에서는 새 대화를 시작할 수 없습니다.",
+      );
+    }
+    this.repository.clearAntigravitySession(paneId);
+    this.start(paneId);
+  }
+
   stop(paneId: string): void {
     const runtime = this.#runtimes.get(paneId);
     if (!runtime) return;
@@ -705,7 +728,10 @@ function ensurePtyHelperExecutable(): void {
   ptyHelperChecked = true;
 }
 
-function normalizeLaunchError(error: unknown, kind: "terminal" | "codex" | "claude"): AppError {
+function normalizeLaunchError(
+  error: unknown,
+  kind: "terminal" | "codex" | "claude" | "antigravity",
+): AppError {
   if (error instanceof AppError) return error;
   return new AppError(
     "PTY_SPAWN_FAILED",
@@ -714,7 +740,9 @@ function normalizeLaunchError(error: unknown, kind: "terminal" | "codex" | "clau
       ? "Codex CLI 실행 준비에 실패했습니다."
       : kind === "claude"
         ? "Claude Code 실행 준비에 실패했습니다."
-        : "터미널 실행 준비에 실패했습니다.",
+        : kind === "antigravity"
+          ? "Antigravity 실행 준비에 실패했습니다."
+          : "터미널 실행 준비에 실패했습니다.",
   );
 }
 

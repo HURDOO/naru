@@ -79,6 +79,12 @@ import type { WorkspaceViewMode } from "./workspace-view";
 import { MainNav, type MainView } from "./MainNav";
 import type { PaneOwner } from "./workspace-model";
 import {
+  browserStorage,
+  readScreenChoice,
+  writeScreenChoice,
+  type ScreenChoice,
+} from "./next-choice";
+import {
   readSelection,
   resolveSelection,
   writeSelection,
@@ -106,6 +112,11 @@ const WorkspaceScreen = lazy(async () => {
   const module = await import("./WorkspaceScreen");
   return { default: module.WorkspaceScreen };
 });
+
+/** The new screen (시안 C), chosen per device while it is tried out; it loads only when chosen. */
+const NextApp = lazy(() => import("./NextApp"));
+/** The stream and rooms (시안 D, AP-D092), chosen the same way. */
+const StreamApp = lazy(() => import("./StreamApp"));
 
 type SidebarFocusTarget = "close" | "project-form" | "selected-action";
 
@@ -208,6 +219,13 @@ export default function App(): React.JSX.Element {
     setMainViewState(view);
   }, []);
   const [agentsAvailable, setAgentsAvailable] = useState(false);
+  const [screenChoice, setScreenChoiceState] = useState<ScreenChoice>(() =>
+    readScreenChoice(window.location.search, browserStorage()),
+  );
+  const setScreenChoice = useCallback((choice: ScreenChoice): void => {
+    setScreenChoiceState(choice);
+    writeScreenChoice(choice, browserStorage());
+  }, []);
   /** What waits for the person across projects, for the top bar on either view. */
   const [agentWaiting, setAgentWaiting] = useState(0);
   /** Agents and their Panes, for owner marks in the workspace list (AP-D029). */
@@ -864,7 +882,11 @@ export default function App(): React.JSX.Element {
     if (!(await flushWorkspace())) return;
     try {
       updatePane(
-        await (pane.kind === "claude" ? api.startNewClaude(pane.id) : api.startNewCodex(pane.id)),
+        await (pane.kind === "claude"
+          ? api.startNewClaude(pane.id)
+          : pane.kind === "antigravity"
+            ? api.startNewAntigravity(pane.id)
+            : api.startNewCodex(pane.id)),
       );
       await loadWorkspace(selectedProjectId);
       focusPaneSoon(pane.id);
@@ -1264,6 +1286,69 @@ export default function App(): React.JSX.Element {
     return <LoginScreen api={api} notice={signedOutNotice} onSignedIn={signedIn} />;
   }
 
+  if (screenChoice === "d" && agentsAvailable && selectedProject) {
+    return (
+      <div
+        className="app-shell"
+        data-connection-state={connectionStatus.state}
+        data-surface-role={connectionStatus.surfaceRole ?? "none"}
+      >
+        <Suspense
+          fallback={
+            <div className="inline-loading">
+              <span /> 줄기를 여는 중…
+            </div>
+          }
+        >
+          <StreamApp
+            api={api}
+            projects={projects}
+            currentProjectId={selectedProject.id}
+            mutationAllowed={mutationAllowed}
+            onTakeControl={() => connection?.takeControl(workspace?.activePaneId ?? undefined)}
+            terminal={{ connection, connectionStatus, screenReaderMode }}
+            onOpenPane={(paneId, projectId) => {
+              setScreenChoice("old");
+              void openAgentPane(paneId, projectId);
+            }}
+            onLeave={() => setScreenChoice("old")}
+            onOpenNext={() => setScreenChoice("next")}
+          />
+        </Suspense>
+      </div>
+    );
+  }
+  if (screenChoice === "next" && agentsAvailable && selectedProject) {
+    return (
+      <div
+        className="app-shell"
+        data-connection-state={connectionStatus.state}
+        data-surface-role={connectionStatus.surfaceRole ?? "none"}
+      >
+        <Suspense
+          fallback={
+            <div className="inline-loading">
+              <span /> 새 화면을 여는 중…
+            </div>
+          }
+        >
+          <NextApp
+            api={api}
+            projects={projects}
+            currentProjectId={selectedProject.id}
+            mutationAllowed={mutationAllowed}
+            onTakeControl={() => connection?.takeControl(workspace?.activePaneId ?? undefined)}
+            onOpenPane={(paneId, projectId) => {
+              setScreenChoice("old");
+              void openAgentPane(paneId, projectId);
+            }}
+            onLeave={() => setScreenChoice("old")}
+          />
+        </Suspense>
+      </div>
+    );
+  }
+
   return (
     <div
       className="app-shell"
@@ -1311,6 +1396,26 @@ export default function App(): React.JSX.Element {
               waiting={agentWaiting}
               onChange={navigate}
             />
+          )}
+          {newWorkspaceUi && selectedProject && (
+            <button
+              className="quiet-button next-screen-button"
+              type="button"
+              title="새 화면(시안)으로 바꿉니다. 왼쪽 아래에서 언제든 돌아올 수 있습니다."
+              onClick={() => setScreenChoice("next")}
+            >
+              새 화면
+            </button>
+          )}
+          {newWorkspaceUi && selectedProject && (
+            <button
+              className="quiet-button next-screen-button"
+              type="button"
+              title="줄기와 방 화면(시안 D)으로 바꿉니다. 왼쪽 아래에서 언제든 돌아올 수 있습니다."
+              onClick={() => setScreenChoice("d")}
+            >
+              줄기 화면
+            </button>
           )}
           <ConnectionBadge snapshot={connectionStatus} />
           <div className="desktop-topbar-actions">
@@ -3414,6 +3519,7 @@ function PaneTabs({
               {pane.title}
               {(pane.kind === "codex" ||
                 pane.kind === "claude" ||
+                pane.kind === "antigravity" ||
                 pane.activity.state === "failed") && (
                 <ActivityStatus state={pane.activity.state} context={`${pane.title} 작업 상태`} />
               )}
@@ -3454,6 +3560,8 @@ function paneKindIcon(kind: PaneKind): string {
       return "✦";
     case "claude":
       return "◆";
+    case "antigravity":
+      return "▲";
     case "terminal":
       return ">_";
     case "files":
@@ -3685,6 +3793,8 @@ function createPaneRequest(
     case "codex":
       return { kind, ...base };
     case "claude":
+      return { kind, ...base };
+    case "antigravity":
       return { kind, ...base };
     case "files":
       return { kind, ...base, ...(selectedDocumentPath ? { selectedDocumentPath } : {}) };

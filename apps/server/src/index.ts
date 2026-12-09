@@ -18,11 +18,17 @@ import { DurableHostSessionFacade } from "./durable-session-facade.js";
 import { UdsDurableSessionLifecycleClient } from "./durable-session-host-client.js";
 import { UdsDurableSessionStreamPort } from "./durable-session-stream-port.js";
 import { NaruCodexIntegration } from "./integrations/codex/port.js";
-import { NaruClaudeIntegration } from "./integrations/claude/port.js";
+import { NaruAntigravityIntegration, NaruClaudeIntegration } from "./integrations/claude/port.js";
 import { CodexIntegrationServer } from "./integrations/codex/server.js";
 import { AgentPlatformCore } from "./agent-platform/core.js";
-import { AgentSocketServer } from "./agent-platform/agent-socket.js";
+import {
+  AgentSocketServer,
+  NARU_AGENT_CAPABILITY_ENV,
+  NARU_AGENT_SOCKET_ENV,
+  NARU_AGENT_TOOLSET_ENV,
+} from "./agent-platform/agent-socket.js";
 import { OrchestratorWakeups } from "./agent-platform/wakeups.js";
+import { AntigravityAgentPanes } from "./agent-runtime/antigravity/agent-panes.js";
 import { ClaudeAgentPanes } from "./agent-runtime/claude/agent-panes.js";
 import { CodexAgentPanes } from "./agent-runtime/codex/agent-panes.js";
 import { RuntimeLaunchers } from "./agent-runtime/agent-launchers.js";
@@ -39,6 +45,9 @@ import { ProjectDocumentReader } from "./project-documents.js";
 import { ProjectFileService } from "./project-files.js";
 import { HoldMonitor } from "./agent-runtime/hold-monitor.js";
 import { JobReportMonitor } from "./agent-platform/job-reports.js";
+import { OutsideChangeWatch } from "./agent-runtime/outside-changes.js";
+import { WorkPreviews } from "./agent-runtime/previews.js";
+import { ChromeDraftCamera, WorkDrafts } from "./agent-runtime/drafts.js";
 import { StallMonitor } from "./agent-platform/stalls.js";
 import { JobWorkspaceSync } from "./agent-runtime/job-workspaces.js";
 import { answersHttp, privateIPv4, reachOf, tailnetIPv4 } from "./agent-runtime/lan-address.js";
@@ -109,25 +118,85 @@ const codexAgentPanes =
         },
       })
     : undefined;
+// Managed Antigravity workers (AP-D094) run under the Host's `antigravity` profile, which exists
+// only where the instance names its agy (D026).
+let resolveAntigravity: (() => string) | undefined;
+const antigravityAgentPanes =
+  agentPlatform !== undefined &&
+  agentSocket !== undefined &&
+  sessionRuntime.owner === "durable-host" &&
+  config.antigravityExecutable !== undefined
+    ? new AntigravityAgentPanes({
+        config: {
+          node: agentProcessEntries(config.environment === "production").node,
+          entries: {
+            runner: agentProcessEntries(config.environment === "production").antigravityRunner,
+            mcp: agentProcessEntries(config.environment === "production").entries.mcp,
+          },
+          agentSocketPath: agentSocket.socketPath,
+          antigravityExecutable: () => {
+            if (resolveAntigravity === undefined) throw new Error("Pane launches are not ready.");
+            return resolveAntigravity();
+          },
+        },
+        core: agentPlatform,
+        repository,
+        sessions: () => supervisor,
+        runnerEnvironment: (agentSessionId) => {
+          if (managedAgents === undefined) throw new Error("Managed agents are not running.");
+          return managedAgents.runnerEnvironment(agentSessionId);
+        },
+      })
+    : undefined;
 if (sessionRuntime.owner === "durable-host") {
   const launchProfiles = new LaunchProfileRegistry({
     ...(config.codexExecutable === undefined ? {} : { codexExecutable: config.codexExecutable }),
     ...(config.claudeExecutable === undefined ? {} : { claudeExecutable: config.claudeExecutable }),
+    ...(config.antigravityExecutable === undefined
+      ? {}
+      : { antigravityExecutable: config.antigravityExecutable }),
     codexSessionHookCommand: CODEX_SESSION_HOOK_COMMAND,
     claudeActivityHookCommand: CLAUDE_ACTIVITY_HOOK_COMMAND,
     ...(agentPanes === undefined ? {} : { agentPanes }),
     ...(codexAgentPanes === undefined ? {} : { codexAgentPanes }),
+    ...(antigravityAgentPanes === undefined ? {} : { antigravityAgentPanes }),
+    // Naru's three tools in the person's own Claude and Codex Panes (AP-D075).
+    ...(agentPlatform === undefined || agentSocket === undefined
+      ? {}
+      : {
+          personPaneTools: (paneId: string) => {
+            const { node, entries } = agentProcessEntries(config.environment === "production");
+            return {
+              command: node.file,
+              args: [...node.args, entries.mcp],
+              env: {
+                [NARU_AGENT_SOCKET_ENV]: agentSocket.socketPath,
+                [NARU_AGENT_CAPABILITY_ENV]: agentPlatform.issuePaneCapability(
+                  { kind: "system" },
+                  paneId,
+                ),
+                [NARU_AGENT_TOOLSET_ENV]: "pane",
+              },
+            };
+          },
+        }),
   });
+  resolveAntigravity = () => launchProfiles.antigravityExecutable();
   const codexIntegration = new NaruCodexIntegration(repository, sessionRuntime, launchProfiles);
   const claudeIntegration =
     config.claudeExecutable === undefined
       ? undefined
       : new NaruClaudeIntegration(repository, sessionRuntime, launchProfiles);
+  const antigravityIntegration =
+    config.antigravityExecutable === undefined
+      ? undefined
+      : new NaruAntigravityIntegration(repository, sessionRuntime, launchProfiles);
   const codexIntegrationServer = new CodexIntegrationServer(config.dataDir, codexIntegration, {
     ...(config.codexIntegrationSocketPath === undefined
       ? {}
       : { socketPath: config.codexIntegrationSocketPath }),
     ...(claudeIntegration === undefined ? {} : { claudeIntegration }),
+    ...(antigravityIntegration === undefined ? {} : { antigravityIntegration }),
   });
   await codexIntegrationServer.start();
   const durableSupervisor = new DurableHostSessionFacade(
@@ -139,6 +208,7 @@ if (sessionRuntime.owner === "durable-host") {
     codexIntegration,
     codexIntegrationServer,
     claudeIntegration,
+    antigravityIntegration,
   );
   try {
     await durableSupervisor.reconcile();
@@ -163,11 +233,18 @@ if (sessionRuntime.owner === "durable-host") {
       config.environment === "production"
         ? fileURLToPath(new URL("./claude-activity-hook-cli.js", import.meta.url))
         : fileURLToPath(new URL("../src/claude-activity-hook-cli.ts", import.meta.url)),
+    antigravityEntrypoint:
+      config.environment === "production"
+        ? fileURLToPath(new URL("./antigravity-hook-cli.js", import.meta.url))
+        : fileURLToPath(new URL("../src/antigravity-hook-cli.ts", import.meta.url)),
   });
   await hookServer.start();
   const launchProfiles = new LaunchProfileRegistry({
     ...(config.codexExecutable === undefined ? {} : { codexExecutable: config.codexExecutable }),
     ...(config.claudeExecutable === undefined ? {} : { claudeExecutable: config.claudeExecutable }),
+    ...(config.antigravityExecutable === undefined
+      ? {}
+      : { antigravityExecutable: config.antigravityExecutable }),
     codexSessionHookCommand: CODEX_SESSION_HOOK_COMMAND,
     claudeActivityHookCommand: CLAUDE_ACTIVITY_HOOK_COMMAND,
   });
@@ -179,6 +256,7 @@ if (agentPlatform !== undefined && (agentPanes !== undefined || codexAgentPanes 
   const launchers = new RuntimeLaunchers(agentPlatform, {
     ...(agentPanes === undefined ? {} : { claude: agentPanes }),
     ...(codexAgentPanes === undefined ? {} : { codex: codexAgentPanes }),
+    ...(antigravityAgentPanes === undefined ? {} : { antigravity: antigravityAgentPanes }),
   });
   managedAgents = new ManagedAgentSupervisor({
     core: agentPlatform,
@@ -224,9 +302,52 @@ const agentWorkspace =
           if (kind === "docs") await new ProjectDocumentReader().read(projectPath, relativePath);
           else await new ProjectFileService().read(projectPath, relativePath, true);
         },
+        // A room's documents and new files read under the person's file policy (AP-D088).
+        readText: async (projectPath, relativePath) =>
+          (await new ProjectFileService().read(projectPath, relativePath)).source,
+      });
+// Each work place's preview on its own fixed port (AP-D073).
+const workPreviews =
+  agentPlatform === undefined || sharedProcesses === undefined
+    ? undefined
+    : new WorkPreviews({
+        core: agentPlatform,
+        processes: sharedProcesses,
+        project: (projectId) => {
+          const project = repository.getProject(projectId);
+          const root = project === undefined ? undefined : pathPolicy.approvedRootFor(project.path);
+          return project === undefined || root === undefined
+            ? undefined
+            : { name: project.name, path: project.path, root };
+        },
+        git: new SystemGitCommandRunner(undefined, AGENT_GIT_TIMEOUT_MS),
+        network: {
+          privateAddress: () => privateIPv4(),
+          tailnetAddress: () => tailnetIPv4(),
+          answers: (url) => answersHttp(url, 1_500),
+        },
+      });
+// Each work place's drafts at hidden refs, with a picture of its preview (AP-D078).
+const workDrafts =
+  agentPlatform === undefined || workPreviews === undefined
+    ? undefined
+    : new WorkDrafts({
+        core: agentPlatform,
+        git: new SystemGitCommandRunner(undefined, AGENT_GIT_TIMEOUT_MS),
+        project: (projectId) => {
+          const project = repository.getProject(projectId);
+          const root = project === undefined ? undefined : pathPolicy.approvedRootFor(project.path);
+          return project === undefined || root === undefined
+            ? undefined
+            : { path: project.path, root };
+        },
+        directory: join(config.dataDir, "drafts"),
+        camera: new ChromeDraftCamera(),
       });
 agentSocket?.useRuntime({
   ...(sharedProcesses === undefined ? {} : { processes: sharedProcesses }),
+  ...(workPreviews === undefined ? {} : { previews: workPreviews }),
+  ...(workDrafts === undefined ? {} : { drafts: workDrafts }),
   ...(managedAgents === undefined
     ? {}
     : {
@@ -234,6 +355,7 @@ agentSocket?.useRuntime({
           spawn: (context, input) => managedAgents.spawn(context, input),
           interrupt: (actor, agentSessionId) =>
             managedAgents.interruptByAgent(actor, agentSessionId),
+          call: (context, input) => managedAgents.callIntoRoom(context, input),
         },
       }),
   ...(agentWorkspace === undefined ? {} : { workspace: agentWorkspace }),
@@ -313,6 +435,53 @@ const jobReports =
         },
       });
 jobReports?.start();
+// A project that changes outside its agents' turns tells its orchestrator (AP-D071).
+const outsideChanges =
+  agentPlatform === undefined || managedAgents === undefined
+    ? undefined
+    : new OutsideChangeWatch({
+        core: agentPlatform,
+        git: new SystemGitCommandRunner(undefined, AGENT_GIT_TIMEOUT_MS),
+        checkouts: () => {
+          const projectIds = agentPlatform.listOpenJobProjectIds({ kind: "system" });
+          const naruWorktrees = new Set(repository.agentPlatform.listWorktreeProjectIds());
+          const targets = repository.listStoredProjectTargets();
+          return projectIds.flatMap((projectId) => {
+            const project = targets.find((target) => target.id === projectId);
+            if (project === undefined) return [];
+            // The project's checkout and the worktrees a person made of it; Naru's own are a job's.
+            return targets
+              .filter(
+                (target) => target.groupId === project.groupId && !naruWorktrees.has(target.id),
+              )
+              .flatMap((target) => {
+                const root = pathPolicy.approvedRootFor(target.path);
+                return root === undefined
+                  ? []
+                  : [{ projectId, checkoutProjectId: target.id, path: target.path, root }];
+              });
+          });
+        },
+        agentWorking: (checkoutProjectId) => {
+          const recent = Date.now() - 60_000;
+          return agentPlatform
+            .listAgentSessions({ kind: "system" }, checkoutProjectId)
+            .filter((agent) => !agent.workProjectId)
+            .some((agent) => {
+              try {
+                if (managedAgents.runtimeState(agent.id).turnActive) return true;
+              } catch {
+                // An agent without a runtime state now is judged by its last report.
+              }
+              return Date.parse(agent.updatedAt) > recent;
+            });
+        },
+      });
+outsideChanges?.start();
+// A preview of a project with open jobs that ended starts again on its port (AP-D073).
+workPreviews?.start();
+// An agent's turn that changed a place with a preview stacks a draft (AP-D078).
+workDrafts?.start();
 // Each open job keeps a workspace of its agents and processes (AP-D049).
 const jobWorkspaces =
   agentPlatform === undefined
@@ -335,6 +504,9 @@ const closeAgents = async (): Promise<void> => {
   holdMonitor?.close();
   stallMonitor?.close();
   jobReports?.close();
+  outsideChanges?.close();
+  workPreviews?.close();
+  workDrafts?.close();
   sharedProcesses?.close();
   wakeups?.close();
   managedAgents?.close();
@@ -353,8 +525,14 @@ try {
     pathPolicy,
     supervisor,
     ...(agentPlatform === undefined ? {} : { agentPlatform }),
-    ...(managedAgents === undefined ? {} : { agentRuntime: managedAgents }),
-    ...(agentWorkspace === undefined ? {} : { agentWorktrees: agentWorkspace }),
+    ...(managedAgents === undefined
+      ? {}
+      : { agentRuntime: managedAgents, roomRuntime: managedAgents }),
+    ...(agentWorkspace === undefined
+      ? {}
+      : { agentWorktrees: agentWorkspace, roomWorkspace: agentWorkspace }),
+    ...(workPreviews === undefined ? {} : { workPreviews }),
+    ...(workDrafts === undefined ? {} : { workDrafts }),
     ...(sharedProcesses === undefined
       ? {}
       : { sharedProcesses, paneControlPolicy: sharedProcesses }),
@@ -423,6 +601,7 @@ function agentProcessEntries(production: boolean) {
       hook: entry("agent-hook-cli"),
       mcp: entry("agent-mcp-cli"),
     },
+    antigravityRunner: entry("antigravity-agent-runner"),
   };
 }
 

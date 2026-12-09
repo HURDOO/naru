@@ -37,7 +37,10 @@ function fakeSdk(options: { crashAfterTurns?: number } = {}) {
     query({ prompt, options: queryOptions }) {
       calls.options = queryOptions;
       const canUseTool = queryOptions.canUseTool as ClaudeCanUseTool;
-      const sessionId = (queryOptions.resume as string | undefined) ?? "session-fixture-1";
+      const sessionId =
+        (queryOptions.resume as string | undefined) ??
+        (queryOptions.sessionId as string | undefined) ??
+        "session-fixture-1";
       async function* run(): AsyncGenerator<ClaudeSdkMessage> {
         // Like the real SDK: a resumed conversation is named before any prompt, `init` after.
         if (queryOptions.resume !== undefined) {
@@ -201,6 +204,27 @@ describe("Claude SDK runner", () => {
       "session-resumed",
     );
     await expect(resumableRef(saved(0), null)).resolves.toBeNull();
+  });
+
+  it("starts anew under the name Naru knows and confirms it before any turn (AP-T30)", async () => {
+    const { port, calls } = fakeSdk();
+    // Nothing of "session-empty" was saved, so it is not resumed but started under that name.
+    const runner = new ClaudeRunner(port, {
+      ...PLAN,
+      resumeRef: null,
+      newSessionId: "session-empty",
+    });
+    const events: AgentRuntimeEvent[] = [];
+    runner.onEvent((event) => events.push(event));
+    runner.start();
+    expect(events).toEqual([{ type: "conversation-ready", runtimeSessionRef: "session-empty" }]);
+    expect(calls.options).toMatchObject({ sessionId: "session-empty" });
+    expect(calls.options?.resume).toBeUndefined();
+    expect(runner.runtimeSessionRef).toBe("session-empty");
+    runner.sendTurn("first");
+    await until(events, (event) => event.type === "turn-ended");
+    expect(events.filter((event) => event.type === "conversation-ready")).toHaveLength(1);
+    await runner.stop();
   });
 
   it("holds a tool call for a Naru approval and reports failures and interrupts honestly", async () => {

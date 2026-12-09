@@ -29,6 +29,8 @@ export function paneView(
     if (agent.launchMode === "tui") return "tui";
     return chosen === "console" ? "console" : "chat";
   }
+  // Antigravity runs only as a runner (AP-D094): its Pane is the runner's console.
+  if (agent.runtime === "antigravity") return chosen === "console" ? "console" : "chat";
   return chosen === "tui" ? "tui" : "chat";
 }
 

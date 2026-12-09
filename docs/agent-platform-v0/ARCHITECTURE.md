@@ -486,3 +486,221 @@ AP-T17의 목록·상세 카드 화면을 Figma 시안 v1 구조로 바꿨다. �
   - 받은함 항목 `job`("완료 확인")은 의도 계약 다음, 맨 뒤다.
   - 완료 확인·결과·다시 열기 창은 `JobSheets.tsx`다. `AgentApp`이 열 때의 일을 붙잡아 두므로, 완료해 받은함에서
     빠져도 결과 창이 남는다.
+
+### 6.6.5 맡긴 일의 대화와 대화 이름 (AP-T27 1단계, AP-D058, AP-D069, AP-D070)
+
+- 입구: 관제실 입력창(`ControlRoom.tsx`의 `Ask`)은 프로젝트를 하나 고르고 project 범위 사람 지시를 만든다. 그
+  프로젝트에 오케스트레이터가 없으면 먼저 만들고, 꺼져 있으면 다시 실행한다. 보내면 그 일의 대화가 열린다.
+  `POST /api/agent/agents`는 `main-orchestrator`를 403 `AGENT_ROLE_DENIED`로 거절한다.
+- 일과 말:
+  - 일은 지금처럼 사람의 목표 지시다(`agent_jobs`, AP-D036). project 범위 목표는 보낸 순간부터 `listJobs`에 나온다.
+  - 그 일의 사람 말은 목표, 라운드를 연 지시(`job.reopened`·`job.follow_up`의 `correlationId`), 그 밖의 답장이다.
+    store `listGoalWork`가 셋째를 `replies`로 나누고, `AgentJob.replies`로 보인다.
+  - 답장: Core `replyInJob`(`POST /api/agent/jobs/:id/reply`)이 `originUserInstructionId`가 목표인 사람 지시를
+    만든다. 라운드는 그대로다. 완료한 일에는 거절한다(다시 열기를 쓴다).
+- 에이전트의 말: DB v28 `agent_job_messages`. MCP `post_job_message`(`job_id`는 목표나 그 일의 사람 말)가 Core
+  `postJobMessage`를 부른다. 명령 `job.message`는 프로젝트 오케스트레이터에게만 있고, 그 일이 닿는 프로젝트의
+  오케스트레이터만 쓴다. 이벤트 `job.message`는 아무도 깨우지 않는다.
+- 받았음: DB v28 `agent_instruction_receipts`(지시, 에이전트, `delivered_at`, `read_at`). 둘 다 처음 시각만 남는다.
+  - 전달됨: `OrchestratorWakeups`가 `instruction.created`가 든 깨우기를 runtime이 받아들인 뒤 기록한다.
+  - 읽음: `getInstructionsInForce`(`get_applicable_user_instructions`)와 `getDelegatedWork`가 에이전트에게
+    돌려준 지시를 기록한다.
+  - 멈춘 일: `StallMonitor`가 열린 작업이 있는 프로젝트에 더해, 지난 하루 동안의 사람 말을 프로젝트 오케스트레이터가
+    읽지 않은 프로젝트를 본다(`listProjectsWithUnreadWords`). 원인은 `not-read`이고 작업 원인보다 앞선다.
+- 대화 보기: `GET /api/agent/jobs/:id/conversation`(Core `getJobConversation`)이 일, 사람 말, 메시지, 그 일의
+  질문·확인과 결과 보고, 수신 기록, 지금 받는 오케스트레이터, 나온 에이전트(정리된 것 포함)를 준다.
+- 작업자의 말(2단계): `postJobMessage`는 오케스트레이터에게는 그 일이 닿는 프로젝트를, 다른 역할에는 그 일의
+  작업·위임에 묶였는지(`#jobAgentIds`)를 본다. `#jobGoalOf`는 위임도 그 목표로 바꾼다. `requestHandoff`의
+  `#requireReviewedPiece`가 작업자·전문가의 `manual-test`를 자기 작업의 두 리뷰가 통과할 때까지 거절한다.
+  - web: `conversationItems`가 질문·확인(`handoff`)과 보고(`report`)를 끼워 넣는다. 열린 질문은 받은함의
+    `InboxCard`를 그대로 쓰고, 보고의 결정은 선택지 버튼으로 바로 답한다.
+  - web: `JobConversation.tsx`(관제실 위의 화면 `job`, 3초마다 다시 읽음). 순서와 수신 표시는 `job-conversation.ts`의
+    `conversationItems`·`awaiting`이 정한다. 맡긴 일 카드의 [대화]와 관제실 입력창이 연다. 에이전트 Pane 안의 관제실
+    context에는 `openConversation`이 없다.
+- 대화 이름(AP-D070):
+  - `agent_sessions.name_word`. 정리되지 않은 에이전트끼리 unique(부분 index `agent_sessions_live_name_word`).
+  - 목록과 고르기는 `agent-names.ts`다. 등록할 때 store `freeNameWord`가 정하고, 다시 연 일로 돌아온 에이전트는 그
+    사이 단어를 다른 에이전트가 쓰면 새 단어를 받는다(`unretireAgentSession`). v28이 기존 에이전트에 단어를 준다.
+  - MCP는 `delegate`·`create_task`·`update_task`·`start_run`·`interrupt_agent`의 에이전트 자리에 id, 단어, 전체
+    이름을 받는다(Core `resolveAgentReference`, 자기 프로젝트 안에서만). 지침 첫 줄이 에이전트에게 자기 단어를
+    알린다(`managedAgentIdentity`).
+  - web `agentIdentity`: 이름은 `프로젝트-단어`, 역할은 `role`로 따로 보인다. 단어가 없는 이전 에이전트는 역할과
+    번호다.
+- 사람이 바꾼 것(AP-T28, AP-D071): `agent-runtime/outside-changes.ts`의 `OutsideChangeWatch`.
+  - 보는 곳: Core `listOpenJobProjectIds`의 프로젝트마다 같은 project group의 checkout(`agent_worktrees`에 있는 것은
+    뺀다). git은 `SystemGitCommandRunner`로 승인된 root 안에서 HEAD, 브랜치, `status --porcelain`만 읽는다.
+  - 알리기: 처음 본 것은 기준이다. 달라진 것이 다음 번에도 같으면 Core `recordOutsideChange`(Naru만)가
+    `project.changed_outside`를 남긴다. 그 checkout의 에이전트(작업 위치가 그 checkout인 것)가 차례 중이거나 1분
+    안에 상태를 보고했으면 기준만 바꾼다.
+  - 대화: `getJobConversation`의 `outsideChanges`(그 일의 프로젝트, 목표 이후). web은 `outside` 항목으로 보인다.
+
+### 6.6.6 작업 자리의 미리보기 (AP-T29, AP-D062, AP-D073)
+
+- 기록: DB v29 `agent_previews`(작업 자리 하나에 한 줄. 포트는 unique, 프로젝트가 지워지면 함께 지워진다). Core
+  `recordPreviewStarted`(포트를 바꾸지 못한다, 이벤트 `preview.started`)와 `recordPreviewStopped`(사람이나 Naru만,
+  `preview.stopped`). 두 이벤트는 아무도 깨우지 않는다. 권한은 그 프로젝트의 `process.start`다.
+- 실행: `agent-runtime/previews.ts`의 `WorkPreviews`.
+  - 포트는 처음 띄울 때 43100\~43299에서 기록에 없고 bind할 수 있는 것을 정한다. 다시 띄울 때는 앞의 것을 끄고
+    포트가 풀리기를 잠깐 기다린 뒤 같은 포트로 띄운다.
+  - bind할 수 있다는 것은 모든 주소(`0.0.0.0`)와 내부망 주소에 각각 bind된다는 뜻이다(`portFree(port, 내부망 주소)`).
+    Gateway의 Browser Pane 중계(AP-D054, `NARU_PREVIEW_ORIGINS`)가 내부망 주소의 같은 포트를 잡고 있으면 와일드카드
+    bind는 되지만, 폰은 미리보기 대신 그 중계에 닿는다(AP-T33 2단계에서 찾음).
+  - 프로세스는 `SharedProcessRuntime.start`로 Naru(system)가 `keep: "keep"`로 띄운다. 프로젝트에 기록하고, worktree면
+    `cd '<자리>' || exit 1; `를 앞에 붙인다. 명령은 `export PORT=… HOST=0.0.0.0; <명령>; exit`다.
+  - 띄울 때 그 자리의 HEAD(`git rev-parse --verify HEAD`)를 남긴다. 보일 때마다 지금 HEAD와 함께 준다.
+  - 상태는 공유 프로세스 상태와 `http://127.0.0.1:<포트><경로>`의 응답(1.5초)으로 정한다.
+  - `keep()`이 30초마다 열린 일이 있는 프로젝트의 끝난 미리보기를 다시 띄운다. 띄운 지 60초 안에 끝나기를 세 번
+    되풀이하면 멈춘다(메모리에만 센다. 재시작하면 다시 센다). 멈출 때 Core `recordPreviewFailed`(Naru만)가
+    `preview.failed`를 남겨 오케스트레이터를 깨운다. Naru가 띄운 프로세스(`agentSessionId`가 없는 것,
+    `isNaruProcess`)의 `shared_process.updated`는 깨우지 않는다.
+  - Naru가 다시 시작하면 Host session이 없는 프로세스는 `unknown`이 되고, 다음 `keep()`이 같은 포트로 띄운다.
+  - `JobLifecycle.complete`는 병합한 worktree를 지우기 전에 `endWorkPlace`로 그 미리보기를 끄고 끔으로 남긴다.
+- MCP: `start_preview`(`project_id`가 없으면 에이전트의 작업 자리, `command`, `path`)와 `list_previews`(자기
+  프로젝트). 지침은 사람이 확인할 것과 결과 보고의 확인할 곳을 `start_preview`로 띄우게 한다.
+- HTTP: `GET /api/agent/previews`, `POST /api/agent/previews/:id/restart`·`/stop`(사람, 제어권 필요).
+- web: `WorkPreviews.tsx`의 `WorkPreviewList`가 맡긴 일의 대화 위쪽에 그 일의 프로젝트 미리보기를 보인다(5초마다 다시
+  읽음). 문구와 낡음 판단은 `work-previews.ts`다. [여기서 보기]는 결과 화면과 같은 `PreviewFrame`(AP-D054)이다.
+
+### 6.6.7 사람 차례 (AP-T30, AP-D065, AP-D074)
+
+- 무엇: 받은함 항목 중 도구 승인과 `terminal-control`·`security-or-external`·`manual-test` 요청이다. web
+  `human-turns.ts`의 `humanTurns`가 고르고 순서를 정한다(승인 먼저, 그다음 오래된 요청). 따로 저장하지 않는다.
+- 보이는 곳: `HumanTurns.tsx`의 `HumanTurnList`. 관제실 맨 위(전체)와 맡긴 일의 대화(그 일의 `jobGoalId`만).
+  한 줄은 할 일(요청의 첫 줄), 기다리는 에이전트, 기다린 시간, "다음:"(`resumeCondition`), [터미널 열기]·[열기]다.
+- 끊긴 터미널: 요청의 `process` 첨부가 `starting`·`running`이 아니면 그 줄이 "터미널이 끊겼습니다"를 보인다. Core
+  `eventConcernsAgent`는 자기 프로세스의 `shared_process.updated`가 `failed`·`unknown`일 때 그 에이전트를 깨운다.
+  지침은 다시 준비해 `update_handoff`로 같은 요청의 다음 차수를 보내게 한다.
+- 오케스트레이터의 요청: `#handoffJob`은 `job_goal_id`가 없으면 그 프로젝트에 열린 일이 하나뿐일 때 그 일을 준다.
+- 답의 수신(T7): DB v30 `agent_handoff_receipts`. 전달됨은 `OrchestratorWakeups`가 `handoff.resolved`가 든 깨우기를
+  runtime이 받은 뒤 Core `recordHandoffDeliveries`(Naru만, 요청한 에이전트의 것만)로 남긴다. 읽음은 요청한 에이전트의
+  `getHandoff`(`get_handoff_status`)가 답한 요청에 남긴다. 둘 다 처음 시각만 남는다. `getJobConversation`의
+  `handoffReceipts`로 보이고, web은 대화의 "내 답" 아래에 보인다.
+- 재시작(T9): 요청·답은 DB에 있다. 깨우기는 runtime이 받은 뒤에만 `sent` cursor를, 차례가 끝난 뒤에만 cursor를
+  넘긴다. 그래서 저장 직후 재시작이면 다음 Naru가 전달하고, 전달 직후 재시작이면 `resent`로 다시 보낸다. 닫힌 요청에
+  다시 답하면 `AGENT_INVALID_STATE`다.
+- 재시작 뒤 runner: AP-D042로 다시 띄운 Claude runner는, 다시 열 대화에 저장된 것이 없으면(`resumableRef`) SDK
+  `sessionId`로 같은 id의 새 대화를 시작하고 곧바로 `conversation-ready`를 보낸다. 다른 id는 여전히 실패로 본다.
+
+### 6.6.8 다른 프로젝트에 한 부탁 (AP-T28, AP-D077)
+
+- 부탁: Core `delegate`에서 프로젝트 오케스트레이터가 자기 프로젝트가 아닌 프로젝트 범위를 주면 부탁이다
+  (`#askingAnotherProject`). 권한은 자기 프로젝트로 본다.
+  - 인용한 사람 지시의 일(`#jobGoalOf`)이 자기 프로젝트에 닿아야 한다(`#jobTouches`). 닿지 않으면
+    `AGENT_SCOPE_DENIED`, 완료한 일이면 `AGENT_INVALID_STATE`다.
+  - Naru가 만든 worktree는 거부한다(`AGENT_INVALID_REFERENCE`).
+  - 부탁은 받는 프로젝트 범위의 에이전트 지시라서 그 프로젝트의 lead 오케스트레이터가 받는다. 일의 위임 목록에
+    들어가 그 프로젝트가 그 일에 닿는다. 그래서 받은 오케스트레이터는 `postJobMessage`로 그 일의 대화에 말할 수 있다.
+- 오케스트레이터 띄우기: `ManagedAgentSupervisor`가 에이전트의 `instruction.created`마다 Core
+  `orchestratorNeededFor`(Naru만)를 묻는다. 받는 프로젝트에 정리되지 않은 오케스트레이터가 없으면 부탁한 에이전트의
+  runtime으로 하나 등록하고 띄운다. 같은 프로젝트를 동시에 두 번 띄우지 않는다.
+- 사람의 말: `replyInJob`은 그 일에 닿은 다른 프로젝트의 lead 오케스트레이터 중 이름 단어(전체 이름 포함)를 정확히
+  하나 부르면 그 프로젝트 범위로 남긴다(`#namedJobOrchestrator`). 그 밖에는 일의 프로젝트 범위다. web
+  `namedOrchestrator`가 같은 규칙으로 입력창 안내와 깨울 에이전트를 정한다.
+- 대화: `getJobConversation`의 `requests`(다른 프로젝트 범위의 에이전트 위임)와 `joinedAgentSessionIds`(그 프로젝트들의
+  lead 오케스트레이터). web은 `request` 항목("○○에 부탁")으로 보이고, 기다림 표시를 끝내지 않는다.
+- `list_projects`: 프로젝트 오케스트레이터도 읽는다(이름, id, 개수, 오케스트레이터 여부). Naru의 worktree는 뺀다.
+
+### 6.6.9 시안 판 (AP-T31 1·2단계, AP-D063, AP-D076, AP-D078)
+
+- 기록: DB v31 `agent_drafts`(작업 자리마다 번호 unique, tree는 바뀌지 않은 판을 거르는 데만 쓴다). Core
+  `recordDraft`(Naru만, 이벤트 `draft.created`는 아무도 깨우지 않는다), `listDrafts`·`getDraft`(그 프로젝트의
+  `state.read`), `setDraftStar`(사람만).
+- 쌓기: `agent-runtime/drafts.ts`의 `WorkDrafts`가 Core 이벤트를 듣는다. `agent_session.updated`가 `active`에서
+  `idle`로 바뀌면(차례 끝) 그 에이전트의 작업 자리(`workProjectId ?? projectId`)에 켜진 미리보기가 있을 때 판을
+  쌓는다. 작업 자리마다 한 번에 하나씩 차례로 쌓는다.
+- 스냅샷: `draft-snapshot.ts`의 `snapshotDraft`.
+  - 임시 index(`GIT_INDEX_FILE`, 판 디렉터리 안)에서 `read-tree HEAD`, `add --all`, `write-tree`를 한다.
+  - 마지막 판의 tree와 같으면 멈춘다.
+  - `commit-tree`(Naru 이름, 부모 HEAD)로 commit을 만들고 `update-ref refs/naru/drafts/<자리>/<번호>`에 둔다.
+  - `SystemGitCommandRunner.run`은 덧붙일 환경으로 `GIT_INDEX_FILE`과 작성자·커밋자 이름·주소만 받는다.
+- 사진: `ChromeDraftCamera`가 `playwright-core`로 `/Applications/Google Chrome.app`을 headless로 띄운다(자기 profile).
+  - 3초 뒤 `http://127.0.0.1:<미리보기 포트><경로>`를 1280×800 JPEG로 찍는다.
+  - 파일은 `<dataDir>/drafts/<판 id>.jpg`(600)다.
+  - 찍지 못하면 판의 `picture`가 `none`이다.
+- 경로: `GET /api/agent/drafts?workProjectId=`, `GET /api/agent/drafts/:id/picture`(세션 필요, private cache),
+  `POST /api/agent/drafts/:id/star`(사람, 제어권 필요). MCP `list_drafts`는 번호, ref, commit, 별표, 사진 여부를 준다.
+- web: `DraftStrip.tsx`가 미리보기 줄 아래에 판 사진 줄을 보인다(5초마다 다시 읽음). 하나를 고르면 크게, 둘이면
+  나란히 보이고, 별표를 단다. 맨 끝(최신)에 있을 때만 새 판으로 따라간다. 되돌리기 버튼은 없다(AP-D076).
+- 지침: 에이전트는 사람이 판을 가리키면 그 ref에서 작업 자리 파일을 되살리고 미리보기를 다시 띄운다.
+
+### 6.6.10 사람이 직접 연 Pane의 Naru 도구 (AP-T28 첫째 항목, AP-D071, AP-D075)
+
+- 자격: DB v32 `agent_pane_capabilities`(digest만, Pane이 지워지면 함께 지워짐). Core `issuePaneCapability`(사람·Naru),
+  `authenticatePane`, `revokePaneCapabilities`(Naru). 토큰 모양은 에이전트 자격과 같고 다른 표에 있다.
+- 실행: `LaunchProfileRegistry.resolve(context, "launch")`일 때만 `personPaneTools(paneId)`로 자격을 만든다.
+  `"launch"`는 Claude·Codex 통합 port의 `launch()`와 legacy PTY 실행만 넘기고, 점검(`preflight`)은 넘기지 않는다.
+  - Claude(`claude-code`): `--settings`(Naru 활동 hook + `permissions.allow: ["mcp__naru"]`)와 `--mcp-config`
+    (`naru` stdio 서버)를 더한다. `--strict-mcp-config`는 쓰지 않는다.
+  - Codex(`codex-main`·`codex-quick`): `--config mcp_servers.naru.command/args/env`를 `resume` 앞에 더한다.
+  - MCP 서버의 환경은 `NARU_AGENT_SOCKET`, `NARU_AGENT_CAPABILITY`, `NARU_AGENT_TOOLSET=pane`이다. Claude·Codex 자신의
+    환경에는 자격이 없다.
+- MCP와 socket: `agent-mcp-cli`는 `NARU_AGENT_TOOLSET=pane`이면 `paneToolDefinitions()`만 내놓고 다른 안내를 준다.
+  `AgentSocketServer.handle`은 에이전트 자격이 아니면 Pane 자격을 보고, Pane에는 `PANE_TOOLS`만 실행한다.
+- 도구(`pane-tools.ts`): `ask_project`(프로젝트 이름 또는 id, 글), `talk_to_agent`(이름 단어 또는 전체 이름, 글),
+  `read_results`(맡긴 일 목록과 이 Pane이 넘긴 것, 또는 한 일의 대화와 마지막 결과 보고). 앞의 둘은 Core
+  `proposeHandover`로 넘길 글(DB v32 `agent_pane_handovers`, `pending`)만 만든다.
+- 사람의 결정: `GET /api/agent/handovers`(받는 곳 이름을 붙임), `POST /api/agent/handovers/:id/send`(고친 글,
+  idempotency), `POST /api/agent/handovers/:id/drop`. 보내면 Core `sendHandover`가 원문 사람 지시를 만든다(ask는
+  프로젝트 범위, say는 그 에이전트 범위). route는 ask에 오케스트레이터가 없으면 그 Pane의 runtime으로 등록해 띄우고,
+  꺼진 대상은 다시 띄운다.
+- web: `pane-handovers.tsx`가 3초마다 읽고, `WorkspaceLayout`의 `paneBanner`가 Claude·Codex Pane의 터미널 위에
+  `HandoverBar`를 보인다. 터미널은 그 아래에서 그대로 쓴다.
+
+### 6.6.11 산출물 버전과 대안 비교 (AP-T31 3단계, AP-D067, AP-D079)
+
+- 기록: DB v33이 `agent_handoffs.draft_id`(판이 지워지면 null)와 `agent_drafts.label`을 더한다. 스토어
+  `latestDraft(자리)`, `findDraft(자리, 번호)`.
+- 쌓기: `WorkDrafts`는 세 길로 판을 쌓고, 작업 자리마다 한 줄로 차례를 지킨다.
+  - `take`: 차례 끝. 켜진 미리보기가 있어야 하고, 바뀌지 않았으면 쌓지 않는다(6.6.9).
+  - `version`: 요청의 판. 미리보기가 없어도 쌓고(사진 없음), 바뀌지 않았으면 마지막 판을 준다.
+  - `stack`: 에이전트가 붙인 이름(`label`)으로 쌓는다. 바뀌지 않았으면 마지막 판을 준다.
+- 도구: `request_human_handoff`·`update_handoff`가 Core를 부르기 전에 선택지의 `draft_seq`를 판 id로 바꾸고
+  (`draftIdBySeq`), 요청한 에이전트의 작업 자리를 `version`으로 쌓아 요청의 판으로 넘긴다. 같은 호출이 이미
+  기록됐으면 쌓지 않는다. MCP `stack_draft {label, project_id?}`는 판 번호, ref, 이름, 사진 여부를 준다.
+- Core: `requestHandoff`·`updateHandoff`는 `draftId`와 선택지의 `draftId`가 요청한 에이전트 작업 자리의 판인지
+  본다(`AGENT_INVALID_REFERENCE`). `updateHandoff`에 판이 없으면 앞 차수의 판을 둔다. `resolveHandoff`는
+  `seenDraftId`가 있으면 요청의 판과 그 자리의 마지막 판 중 새것보다 오래된 판인지 보고 `AGENT_REVISION_STALE`(409)로
+  거절한다. 받으면 답에 `seenDraftId`를 남긴다. `handoffDrafts`(사람)는 물은 판, 지금 판, 선택지별 판을 준다.
+- 경로: `GET /api/agent/handoffs/:id/drafts`, `POST /api/agent/handoffs/:id/resolve`의 `seenDraftId`.
+- web: `HandoffDrafts.tsx`의 `HandoffDraftView`가 결정 창에 대안 사진을 나란히(2·3열, 640px 아래는 한 열) 놓는다.
+  사진을 누르면 그 선택지를 고른다. 아래에 "확인할 판: N번"과, 대안으로 보이지 않는 판이면 그 사진을 둔다. 물은
+  판보다 새 판이 있으면 "판이 바뀌었습니다"를 보인다. `handoff-drafts.ts`의 `useHandoffDrafts`가 창이 열린 동안 5초마다
+  다시 읽고, 지금 판을 답과 함께 보낸다. 거절되면 바로 다시 읽는다. `api.resolveHandoff`는 `AGENT_REVISION_STALE`을
+  한국어 문구로 바꾼다.
+- 지침: 요청과 다음 차수에 Naru가 판을 남긴다. 대안은 하나씩 만들어 `stack_draft`로 이름을 붙여 쌓고,
+  `product-decision`의 선택지에 `draft_seq`를 붙인다. 고른 판에서 이어서 만든다.
+
+### 6.6.12 대화 지도 (AP-T32, AP-D064, AP-D080)
+
+- 기록: DB v34.
+  - `agent_sessions.role_line`.
+  - `agent_pane_conversations`(Pane마다 이름 단어 unique, 한 줄 역할, Pane이 지워지면 함께 지워짐).
+  - `agent_pane_messages`(받는 Pane, 보낸 이름과 보낸 쪽, 글, `pending`·`put`·`dropped`).
+- 이름: 스토어 `nameNewPaneConversations`가 관리형 세션이 없는 Claude·Codex Pane 가운데 돈 적 있는 것(running,
+  또는 codex·claude session id)에 이름을 붙인다. `#liveNameWords`는 살아 있는 에이전트와 사람이 연 대화의 단어를
+  함께 본다. 그래서 둘 사이에도 단어가 겹치지 않는다.
+- Core:
+  - `listPaneConversations`(사람)는 이름을 붙인 뒤, Pane의 run 상태·활동·제목과 받을 말 수를 준다.
+  - `listConversations(actor, projectId?)`는 에이전트가 읽는 지도다(이름, 종류, 역할, 한 줄 역할, 작업 자리 이름,
+    상태). `conversationMapForPane`은 Pane 도구용이고 자기 이름을 함께 준다.
+  - `setRoleLine`(사람), `setOwnPaneRoleLine`(Pane 도구).
+  - `talkToPane`(관리형, `message.send`, 받는 Pane의 프로젝트 안, idempotent).
+  - `talkFromPane`(Pane 도구): 단어가 살아 있는 에이전트면 `proposeHandover`, 사람이 연 대화면 Pane 말을 만든다.
+  - `listPendingPaneMessages`, `decidePaneMessage`(사람, 한 번만).
+- 도구: MCP `spawn_agent.role_line`, `list_conversations`, `talk_to_pane`. Pane 도구 `set_my_role`,
+  `list_conversations`, 그리고 사람이 연 대화의 이름도 받는 `talk_to_agent`. Pane 모드 MCP 안내는 `[이름] 글` 모양을
+  알린다.
+- 경로:
+  - `GET /api/agent/conversations`
+  - `PUT /api/agent/sessions/:id/role-line`
+  - `PUT /api/agent/conversations/:paneId/role-line`
+  - `GET /api/agent/pane-messages`
+  - `POST /api/agent/pane-messages/:id/put`, `POST /api/agent/pane-messages/:id/drop`
+  - 쓰기는 모두 제어권이 필요하다.
+- web:
+  - `ConversationMap.tsx`가 관제실의 "대화" 칸이다. 에이전트 줄(`AgentRow`)과 사람이 연 대화 줄(누르면 그 Pane을 연다)
+    아래에, 한 줄 역할(적기·고치기), 작업 자리와 브랜치, 미리보기 주소, 받을 말 수를 둔다.
+  - `conversation-map.ts`가 `/api/agent/conversations`·`/api/agent/previews`를 5초마다,
+    `/api/project-groups`(브랜치)를 30초마다 읽는다.
+  - `HandoverBar.tsx`의 `PaneMessageBar`가 받는 Pane 위에 뜬다. `TerminalPane`의 `banner`는 함수일 수 있고,
+    `PaneInput.put`을 받는다. `put`은 붙여넣기와 같은 제어권 검사 뒤 `terminal.paste`만 하고 Enter는 보내지 않는다.

@@ -21,6 +21,9 @@ program은 Private Ingress v0다.
 - desktop은 split tree를, 좁은 화면은 같은 tree의 한 Pane projection을 사용한다. viewport 변경으로
   Pane이나 PTY를 재시작하지 않는다.
 - Claude Code는 별도 `claude` Pane에서 실행한다. 기존 Codex Pane과 세션 기록은 유지한다.
+- Antigravity CLI(`agy`)는 별도 `antigravity` Pane에서 실행한다. 인증·모델 선택은 agy에 맡기고,
+  Naru는 Pane별 마지막 대화 ID로 `agy --conversation <id>` 재개와 작업 중·완료·취소·실패 상태만
+  제공한다. 입력 필요 상태는 agy hook이 알리지 않으므로 표시하지 않는다(D026).
 - 기본 Codex Pane(`codex-main`)은 모델을 시작 인수로 지정하지 않고 Codex의 설정과 재개 처리를 따른다.
   Quick Codex(`codex-quick`)의 Luna 프로필과 각 프로필의 reasoning·service tier·권한 정책은 유지한다.
 - Standalone Naru에서 Claude Pane의 opt-in lifecycle hook은 기존 Pane activity 상태에

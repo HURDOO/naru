@@ -39,6 +39,11 @@ export interface AgentAppContextValue {
   readonly openJobWorkspace?: (projectId: string, jobGoalId: string) => void;
   /** Opens a job's result to check it (AP-D052); absent where there is no result screen. */
   readonly openResult?: (goalId: string) => void;
+  /**
+   * Opens a job as its conversation (AP-D069): the person's words, its agents' answers. Absent
+   * where there is no conversation screen (an agent Pane in a workspace).
+   */
+  readonly openConversation?: (goalId: string) => void;
 }
 
 export const AgentAppContext = createContext<AgentAppContextValue | null>(null);

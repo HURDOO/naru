@@ -9,11 +9,12 @@ import { PHONE, useMedia } from "./agent-dom";
 import type { AgentJob, NaruApi } from "./api";
 import { ControlRoom } from "./ControlRoom";
 import { FlowView } from "./FlowView";
+import { JobConversation } from "./JobConversation";
 import { JobResult } from "./JobResult";
 import { JobSheet } from "./JobSheets";
 import "./agent-app.css";
 
-type Screen = "control" | "chat" | "flow" | "result";
+type Screen = "control" | "chat" | "flow" | "result" | "job";
 
 const SCREENS: readonly { readonly id: Screen; readonly label: string; readonly icon: IconName }[] =
   [
@@ -22,7 +23,7 @@ const SCREENS: readonly { readonly id: Screen; readonly label: string; readonly 
     { id: "flow", label: "흐름", icon: "flow" },
   ];
 /** Screens that open over the one the top menu chose, until the menu is used again. */
-const OVERLAYS: ReadonlySet<Screen> = new Set(["chat", "result"]);
+const OVERLAYS: ReadonlySet<Screen> = new Set(["chat", "result", "job"]);
 
 interface AgentAppProps {
   readonly api: NaruApi;
@@ -97,6 +98,7 @@ export function AgentApp({
   const controlled = view !== undefined;
   const screen: Screen = controlled && !OVERLAYS.has(ownScreen) ? view : ownScreen;
   const [resultGoalId, setResultGoalId] = useState<string | null>(initialResultGoalId);
+  const [conversationGoalId, setConversationGoalId] = useState<string | null>(null);
   const lastNavigation = useRef(navigation);
   useEffect(() => {
     if (!controlled || lastNavigation.current === navigation) return;
@@ -139,6 +141,11 @@ export function AgentApp({
           setDecisionKey(null);
         },
         openJob: (job, action) => setJobSheet({ job, action }),
+        openConversation: (goalId: string) => {
+          setConversationGoalId(goalId);
+          setScreen("job");
+          setDecisionKey(null);
+        },
         openPane: onOpenPane,
         ...(onOpenJobWorkspace === undefined ? {} : { openJobWorkspace: onOpenJobWorkspace }),
       }),
@@ -244,6 +251,12 @@ export function AgentApp({
               <JobResult
                 key={resultGoalId}
                 goalId={resultGoalId}
+                onBack={() => setScreen(controlled ? (view ?? "control") : "control")}
+              />
+            ) : screen === "job" && conversationGoalId !== null ? (
+              <JobConversation
+                key={conversationGoalId}
+                goalId={conversationGoalId}
                 onBack={() => setScreen(controlled ? (view ?? "control") : "control")}
               />
             ) : (

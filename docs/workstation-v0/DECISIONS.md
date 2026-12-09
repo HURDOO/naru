@@ -216,6 +216,8 @@ remote push 승인으로 해석하지 않는다.
 - 호환성·migration: 필드가 없으면 Gateway config, Naru 환경과 설정 digest가 이전과 같다. 기존 intent와 receipt는
   그대로 읽는다. 이 필드를 아는 CLI와 Gateway(이 변경 이후 artifact)로만 plan·mutation한다. 이전 Gateway는
   `previewPorts`가 있는 config를 거부하므로 Gateway payload를 먼저 올리고 그다음 reconfigure로 port를 연다.
+  미리보기 계약과 verifier는 새 module(`@naru/contracts/workstation-gateway/preview/v1`,
+  `@naru/gateway-verifier/preview`)이라 기존 Gateway 계약과 verifier, Naru·Host payload는 바뀌지 않는다.
 - 재시작 범위(WV0-D014): Gateway registration만 바뀌면 Gateway만, `NARU_PREVIEW_ORIGINS`가 바뀌면 그 instance의
   Naru만 재시작한다. Host는 재시작하지 않는다.
 - 운영 경계: port를 여는 것은 listener 변경이므로 exact plan digest 승인 뒤에만 한다. DNS, certificate, VPN과

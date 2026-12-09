@@ -50,6 +50,7 @@ interface IntentOptions {
   readonly shellExecutable: string;
   readonly codexExecutable: string;
   readonly claudeExecutable?: string;
+  readonly antigravityExecutable?: string;
   readonly appBasePath?: string;
   readonly externalGatewayFile?: string;
   readonly defaultAgentPaneKind?: "codex" | "claude";
@@ -165,6 +166,7 @@ export function parseDistributionArguments(arguments_: readonly string[]): Parse
   let shellExecutable: string | undefined;
   let codexExecutable: string | undefined;
   let claudeExecutable: string | undefined;
+  let antigravityExecutable: string | undefined;
   let appBasePath: string | undefined;
   let externalGatewayFile: string | undefined;
   let defaultAgentPaneKind: "codex" | "claude" | undefined;
@@ -237,6 +239,9 @@ export function parseDistributionArguments(arguments_: readonly string[]): Parse
         break;
       case "--claude":
         claudeExecutable = singleValue(claudeExecutable, resolve(value), argument);
+        break;
+      case "--antigravity":
+        antigravityExecutable = singleValue(antigravityExecutable, resolve(value), argument);
         break;
       case "--app-base-path":
         appBasePath = singleValue(appBasePath, value, argument);
@@ -317,6 +322,7 @@ export function parseDistributionArguments(arguments_: readonly string[]): Parse
         shellExecutable,
         codexExecutable,
         ...(claudeExecutable === undefined ? {} : { claudeExecutable }),
+        ...(antigravityExecutable === undefined ? {} : { antigravityExecutable }),
         ...(appBasePath === undefined ? {} : { appBasePath }),
         ...(externalGatewayFile === undefined ? {} : { externalGatewayFile }),
         ...(defaultAgentPaneKind === undefined ? {} : { defaultAgentPaneKind }),
@@ -416,6 +422,9 @@ function createIntent(options: IntentOptions): WorkstationInstallationIntent {
     ...(options.claudeExecutable === undefined
       ? {}
       : { claudeExecutable: options.claudeExecutable }),
+    ...(options.antigravityExecutable === undefined
+      ? {}
+      : { antigravityExecutable: options.antigravityExecutable }),
     ...(options.vapidSubject === undefined ? {} : { vapidSubject: options.vapidSubject }),
     ingress: privateIngress ?? { kind: options.ingressKind, profileId: options.ingressProfileId },
   });
@@ -462,7 +471,8 @@ function usage(): string {
     "  intent: --slug <label> --artifact <expanded-artifact> --origin <https-origin>",
     "          --project-root <allowed-parent> [--project-root ...]",
     "          [--exact-project-root <listed-project-root> ...]",
-    "          --shell <shell> --codex <codex> [--claude <claude>] [--node <legacy-external-node24>]",
+    "          --shell <shell> --codex <codex> [--claude <claude>] [--antigravity <agy>]",
+    "          [--node <legacy-external-node24>]",
     "          [--app-base-path <route>] [--default-agent-pane-kind <codex|claude>]",
     "          [--external-gateway <owner-only-binding.json>] (isolated v1 app only)",
     "          [--claude-agent-sdk <sdk.mjs>] (turns on the Agent Platform; needs --claude)",

@@ -61,6 +61,8 @@ interface WorkstationInstallationIntentCommon {
   readonly codexExecutable: string;
   /** Additive: absent in existing installations until Claude Code is configured. */
   readonly claudeExecutable?: string;
+  /** Additive: absent in existing installations until Antigravity CLI is configured. */
+  readonly antigravityExecutable?: string;
   readonly vapidSubject?: string;
 }
 
@@ -72,14 +74,14 @@ export interface AdditionalGatewayApp {
   readonly previewPorts?: readonly number[];
 }
 
-/** Preview ports of one app and of one Gateway (PI-D021). */
-export const PREVIEW_PORTS_PER_APP = 64;
-export const PREVIEW_PORTS_PER_GATEWAY = 128;
-
 export interface AgentPlatformSettings {
   /** The user-installed Claude Agent SDK entry (`sdk.mjs`); Naru never bundles it (AP-D012). */
   readonly claudeAgentSdkPath: string;
 }
+
+/** Preview ports of one app and of one Gateway (PI-D021). */
+export const PREVIEW_PORTS_PER_APP = 64;
+export const PREVIEW_PORTS_PER_GATEWAY = 128;
 
 export interface ExternalGatewayBinding {
   readonly instanceId: string;
@@ -209,6 +211,8 @@ export interface WorkstationInstanceLayout {
     readonly codexHook: string;
     readonly claudeIntegrationLauncher: string;
     readonly claudeIntegrationHook: string;
+    readonly antigravityIntegrationLauncher: string;
+    readonly antigravityIntegrationHook: string;
     readonly workstation: string;
     readonly maintenance: string;
   };
@@ -248,6 +252,7 @@ export function parseInstallationIntent(value: unknown): WorkstationInstallation
     "shellExecutable",
     "codexExecutable",
     "claudeExecutable",
+    "antigravityExecutable",
     "vapidSubject",
     "ingress",
   ]);
@@ -276,6 +281,10 @@ export function parseInstallationIntent(value: unknown): WorkstationInstallation
     value.claudeExecutable === undefined
       ? undefined
       : requireAbsolutePath(value.claudeExecutable, "Claude Code executable");
+  const antigravityExecutable =
+    value.antigravityExecutable === undefined
+      ? undefined
+      : requireAbsolutePath(value.antigravityExecutable, "Antigravity executable");
   const canonicalBrowserOrigin = canonicalHttpsOrigin(value.canonicalBrowserOrigin);
   const naruAppBasePath =
     value.naruAppBasePath === undefined ? undefined : parseNaruAppBasePath(value.naruAppBasePath);
@@ -333,6 +342,7 @@ export function parseInstallationIntent(value: unknown): WorkstationInstallation
     shellExecutable,
     codexExecutable,
     ...(claudeExecutable === undefined ? {} : { claudeExecutable }),
+    ...(antigravityExecutable === undefined ? {} : { antigravityExecutable }),
     ...(vapidSubject === undefined ? {} : { vapidSubject }),
   } as const;
   if (value.version === DISTRIBUTION_SCHEMA_VERSION) {
@@ -562,6 +572,20 @@ export function createInstanceLayout(
         "naru",
         "dist",
         "claude-integration-hook-cli.js",
+      ),
+      antigravityIntegrationLauncher: join(
+        releaseRoot,
+        "components",
+        "naru",
+        "dist",
+        "antigravity-integration-launcher.js",
+      ),
+      antigravityIntegrationHook: join(
+        releaseRoot,
+        "components",
+        "naru",
+        "dist",
+        "antigravity-hook-cli.js",
       ),
       workstation: join(releaseRoot, "bin", "workstation.mjs"),
       maintenance: join(releaseRoot, "bin", "workstation-maintenance.mjs"),

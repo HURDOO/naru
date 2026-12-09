@@ -62,12 +62,17 @@ export class StallMonitor {
     this.#timer = null;
   }
 
-  /** One check of every project with open tasks; returns the stalls it recorded. */
+  /**
+   * One check of every project with open tasks or with the person's words no agent read yet
+   * (AP-D069); returns the stalls it recorded.
+   */
   tick(): { readonly projectId: string; readonly stall: ProjectStall }[] {
     const recorded: { projectId: string; stall: ProjectStall }[] = [];
     const { core } = this.#options;
     const limitMs = this.#options.minutes * 60_000;
-    for (const projectId of core.listProjectsWithOpenTasks(SYSTEM)) {
+    const unread = new Set(core.listProjectsWithUnreadWords(SYSTEM));
+    const projects = new Set([...core.listProjectsWithOpenTasks(SYSTEM), ...unread]);
+    for (const projectId of projects) {
       try {
         const state = core.getProjectState(SYSTEM, projectId);
         // Waiting for the person is their turn, not a stall: the inbox already shows it.
@@ -96,8 +101,11 @@ export class StallMonitor {
               ? "person"
               : null;
         if (stage === null) continue;
-        const { cause, taskId } = stallCause(state.tasks, agents, (taskId) =>
-          core.getTaskDetail(SYSTEM, taskId).reviews.map((review) => review.kind),
+        const { cause, taskId } = stallCause(
+          state.tasks,
+          agents,
+          (taskId) => core.getTaskDetail(SYSTEM, taskId).reviews.map((review) => review.kind),
+          unread.has(projectId),
         );
         const stall = core.recordStall(
           { actor: SYSTEM, idempotencyKey: randomUUID() },
@@ -113,11 +121,15 @@ export class StallMonitor {
   }
 }
 
-/** The most likely reason open work stands still, and the task it concerns. */
+/**
+ * The most likely reason open work stands still, and the task it concerns. Words the person gave
+ * that no agent read (AP-D069) come before the tasks: nothing moves until they are read.
+ */
 export function stallCause(
   tasks: readonly AgentTask[],
   agents: readonly AgentSession[],
   reviewKinds: (taskId: string) => readonly string[],
+  unread = false,
 ): { readonly cause: StallCause; readonly taskId: string | null } {
   if (
     !agents.some(
@@ -126,6 +138,7 @@ export function stallCause(
   ) {
     return { cause: "orchestrator-down", taskId: null };
   }
+  if (unread) return { cause: "not-read", taskId: null };
   const byId = new Map(agents.map((agent) => [agent.id, agent]));
   const done = new Set(tasks.filter((task) => task.status === "done").map((task) => task.id));
   const open = tasks.filter((task) => OPEN_TASK_STATUSES.has(task.status));

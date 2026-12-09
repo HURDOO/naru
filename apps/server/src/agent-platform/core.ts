@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   AGENT_ROLE_COMMANDS,
   AgentTaskStatusSchema,
+  HANDOFF_ATTACHMENT_LIMIT,
   JobReportSchema,
   NARU_AGENT_LIMITS,
   StallCauseSchema,
@@ -23,8 +24,12 @@ import {
   type Handoff,
   type HandoffPayload,
   type Instruction,
+  type InstructionReceipt,
+  type PaneHandover,
+  type HandoffReceipt,
   type InstructionScope,
   type IntentContract,
+  type JobMessage,
   type JobReport,
   type JobReportReach,
   type JobTestStep,
@@ -34,8 +39,103 @@ import {
   type Run,
   type SharedProcess,
   type StallCause,
+  type WorkPreview,
+  type WorkDraft,
+  type PaneConversation,
+  type PaneMessage,
 } from "@naru/contracts/naru-agent/v1";
+import {
+  ROOM_LIMITS,
+  TALK_ALL,
+  TALK_PERSON,
+  type MergeRequest,
+  type ProjectPlaceView,
+  type Room,
+  type RoomDocument,
+  type RoomStage,
+  type RoomView,
+  type StopResult,
+  type Talk,
+  type TalkKind,
+} from "@naru/contracts/naru-agent/v1/room";
+import { agentNameWordOf } from "./agent-names.js";
 import type { AgentPlatformStore, JobState } from "./store.js";
+
+/** A room as its agents read it with `read_room` (AP-D088): names, not ids. */
+export interface RoomRead {
+  readonly room: {
+    readonly id: string;
+    readonly title: string;
+    readonly project: string;
+    readonly projectId: string;
+    readonly stage: RoomStage;
+    readonly stopped: boolean;
+    readonly completed: boolean;
+  };
+  readonly goal: string;
+  readonly members: readonly {
+    readonly name: string;
+    readonly role: AgentRole;
+    readonly project: string | null;
+    readonly status: AgentSession["status"];
+    readonly roleLine: string | null;
+  }[];
+  readonly watchers: readonly string[];
+  readonly talk: readonly {
+    readonly id: string;
+    readonly from: string;
+    readonly to: readonly string[];
+    readonly kind: TalkKind;
+    readonly text: string;
+    readonly at: string;
+  }[];
+  readonly earlier: boolean;
+  readonly tasks: readonly {
+    readonly id: string;
+    readonly title: string;
+    readonly status: AgentTaskStatus;
+    readonly assignee: string | null;
+    readonly workProjectId: string | null;
+  }[];
+  readonly documents: readonly {
+    readonly id: string;
+    readonly title: string;
+    readonly path: string;
+    readonly workProjectId: string;
+  }[];
+  readonly mergeRequests: readonly {
+    readonly id: string;
+    readonly taskId: string;
+    readonly headCommit: string;
+    readonly person: MergeRequest["person"];
+    readonly lead: MergeRequest["lead"];
+  }[];
+  readonly exchanges: number;
+  readonly limits: { readonly exchanges: number; readonly workers: number };
+}
+
+/** What a room's worker may do besides its role's commands, in its own room (AP-D089). */
+const ROOM_WORKER_COMMANDS: ReadonlySet<AgentCommandName> = new Set<AgentCommandName>([
+  "task.create",
+  "task.update",
+  "workspace.worktree",
+  "task.merge",
+  "agent.spawn",
+]);
+
+function isOrchestratorRole(role: AgentRole): boolean {
+  return role === "project-orchestrator" || role === "main-orchestrator";
+}
+
+/** A room's name: what its worker called it, else the first line of the person's words. */
+export function roomTitle(room: Room, goal: Instruction | null): string {
+  if (room.title !== null && room.title !== "") return room.title;
+  const line = (goal?.verbatim ?? "").split("\n").find((each) => each.trim() !== "") ?? "";
+  const trimmed = line.trim();
+  return trimmed.length > 40 ? `${trimmed.slice(0, 39)}…` : trimmed || "새 일";
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 export class AgentPlatformError extends Error {
   constructor(
@@ -51,6 +151,22 @@ export interface CommandContext {
   /** Derived by the transport (Gateway session or agent capability), never from tool arguments. */
   readonly actor: Actor;
   readonly idempotencyKey: string;
+}
+
+/** One conversation on the map as agents read it (AP-D080). */
+export interface ConversationEntry {
+  /** `project-word`; the word alone names it. */
+  readonly name: string;
+  readonly kind: "agent" | "person-pane";
+  /** A managed agent's role, or the runtime of a conversation the person opened. */
+  readonly role: string;
+  readonly roleLine: string | null;
+  /** The project or Naru worktree it works in, by name. */
+  readonly workPlace: string | null;
+  /** A managed agent's status (or held by the person); a Pane's activity or run. */
+  readonly state: string;
+  readonly agentSessionId: string | null;
+  readonly paneId: string | null;
 }
 
 export interface AgentPlatformCoreOptions {
@@ -169,10 +285,11 @@ export class AgentPlatformCore {
       readonly originUserInstructionId: string;
     },
   ): Instruction {
+    const asking = this.#askingAnotherProject(context.actor, input.scope);
     const agent = this.#authorize(
       context.actor,
       "instruction.delegate",
-      scopeProjectId(input.scope),
+      asking === null ? scopeProjectId(input.scope) : asking.projectId,
     );
     return this.#command(
       context,
@@ -188,10 +305,32 @@ export class AgentPlatformCore {
             "A delegation must reference the original human instruction.",
           );
         }
+        if (asking !== null) {
+          // Another project's help is part of the job it serves (AP-D077): the orchestrator asks
+          // only for a job it works on, and that project joins the job.
+          const { goal, tasks, delegations } = this.#jobWork(this.#jobGoalOf(origin.id));
+          if (!this.#jobTouches(goal, tasks, delegations, asking.projectId)) {
+            throw new AgentPlatformError(
+              "AGENT_SCOPE_DENIED",
+              "Ask another project only for a job of your own project.",
+            );
+          }
+          if (this.#store.getJobState(goal.id)?.completedAt) {
+            throw new AgentPlatformError("AGENT_INVALID_STATE", "The job is completed.");
+          }
+        }
         if (input.scope.kind === "agent")
           this.#assertNotHeld(context.actor, input.scope.agentSessionId);
         // A person stopped this agent on purpose; work sent to it would wait unseen (AP-D034).
         const recipients = this.#recipients(input.scope);
+        // Task scope reaches the assignee only; with none, the work would reach nobody (AP-D083).
+        if (input.scope.kind === "task" && recipients.length === 0) {
+          throw new AgentPlatformError(
+            "AGENT_INVALID_STATE",
+            "The task has no assignee, so nobody would receive this. Set one with update_task " +
+              "(assignee_agent_session_id), or give the work with scope_kind agent.",
+          );
+        }
         if (recipients.length > 0 && recipients.every((agent) => agent.status === "stopped")) {
           throw new AgentPlatformError(
             "AGENT_INVALID_STATE",
@@ -211,6 +350,25 @@ export class AgentPlatformCore {
       },
       (id) => this.#requireInstruction(id),
     );
+  }
+
+  /**
+   * A project orchestrator asking another connected project (AP-D077), or null for any other
+   * delegation. Only project scope: the other project's orchestrator takes it.
+   */
+  #askingAnotherProject(actor: Actor, scope: InstructionScope): AgentSession | null {
+    if (actor.kind !== "agent" || scope.kind !== "project") return null;
+    const agent = this.#store.getAgentSession(actor.agentSessionId);
+    if (agent?.role !== "project-orchestrator" || agent.projectId === null) return null;
+    if (scope.projectId === agent.projectId) return null;
+    this.#requireProject(scope.projectId);
+    if (this.#store.getWorktree(scope.projectId) !== null) {
+      throw new AgentPlatformError(
+        "AGENT_INVALID_REFERENCE",
+        "Ask the project, not one of its worktrees.",
+      );
+    }
+    return agent;
   }
 
   forgetInstruction(
@@ -267,10 +425,33 @@ export class AgentPlatformCore {
     const left = new Set(
       words.filter((instruction) => !recent.has(instruction.id)).map((item) => item.id),
     );
-    return {
-      instructions: all.filter((instruction) => !left.has(instruction.id)),
-      earlierWordsLeftOut: left.size,
-    };
+    const instructions = all.filter((instruction) => !left.has(instruction.id));
+    this.#recordReads(actor, instructions);
+    return { instructions, earlierWordsLeftOut: left.size };
+  }
+
+  /** What an agent's tool call just returned to it, as read receipts (AP-D069). */
+  #recordReads(actor: Actor, instructions: readonly Instruction[]): void {
+    if (actor.kind !== "agent" || instructions.length === 0) return;
+    this.#store.recordInstructionReads(
+      actor.agentSessionId,
+      instructions.map((instruction) => instruction.id),
+      this.#timestamp(),
+    );
+  }
+
+  /**
+   * The instructions a turn of an agent started with (AP-D069): Naru delivered a wakeup that named
+   * them and the runtime accepted the turn. Only Naru records this.
+   */
+  recordInstructionDeliveries(
+    actor: Actor,
+    input: { readonly agentSessionId: string; readonly instructionIds: readonly string[] },
+  ): void {
+    this.#requireSystem(actor);
+    const known = input.instructionIds.filter((id) => this.#store.getInstruction(id) !== null);
+    if (known.length === 0) return;
+    this.#store.recordInstructionDeliveries(input.agentSessionId, known, this.#timestamp());
   }
 
   #applicableInstructions(
@@ -319,7 +500,9 @@ export class AgentPlatformCore {
       50,
       { openJobsOnly: true },
     );
-    return { instructions, origins: this.#origins(instructions) };
+    const origins = this.#origins(instructions);
+    this.#recordReads(actor, [...instructions, ...origins]);
+    return { instructions, origins };
   }
 
   /**
@@ -675,7 +858,10 @@ export class AgentPlatformCore {
       readonly dependsOn?: readonly string[];
     },
   ): AgentTask {
-    this.#authorize(context.actor, "task.create", input.projectId);
+    const agent = this.#authorize(context.actor, "task.create", input.projectId);
+    // A room's worker from another project makes its piece in its own project, serving the room
+    // (AP-D089); it is the task's own unless it names someone else.
+    const room = agent === null ? null : this.#roomOfOrigin(input.originInstructionId, agent.id);
     return this.#command(
       context,
       "task.create",
@@ -684,7 +870,8 @@ export class AgentPlatformCore {
       (events) => {
         this.#requireProject(input.projectId);
         if (input.planId !== undefined) this.#requirePlanInProject(input.planId, input.projectId);
-        this.#requireOriginForProject(input.originInstructionId, input.projectId);
+        if (room === null)
+          this.#requireOriginForProject(input.originInstructionId, input.projectId);
         const dependsOn = [...new Set(input.dependsOn ?? [])];
         for (const dependency of dependsOn) this.#requireTaskInProject(dependency, input.projectId);
         if (input.assigneeAgentSessionId !== undefined) {
@@ -700,7 +887,8 @@ export class AgentPlatformCore {
           completionCriteria: [...input.completionCriteria],
           status: dependsOn.length === 0 ? "ready" : "pending",
           priority: input.priority ?? 500,
-          assigneeAgentSessionId: input.assigneeAgentSessionId ?? null,
+          assigneeAgentSessionId:
+            input.assigneeAgentSessionId ?? (room === null ? null : (agent?.id ?? null)),
           originInstructionId: input.originInstructionId,
           intentContractId: this.#store.getApprovedIntentContract(input.projectId)?.id ?? null,
           dependsOn,
@@ -978,6 +1166,8 @@ export class AgentPlatformCore {
       /** The task it is started for and the worktree it works in (AP-D049). */
       readonly taskId?: string;
       readonly workProjectId?: string;
+      /** What it is for, in one line (AP-D080). */
+      readonly roleLine?: string;
     },
   ): AgentSession {
     const agent = this.#authorize(context.actor, "agent_session.register", input.projectId);
@@ -1004,8 +1194,9 @@ export class AgentPlatformCore {
           this.#requireAgentSession(input.parentAgentSessionId);
         }
         const now = this.#timestamp();
+        const id = this.#newId();
         const session: AgentSession = {
-          id: this.#newId(),
+          id,
           projectId: input.projectId,
           role: input.role,
           runtime: input.runtime,
@@ -1020,6 +1211,9 @@ export class AgentPlatformCore {
           launchMode: "runner",
           taskId: input.taskId ?? null,
           workProjectId: input.workProjectId ?? null,
+          // Its name is `project-word`; the word alone names it while it is not cleaned up (AP-D070).
+          nameWord: this.#store.freeNameWord(id),
+          ...(input.roleLine === undefined ? {} : { roleLine: input.roleLine }),
           createdAt: now,
           updatedAt: now,
         };
@@ -1093,6 +1287,8 @@ export class AgentPlatformCore {
       readonly runtime?: "claude" | "codex";
       /** The task it will work on or review (AP-D049): its job, and its worktree if it has one. */
       readonly taskId?: string;
+      /** What it is for, in one line, for the conversation map (AP-D080). */
+      readonly roleLine?: string;
     },
   ): AgentSession {
     const agent = this.#authorize(context.actor, "agent.spawn", input.projectId);
@@ -1121,6 +1317,7 @@ export class AgentPlatformCore {
       ...(agent === null ? {} : { parentAgentSessionId: agent.id }),
       ...(place.taskId === null ? {} : { taskId: place.taskId }),
       ...(place.workProjectId === null ? {} : { workProjectId: place.workProjectId }),
+      ...(input.roleLine === undefined ? {} : { roleLine: input.roleLine }),
     });
   }
 
@@ -1389,6 +1586,11 @@ export class AgentPlatformCore {
             agentSessionId: process.agentSessionId,
           },
         });
+        // Handing the terminal back is the answer to asking for it (AP-D085): its open
+        // terminal-control requests close here, so the agent gets both at once and the person
+        // never picks an option that was not about the terminal. Naru's own returns after a
+        // timeout leave them open; the person may not have done it yet.
+        if (input.reason === "release") this.#closeTerminalRequests(process.id, now, events);
         return process.id;
       },
       (id) => this.#requireSharedProcess(id),
@@ -1511,6 +1713,184 @@ export class AgentPlatformCore {
   }
 
   /** Resolves a presented capability to its agent actor, or null when unknown, revoked or ended. */
+  // Naru tools in the person's own Panes (AP-D075) ----------------------------------------------
+
+  /**
+   * A credential for the Naru tools of the person's own Claude or Codex Pane, minted when Naru
+   * launches it. It reaches only the Pane tools, never an agent's.
+   */
+  issuePaneCapability(actor: Actor, paneId: string): string {
+    if (actor.kind === "agent") {
+      throw new AgentPlatformError("AGENT_ROLE_DENIED", "Agents cannot mint capabilities.");
+    }
+    const token = randomBytes(32).toString("base64url");
+    this.#store.insertPaneCapability(capabilityDigest(token), paneId, this.#timestamp());
+    return token;
+  }
+
+  /** The Pane a credential belongs to, or null. */
+  authenticatePane(token: string): string | null {
+    if (!CAPABILITY_PATTERN.test(token)) return null;
+    return this.#store.findPaneByCapability(capabilityDigest(token));
+  }
+
+  revokePaneCapabilities(actor: Actor, paneId: string): void {
+    this.#requireSystem(actor);
+    this.#store.revokePaneCapabilities(paneId, this.#timestamp());
+  }
+
+  /**
+   * The agent in the person's Pane proposes to hand over (AP-D075): a goal for a project, or words
+   * to an agent by its name. It waits over that Pane until the person sends, edits or drops it.
+   */
+  proposeHandover(
+    paneId: string,
+    input:
+      | { readonly kind: "ask"; readonly project: string; readonly text: string }
+      | { readonly kind: "say"; readonly agent: string; readonly text: string },
+  ): PaneHandover {
+    const text = input.text.trim();
+    if (text === "")
+      throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Nothing to hand over.");
+    let projectId: string;
+    let agentSessionId: string | null = null;
+    if (input.kind === "ask") {
+      projectId = this.#projectNamed(input.project);
+    } else {
+      const agent = this.#requireAgentSession(this.resolveAgentReference(HUMAN_ACTOR, input.agent));
+      if (agent.retiredAt || agent.projectId === null) {
+        throw new AgentPlatformError("AGENT_NOT_FOUND", `No live agent is named ${input.agent}.`);
+      }
+      agentSessionId = agent.id;
+      projectId = agent.projectId;
+    }
+    const handover: PaneHandover = {
+      id: this.#newId(),
+      paneId,
+      kind: input.kind,
+      projectId,
+      agentSessionId,
+      text,
+      status: "pending",
+      instructionId: null,
+      createdAt: this.#timestamp(),
+      decidedAt: null,
+    };
+    this.#store.insertHandover(handover);
+    return handover;
+  }
+
+  /** A connected project by its name (any case) or id; Naru's worktrees are not projects. */
+  #projectNamed(reference: string): string {
+    const projects = this.#store
+      .listProjects()
+      .filter((project) => this.#store.getWorktree(project.id) === null);
+    const wanted = reference.trim().toLowerCase();
+    const found = projects.filter(
+      (project) => project.id === reference || project.name.toLowerCase() === wanted,
+    );
+    if (found.length !== 1) {
+      throw new AgentPlatformError(
+        "AGENT_NOT_FOUND",
+        `No single project is named ${reference}. Projects: ${projects.map((item) => item.name).join(", ")}.`,
+      );
+    }
+    return found[0]!.id;
+  }
+
+  /** What a Pane handed over lately, with what became of it, for its agent. */
+  listPaneHandovers(paneId: string): PaneHandover[] {
+    return this.#store.listHandovers({ paneId });
+  }
+
+  /** Everything waiting over the person's Panes. */
+  listPendingHandovers(actor: Actor): PaneHandover[] {
+    this.#requireHuman(actor);
+    return this.#store.listHandovers({ pending: true });
+  }
+
+  /** The runtime of the Pane a handover came from: an orchestrator it needs starts with it. */
+  handoverRuntime(actor: Actor, handoverId: string): "claude" | "codex" {
+    this.#requireHuman(actor);
+    const handover = this.#store.getHandover(handoverId);
+    return handover !== null && this.#store.getPaneKind(handover.paneId) === "codex"
+      ? "codex"
+      : "claude";
+  }
+
+  /**
+   * The person sends a handover from the bar over their Pane, as written or edited: it becomes
+   * their own words, verbatim (AP-D002). A goal for a project starts a job; words to an agent
+   * are addressed to it.
+   */
+  sendHandover(
+    context: CommandContext,
+    input: { readonly handoverId: string; readonly text: string },
+  ): { readonly handover: PaneHandover; readonly instruction: Instruction } {
+    this.#requireHuman(context.actor);
+    return this.#command(
+      context,
+      "handover.send",
+      input,
+      "instruction",
+      (events) => {
+        const handover = this.#requirePendingHandover(input.handoverId);
+        const scope: InstructionScope =
+          handover.kind === "ask"
+            ? { kind: "project", projectId: handover.projectId! }
+            : {
+                kind: "agent",
+                projectId: handover.projectId,
+                agentSessionId: handover.agentSessionId!,
+              };
+        this.#assertScope(scope);
+        const instruction = this.#instruction({
+          scope,
+          author: { kind: "human" },
+          channel: "naru-ui",
+          originUserInstructionId: null,
+          supersedesId: null,
+          verbatim: input.text.trim(),
+        });
+        events.push(instructionCreated(instruction));
+        this.#store.decideHandover(handover.id, {
+          status: "sent",
+          text: input.text.trim(),
+          instructionId: instruction.id,
+          at: this.#timestamp(),
+        });
+        return instruction.id;
+      },
+      (id) => {
+        const instruction = this.#requireInstruction(id);
+        const handover = this.#store.getHandover(input.handoverId)!;
+        return { handover, instruction };
+      },
+    );
+  }
+
+  /** The person drops a handover: nothing of it is recorded as their words. */
+  dropHandover(actor: Actor, handoverId: string): PaneHandover {
+    this.#requireHuman(actor);
+    const handover = this.#requirePendingHandover(handoverId);
+    this.#store.decideHandover(handover.id, {
+      status: "dropped",
+      text: handover.text,
+      instructionId: null,
+      at: this.#timestamp(),
+    });
+    return this.#store.getHandover(handover.id)!;
+  }
+
+  #requirePendingHandover(handoverId: string): PaneHandover {
+    const handover = this.#store.getHandover(handoverId);
+    if (handover === null) throw notFound("handover");
+    if (handover.status !== "pending") {
+      throw new AgentPlatformError("AGENT_INVALID_STATE", "It was already sent or dropped.");
+    }
+    return handover;
+  }
+
   authenticateAgent(token: string): Actor | null {
     if (!CAPABILITY_PATTERN.test(token)) return null;
     // Lookup is by SHA-256 digest of a 256-bit token, so timing reveals nothing useful.
@@ -1618,8 +1998,22 @@ export class AgentPlatformCore {
     readonly agents: number;
     readonly hasOrchestrator: boolean;
   }[] {
-    this.#authorize(actor, "state.read", null);
-    return this.#store.listProjects().map((project) => {
+    // A project orchestrator reads the other projects' names to ask them (AP-D077), not their work;
+    // a room's worker does, to call another project's worker into its room (AP-D089).
+    const agent = actor.kind === "agent" ? this.#store.getAgentSession(actor.agentSessionId) : null;
+    this.#authorize(
+      actor,
+      "state.read",
+      agent !== null &&
+        (agent.role === "project-orchestrator" || this.#openRoomOf(agent.id) !== null)
+        ? agent.projectId
+        : null,
+    );
+    // Naru's worktrees are a project's work places, not projects to ask.
+    const projects = this.#store
+      .listProjects()
+      .filter((project) => this.#store.getWorktree(project.id) === null);
+    return projects.map((project) => {
       const agents = this.#store.listAgentSessions(project.id);
       return {
         projectId: project.id,
@@ -1669,6 +2063,26 @@ export class AgentPlatformCore {
    * Who receives an instruction (AP-D034): the agent for agent scope, the task's assignee for task
    * scope, the project's lead orchestrator for project scope and main orchestrators for global scope.
    */
+  /**
+   * An agent's request to a project that has no orchestrator left to take it (AP-D077): the
+   * project, and the runtime of the agent that asked, for the one Naru starts. Naru only.
+   */
+  orchestratorNeededFor(
+    actor: Actor,
+    instructionId: string,
+  ): { readonly projectId: string; readonly runtime: "claude" | "codex" } | null {
+    this.#requireSystem(actor);
+    const instruction = this.#store.getInstruction(instructionId);
+    if (instruction?.scope.kind !== "project" || instruction.author.kind !== "agent") return null;
+    const projectId = instruction.scope.projectId;
+    const staffed = this.#store
+      .listAgentSessions(projectId)
+      .some((agent) => agent.role === "project-orchestrator" && !agent.retiredAt);
+    if (staffed) return null;
+    const author = this.#store.getAgentSession(instruction.author.agentSessionId);
+    return { projectId, runtime: author?.runtime === "codex" ? "codex" : "claude" };
+  }
+
   instructionRecipients(actor: Actor, instructionId: string): AgentSession[] {
     if (actor.kind === "agent") {
       throw new AgentPlatformError("AGENT_ROLE_DENIED", "Only Naru resolves recipients.");
@@ -1786,8 +2200,9 @@ export class AgentPlatformCore {
 
   /**
    * "맡긴 일" (AP-D034): the person's goals with the tasks they became, each with its latest review
-   * verdicts and run, so the person sees how a goal was divided and where it is. A goal with no
-   * task yet shows only while it is new and an orchestrator took it.
+   * verdicts and run, so the person sees how a goal was divided and where it is. A goal given to a
+   * project is a job with its conversation from the moment it is sent (AP-D069). A global goal
+   * (before AP-D058) with no task yet shows only while it is new and an orchestrator took it.
    */
   listJobs(actor: Actor): AgentJob[] {
     if (actor.kind !== "human") {
@@ -1813,9 +2228,16 @@ export class AgentPlatformCore {
       const followUps = work.followUps
         .filter((item) => item.goalId === goal.id)
         .map((item) => item.instruction);
-      const latest = followUps.at(-1)?.createdAt ?? goal.createdAt;
+      const replies = work.replies
+        .filter((item) => item.goalId === goal.id)
+        .map((item) => item.instruction);
+      const latest = [goal, ...followUps, ...replies]
+        .map((instruction) => instruction.createdAt)
+        .sort()
+        .at(-1)!;
       const fresh = now - Date.parse(latest) < 30 * 60_000;
-      if (tasks.length === 0 && (delegations.length === 0 || !fresh)) continue;
+      const conversation = goal.scope.kind === "project";
+      if (tasks.length === 0 && !conversation && (delegations.length === 0 || !fresh)) continue;
       const projectIds = [
         ...new Set(
           [
@@ -1830,6 +2252,7 @@ export class AgentPlatformCore {
           projectIds,
           delegations,
           followUps,
+          replies,
           tasks,
           state: states.get(goal.id),
           report: reports.get(goal.id),
@@ -1848,7 +2271,7 @@ export class AgentPlatformCore {
   jobCompletionPlan(actor: Actor, goalId: string): JobCompletionPlan {
     this.#requireHuman(actor);
     const { goal, tasks, delegations } = this.#jobWork(goalId);
-    const linked = this.#jobAgentIds(tasks, delegations);
+    const linked = this.#jobAgentIds(tasks, delegations, goal.id);
     const ownTaskIds = new Set(tasks.map((task) => task.id));
     const agents: JobCompletionPlan["agents"][number][] = [];
     for (const id of linked) {
@@ -1988,7 +2411,7 @@ export class AgentPlatformCore {
         const cleanedByJobs = new Set(this.#store.listJobRetiredAgentIds());
         const linked = new Set([
           ...state.retiredAgentSessionIds,
-          ...this.#jobAgentIds(tasks, delegations),
+          ...this.#jobAgentIds(tasks, delegations, goal.id),
         ]);
         const followUp = this.#instruction({
           scope: goal.scope,
@@ -2046,6 +2469,7 @@ export class AgentPlatformCore {
       readonly projectIds: readonly string[];
       readonly delegations: readonly Instruction[];
       readonly followUps: readonly Instruction[];
+      readonly replies: readonly Instruction[];
       readonly tasks: readonly AgentTask[];
       readonly state: JobState | undefined;
       readonly report: JobReport | undefined;
@@ -2061,6 +2485,7 @@ export class AgentPlatformCore {
       projectIds: work.projectIds,
       delegatedAt: work.delegations[0]?.createdAt ?? null,
       followUps: work.followUps,
+      replies: work.replies,
       round,
       completedAt: work.state?.completedAt ?? null,
       cleanedUpAgentSessionIds: work.state?.completedAt ? work.state.retiredAgentSessionIds : [],
@@ -2086,6 +2511,7 @@ export class AgentPlatformCore {
     const { goal, tasks, delegations } = this.#jobWork(goalId);
     const work = this.#store.listGoalWork([goal.id]);
     const followUps = work.followUps.map((item) => item.instruction);
+    const replies = work.replies.map((item) => item.instruction);
     const reports = this.#store.listJobReports(goal.id);
     const projectIds = [
       ...new Set(
@@ -2104,6 +2530,7 @@ export class AgentPlatformCore {
         projectIds,
         delegations,
         followUps,
+        replies,
         tasks,
         state: this.#store.getJobState(goal.id) ?? undefined,
         report: reports.at(-1),
@@ -2400,6 +2827,333 @@ export class AgentPlatformCore {
     );
   }
 
+  // Job conversations (AP-D069) ------------------------------------------------------------------
+
+  /**
+   * An agent says something to the person in a job's conversation: what it understood, its plan,
+   * how the work goes. Recorded verbatim and woken for by nobody; the person answers in the same
+   * conversation, and that is a user instruction of the job. The job may be named by its goal or by
+   * any of the person's later words in it.
+   */
+  postJobMessage(
+    context: CommandContext,
+    input: { readonly goalId: string; readonly text: string },
+  ): JobMessage {
+    const agent = this.#authorize(context.actor, "job.message", this.#actorProject(context.actor));
+    if (agent === null) {
+      throw new AgentPlatformError(
+        "AGENT_ROLE_DENIED",
+        "The person writes in a job's conversation as an instruction.",
+      );
+    }
+    return this.#command(
+      context,
+      "job.message",
+      input,
+      "job_message",
+      (events) => {
+        const { goal, tasks, delegations } = this.#jobWork(this.#jobGoalOf(input.goalId));
+        if (this.#store.rooms.isRoom(goal.id)) {
+          throw new AgentPlatformError(
+            "AGENT_INVALID_STATE",
+            "This job is a room (AP-D088): use `say` with `to` (person, all or names).",
+          );
+        }
+        // The orchestrator speaks for the whole job; a worker, reviewer or specialist for its own
+        // piece, so only in a job it works on (AP-D057).
+        const orchestrator =
+          agent.role === "project-orchestrator" || agent.role === "main-orchestrator";
+        const member = orchestrator
+          ? this.#jobTouches(goal, tasks, delegations, agent.projectId)
+          : this.#jobAgentIds(tasks, delegations).has(agent.id);
+        if (!member) {
+          throw new AgentPlatformError(
+            "AGENT_SCOPE_DENIED",
+            orchestrator ? "This job does not reach your project." : "You do not work on this job.",
+          );
+        }
+        if (this.#store.getJobState(goal.id)?.completedAt) {
+          throw new AgentPlatformError(
+            "AGENT_INVALID_STATE",
+            "The person completed this job; it continues only when they reopen it.",
+          );
+        }
+        const message: JobMessage = {
+          id: this.#newId(),
+          goalId: goal.id,
+          authorAgentSessionId: agent.id,
+          text: input.text.trim(),
+          createdAt: this.#timestamp(),
+        };
+        if (message.text === "") {
+          throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "A message needs text.");
+        }
+        this.#store.insertJobMessage(message);
+        events.push({
+          type: "job.message",
+          projectId: agent.projectId,
+          subjectId: goal.id,
+          correlationId: message.id,
+        });
+        return message.id;
+      },
+      (id) => this.#store.getJobMessage(id)!,
+    );
+  }
+
+  /**
+   * The person writes in an open job's conversation: their words are recorded verbatim as a user
+   * instruction that continues the goal, for its orchestrator. Unlike a follow-up after the result
+   * (AP-D052) it starts no new round.
+   */
+  replyInJob(
+    context: CommandContext,
+    input: {
+      readonly goalId: string;
+      readonly verbatim: string;
+      /** The project whose orchestrator gets the words, as the person chose it (AP-D085). */
+      readonly to?: string;
+    },
+  ): Instruction {
+    this.#requireHuman(context.actor);
+    return this.#command(
+      context,
+      "job.reply",
+      input,
+      "instruction",
+      (events) => {
+        const { goal, tasks, delegations } = this.#jobWork(input.goalId);
+        if (this.#store.getJobState(goal.id)?.completedAt) {
+          throw new AgentPlatformError("AGENT_INVALID_STATE", "Reopen a completed job instead.");
+        }
+        this.#assertScope(goal.scope);
+        // Words go to the job's own orchestrator, or to the one the person chose (AP-D085);
+        // without a choice, naming another project's orchestrator that joined the job by its
+        // name word sends them there (AP-D077).
+        const named =
+          input.to === undefined
+            ? this.#namedJobOrchestrator(goal, tasks, delegations, input.verbatim)
+            : this.#chosenJobOrchestrator(goal, tasks, delegations, input.to);
+        const reply = this.#instruction({
+          scope: named === null ? goal.scope : { kind: "project", projectId: named },
+          author: { kind: "human" },
+          channel: "naru-ui",
+          originUserInstructionId: goal.id,
+          supersedesId: null,
+          verbatim: input.verbatim,
+        });
+        events.push(instructionCreated(reply));
+        return reply.id;
+      },
+      (id) => this.#requireInstruction(id),
+    );
+  }
+
+  /** The other projects a job reached through requests (AP-D077), oldest first. */
+  #jobOtherProjects(
+    goal: Instruction,
+    tasks: readonly AgentTask[],
+    delegations: readonly Instruction[],
+  ): string[] {
+    const own = scopeProjectId(goal.scope);
+    const projects = [
+      ...delegations.map((delegation) => scopeProjectId(delegation.scope)),
+      ...tasks.map((task) => task.projectId),
+    ];
+    return [
+      ...new Set(
+        projects.filter(
+          (projectId): projectId is string =>
+            projectId !== null &&
+            projectId !== own &&
+            // A worktree is the project's own work place, not another project.
+            this.#store.getWorktree(projectId) === null,
+        ),
+      ),
+    ];
+  }
+
+  /**
+   * The other project whose orchestrator the person named in words to a job (its name word or
+   * full name), or null. Only orchestrators of projects the job reached count; naming several
+   * leaves the words with the job's own orchestrator.
+   */
+  #namedJobOrchestrator(
+    goal: Instruction,
+    tasks: readonly AgentTask[],
+    delegations: readonly Instruction[],
+    verbatim: string,
+  ): string | null {
+    const text = verbatim.toLowerCase();
+    const named = this.#jobOtherProjects(goal, tasks, delegations).filter((projectId) => {
+      const lead = this.leadProjectOrchestrator(projectId);
+      const word = lead?.nameWord;
+      if (lead === null || lead.retiredAt || word === undefined || word === null) return false;
+      return new RegExp(`(^|[^a-z0-9])${word}([^a-z0-9]|$)`, "u").test(text);
+    });
+    return named.length === 1 ? named[0]! : null;
+  }
+
+  /**
+   * The project the person chose to write to in a job (AP-D085): null for the job's own, else
+   * another project the job asked whose orchestrator is still there. Anything else is refused;
+   * the words never go somewhere the person did not see.
+   */
+  #chosenJobOrchestrator(
+    goal: Instruction,
+    tasks: readonly AgentTask[],
+    delegations: readonly Instruction[],
+    to: string,
+  ): string | null {
+    if (to === scopeProjectId(goal.scope)) return null;
+    const joined = this.#jobOtherProjects(goal, tasks, delegations).includes(to);
+    const lead = joined ? this.leadProjectOrchestrator(to) : null;
+    if (lead === null || lead.retiredAt) {
+      throw new AgentPlatformError(
+        "AGENT_INVALID_REFERENCE",
+        "Words in a job go to its own orchestrator or to one of a project the job asked.",
+      );
+    }
+    return to;
+  }
+
+  /**
+   * One job as a conversation (AP-D069): the person's words in order, what its agents said, and
+   * for each of the person's words whom it reached and who read it, as Naru saw it.
+   */
+  getJobConversation(actor: Actor, goalId: string): JobConversation {
+    this.#requireHuman(actor);
+    const { goal, tasks, delegations } = this.#jobWork(goalId);
+    const work = this.#store.listGoalWork([goal.id]);
+    const followUps = work.followUps.map((item) => item.instruction);
+    const replies = work.replies.map((item) => item.instruction);
+    const words = [goal, ...followUps, ...replies].sort((left, right) =>
+      left.createdAt.localeCompare(right.createdAt),
+    );
+    const receipts = this.#store.listInstructionReceipts(words.map((word) => word.id));
+    const messages = this.#store.listJobMessages(goal.id);
+    const handoffs = this.#store.listJobHandoffs(goal.id);
+    const reports = this.#store.listJobReports(goal.id);
+    const recipients = this.#recipients(goal.scope).map((agent) => agent.id);
+    // Other projects the job asked (AP-D077): their requests and orchestrators, whom the person
+    // reaches by name.
+    const own = scopeProjectId(goal.scope);
+    const requests = delegations.filter(
+      (delegation) =>
+        delegation.scope.kind === "project" &&
+        delegation.scope.projectId !== own &&
+        delegation.author.kind === "agent",
+    );
+    const joined = this.#jobOtherProjects(goal, tasks, delegations)
+      .map((projectId) => this.leadProjectOrchestrator(projectId))
+      .filter((agent): agent is AgentSession => agent !== null && !agent.retiredAt)
+      .map((agent) => agent.id);
+    // Everyone its work went to, reviewers too, though they rarely speak in it (AP-D085).
+    const members = [...this.#jobAgentIds(tasks, delegations, goal.id)];
+    const agentIds = new Set([
+      ...recipients,
+      ...joined,
+      ...members,
+      ...requests.flatMap((request) =>
+        request.author.kind === "agent" ? [request.author.agentSessionId] : [],
+      ),
+      ...messages.map((message) => message.authorAgentSessionId),
+      ...receipts.map((receipt) => receipt.agentSessionId),
+      ...handoffs.flatMap((handoff) =>
+        handoff.requestedBy.kind === "agent" ? [handoff.requestedBy.agentSessionId] : [],
+      ),
+      ...reports.map((report) => report.reportedBy),
+    ]);
+    const projectIds = [
+      ...new Set(
+        [
+          scopeProjectId(goal.scope),
+          ...tasks.map((task) => task.projectId),
+          ...delegations.map((delegation) => scopeProjectId(delegation.scope)),
+        ].filter((id): id is string => id !== null),
+      ),
+    ];
+    return {
+      job: this.#jobView(goal, {
+        projectIds,
+        delegations,
+        followUps,
+        replies,
+        tasks,
+        state: this.#store.getJobState(goal.id) ?? undefined,
+        report: reports.at(-1),
+      }),
+      words,
+      messages,
+      handoffs,
+      reports,
+      // What changed in its projects outside the agents' turns while it was open (AP-D071).
+      outsideChanges: this.#store.listProjectEventsSince(
+        projectIds,
+        "project.changed_outside",
+        goal.createdAt,
+      ),
+      receipts,
+      handoffReceipts: this.#store.listHandoffReceipts(handoffs.map((handoff) => handoff.id)),
+      requests,
+      recipientAgentSessionIds: recipients,
+      joinedAgentSessionIds: joined,
+      memberAgentSessionIds: members,
+      agents: [...agentIds]
+        .map((id) => this.#store.getAgentSession(id))
+        .filter((agent): agent is AgentSession => agent !== null),
+    };
+  }
+
+  /**
+   * Whether a worker or specialist finished a run of a job's task without saying anything in that
+   * job's conversation (AP-D057). Naru then reminds it once, in the tool's answer.
+   */
+  pieceUnreported(actor: Actor, runId: string): boolean {
+    if (actor.kind !== "agent") return false;
+    const agent = this.#store.getAgentSession(actor.agentSessionId);
+    if (agent === null || (agent.role !== "worker" && agent.role !== "specialist")) return false;
+    const run = this.#store.getRun(runId);
+    const task = run === null ? null : this.#store.getTask(run.taskId);
+    if (task === null) return false;
+    try {
+      const goalId = this.#jobGoalOf(task.originInstructionId);
+      this.#jobWork(goalId);
+      return !this.#store
+        .listJobMessages(goalId)
+        .some((message) => message.authorAgentSessionId === agent.id);
+    } catch {
+      // A task that serves no job the person gave has no conversation to speak in.
+      return false;
+    }
+  }
+
+  /**
+   * The goal a job is named by: the goal itself, one of the person's later words in it, or a
+   * delegation that serves one of them (what a worker was given).
+   */
+  #jobGoalOf(instructionId: string): string {
+    let instruction = this.#requireInstruction(instructionId);
+    if (instruction.author.kind === "agent" && instruction.originUserInstructionId !== null) {
+      instruction = this.#requireInstruction(instruction.originUserInstructionId);
+    }
+    return instruction.author.kind === "human" && instruction.originUserInstructionId !== null
+      ? instruction.originUserInstructionId
+      : instruction.id;
+  }
+
+  /**
+   * The agent a person or agent named (AP-D070): its id, its word or its whole name
+   * `project-word`. Only agents that are not cleaned up have their word.
+   */
+  resolveAgentReference(actor: Actor, reference: string): string {
+    if (UUID.test(reference)) return reference;
+    const agent = this.#store.findLiveAgentSessionByNameWord(agentNameWordOf(reference));
+    if (agent === null) throw notFound(`agent named ${reference}`);
+    this.#authorize(actor, "state.read", agent.projectId);
+    return agent.id;
+  }
+
   /** Whether a job's goal, tasks or delegations reach a project. */
   #jobTouches(
     goal: Instruction,
@@ -2420,8 +3174,16 @@ export class AgentPlatformCore {
    * Who worked on a job (AP-D036, AP-D049): its tasks' assignees and reviewers, the agents its
    * delegations went to, and the agents started for its tasks. Callers leave out orchestrators.
    */
-  #jobAgentIds(tasks: readonly AgentTask[], delegations: readonly Instruction[]): Set<string> {
+  #jobAgentIds(
+    tasks: readonly AgentTask[],
+    delegations: readonly Instruction[],
+    /** The job, so a room's members count even before they have a task (AP-D087). */
+    goalId: string | null = null,
+  ): Set<string> {
     const linked = new Set<string>();
+    if (goalId !== null) {
+      for (const member of this.#store.rooms.listMembers(goalId)) linked.add(member.agentSessionId);
+    }
     for (const task of tasks) {
       if (task.assigneeAgentSessionId !== null) linked.add(task.assigneeAgentSessionId);
       for (const review of this.#store.listReviews(task.id)) {
@@ -2470,7 +3232,7 @@ export class AgentPlatformCore {
       const delegations = work.delegations
         .filter((item) => item.goalId === goal.id)
         .map((item) => item.instruction);
-      const linked = this.#jobAgentIds(tasks, delegations);
+      const linked = this.#jobAgentIds(tasks, delegations, goal.id);
       const own = agents.filter((agent) => linked.has(agent.id));
       const ownIds = new Set(own.map((agent) => agent.id));
       const taskIds = new Set(tasks.map((task) => task.id));
@@ -2530,6 +3292,647 @@ export class AgentPlatformCore {
       throw new AgentPlatformError("AGENT_ROLE_DENIED", "Only Naru checks for stalls.");
     }
     return this.#store.listProjectsWithOpenTasks();
+  }
+
+  /** Projects that open jobs reach (their goal, tasks or delegations), for Naru's own watches. */
+  listOpenJobProjectIds(actor: Actor): string[] {
+    if (actor.kind === "agent") {
+      throw new AgentPlatformError("AGENT_ROLE_DENIED", "Only Naru watches projects.");
+    }
+    const goals = this.#store.listHumanGoals(40);
+    const completed = new Set(
+      this.#store
+        .listJobStates(goals.map((goal) => goal.id))
+        .filter((state) => state.completedAt)
+        .map((state) => state.goalId),
+    );
+    const open = goals.filter((goal) => !completed.has(goal.id));
+    const work = this.#store.listGoalWork(open.map((goal) => goal.id));
+    return [
+      ...new Set(
+        [
+          ...open.map((goal) => scopeProjectId(goal.scope)),
+          ...work.tasks.map((item) => item.task.projectId),
+          ...work.delegations.map((item) => scopeProjectId(item.instruction.scope)),
+        ].filter((id): id is string => id !== null),
+      ),
+    ].sort();
+  }
+
+  /**
+   * Naru saw a project change outside its agents' turns (AP-D071): new commits, a branch move or
+   * files in git status. The event wakes the project's orchestrator and shows in the conversations
+   * of the project's open jobs. Only the paths and counts are kept, never file contents.
+   */
+  recordOutsideChange(
+    context: CommandContext,
+    input: {
+      readonly projectId: string;
+      /** The project or worktree checkout it was seen in, when that is not the project itself. */
+      readonly checkoutProjectId?: string;
+      readonly branch: string | null;
+      readonly commits: number;
+      readonly paths: readonly string[];
+    },
+  ): void {
+    this.#requireSystem(context.actor);
+    this.#command(
+      context,
+      "project.changed_outside",
+      input,
+      "project",
+      (events) => {
+        this.#requireProject(input.projectId);
+        // An event value holds up to 200 characters: the paths that fit, one per line, and a count.
+        const kept: string[] = [];
+        for (const path of input.paths) {
+          if ([...kept, path].join("\n").length > OUTSIDE_CHANGE_PATH_CHARACTERS) break;
+          kept.push(path);
+        }
+        events.push({
+          type: "project.changed_outside",
+          projectId: input.projectId,
+          subjectId: input.checkoutProjectId ?? input.projectId,
+          data: {
+            branch: input.branch,
+            commits: input.commits,
+            files: input.paths.length,
+            paths: kept.join("\n"),
+          },
+        });
+        return input.projectId;
+      },
+      (id) => id,
+    );
+  }
+
+  // The conversation map (AP-D064, AP-D080) ------------------------------------------------------
+
+  /**
+   * The conversations the person opened in Naru Panes (Claude, Codex), each named the first time
+   * Naru sees it with a word no live agent or other conversation has.
+   */
+  listPaneConversations(actor: Actor): PaneConversation[] {
+    this.#requireHuman(actor);
+    this.#nameNewPaneConversations();
+    return this.#store.listPaneConversations();
+  }
+
+  /** The whole map for the agent in a conversation the person opened (Pane tool). */
+  conversationMapForPane(paneId: string): {
+    readonly you: string | null;
+    readonly conversations: ConversationEntry[];
+  } {
+    const conversations = this.listConversations(HUMAN_ACTOR);
+    const you = conversations.find((entry) => entry.paneId === paneId)?.name ?? null;
+    return { you, conversations };
+  }
+
+  /**
+   * The agent in a conversation the person opened talks to another by name (Pane tool
+   * `talk_to_agent`): to a managed agent it is a handover the person sends from the bar over this
+   * Pane (AP-D075); to another conversation the person opened it waits over that Pane (AP-D080).
+   */
+  talkFromPane(
+    paneId: string,
+    input: { readonly name: string; readonly text: string },
+  ): { readonly handover: PaneHandover } | { readonly message: PaneMessage } {
+    const word = agentNameWordOf(input.name);
+    if (this.#store.findLiveAgentSessionByNameWord(word) !== null) {
+      return {
+        handover: this.proposeHandover(paneId, {
+          kind: "say",
+          agent: input.name,
+          text: input.text,
+        }),
+      };
+    }
+    const target = this.#paneConversationNamed(input.name);
+    if (target === null) {
+      throw new AgentPlatformError(
+        "AGENT_NOT_FOUND",
+        `No agent or conversation is named ${input.name}; see list_conversations.`,
+      );
+    }
+    if (target.paneId === paneId) {
+      throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "That is this conversation.");
+    }
+    const self = this.#requirePaneConversation(paneId);
+    const text = input.text.trim();
+    if (text === "") throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Nothing to say.");
+    const message: PaneMessage = {
+      id: this.#newId(),
+      paneId: target.paneId,
+      fromName: this.#conversationName(self.projectId, self.nameWord),
+      fromAgentSessionId: null,
+      fromPaneId: paneId,
+      text,
+      status: "pending",
+      createdAt: this.#timestamp(),
+      decidedAt: null,
+    };
+    this.#store.insertPaneMessage(message);
+    return { message };
+  }
+
+  #nameNewPaneConversations(): void {
+    this.#store.transaction(() => this.#store.nameNewPaneConversations(this.#timestamp()));
+  }
+
+  /**
+   * The map as an agent reads it: live agents and the person's own conversations, by name, with
+   * their one-line role, work place and state. A project narrows it to that project's.
+   */
+  listConversations(actor: Actor, projectId?: string): ConversationEntry[] {
+    if (projectId !== undefined) this.#authorize(actor, "state.read", projectId);
+    else if (actor.kind === "agent") this.#requireHuman(actor);
+    this.#nameNewPaneConversations();
+    const names = new Map(this.#store.listProjects().map((project) => [project.id, project.name]));
+    const inScope = (id: string | null) =>
+      projectId === undefined ||
+      id === projectId ||
+      (id !== null && this.#store.getWorktree(id)?.parentProjectId === projectId);
+    const agents = (projectId === undefined ? this.#allLiveAgents() : this.#liveAgents(projectId))
+      .filter((agent) => agent.nameWord !== null && agent.nameWord !== undefined)
+      .map((agent): ConversationEntry => ({
+        name: `${names.get(agent.projectId ?? "") ?? "naru"}-${agent.nameWord}`,
+        kind: "agent",
+        role: agent.role,
+        roleLine: agent.roleLine ?? null,
+        workPlace: names.get(agent.workProjectId ?? agent.projectId ?? "") ?? null,
+        state: agent.humanHoldSince === null ? agent.status : "held-by-person",
+        agentSessionId: agent.id,
+        paneId: agent.paneId,
+      }));
+    const panes = this.#store
+      .listPaneConversations()
+      .filter((pane) => inScope(pane.projectId))
+      .map((pane): ConversationEntry => ({
+        name: `${names.get(pane.projectId) ?? "naru"}-${pane.nameWord}`,
+        kind: "person-pane",
+        role: pane.kind === "codex" ? "codex" : "claude",
+        roleLine: pane.roleLine,
+        workPlace: names.get(pane.projectId) ?? null,
+        state: pane.status === "running" ? pane.activity : pane.status,
+        agentSessionId: null,
+        paneId: pane.paneId,
+      }));
+    return [...agents, ...panes];
+  }
+
+  #liveAgents(projectId: string): AgentSession[] {
+    return this.#store.listAgentSessions(projectId).filter((agent) => !agent.retiredAt);
+  }
+
+  #allLiveAgents(): AgentSession[] {
+    return this.#store
+      .listProjects()
+      .flatMap((project) => this.#liveAgents(project.id))
+      .filter((agent) => this.#store.getWorktree(agent.projectId ?? "") === null);
+  }
+
+  /** The person writes or clears a conversation's one-line role from the map (AP-D080). */
+  setRoleLine(
+    actor: Actor,
+    target: { readonly agentSessionId: string } | { readonly paneId: string },
+    roleLine: string | null,
+  ): void {
+    this.#requireHuman(actor);
+    const line = roleLine === null ? null : roleLine.trim() || null;
+    if ("agentSessionId" in target) {
+      this.#requireAgentSession(target.agentSessionId);
+      this.#store.setAgentRoleLine(target.agentSessionId, line, this.#timestamp());
+      return;
+    }
+    this.#requirePaneConversation(target.paneId);
+    this.#store.setPaneRoleLine(target.paneId, line, this.#timestamp());
+  }
+
+  /** The agent in a conversation the person opened writes what it is for (Pane tool). */
+  setOwnPaneRoleLine(paneId: string, roleLine: string): PaneConversation {
+    this.#nameNewPaneConversations();
+    this.#requirePaneConversation(paneId);
+    this.#store.setPaneRoleLine(paneId, roleLine.trim(), this.#timestamp());
+    return this.#requirePaneConversation(paneId);
+  }
+
+  /** A person-opened conversation by its word or full name. */
+  #paneConversationNamed(reference: string): PaneConversation | null {
+    this.#nameNewPaneConversations();
+    return this.#store.findPaneConversationByNameWord(agentNameWordOf(reference));
+  }
+
+  #requirePaneConversation(paneId: string): PaneConversation {
+    const conversation = this.#store.getPaneConversation(paneId);
+    if (conversation === null) throw notFound(`conversation in Pane ${paneId}`);
+    return conversation;
+  }
+
+  #conversationName(projectId: string | null, word: string): string {
+    const project = this.#store.listProjects().find((item) => item.id === projectId);
+    return `${project?.name ?? "naru"}-${word}`;
+  }
+
+  /**
+   * A managed agent says something to a conversation the person opened, by its name (AP-D080).
+   * It waits over that Pane until the person puts it in; Naru never types into their Pane.
+   */
+  talkToPane(
+    context: CommandContext,
+    input: { readonly pane: string; readonly text: string },
+  ): PaneMessage {
+    if (context.actor.kind !== "agent") {
+      throw new AgentPlatformError("AGENT_ROLE_DENIED", "Agents talk to the person's Panes.");
+    }
+    const target = this.#paneConversationNamed(input.pane);
+    if (target === null) {
+      throw new AgentPlatformError(
+        "AGENT_NOT_FOUND",
+        `No conversation the person opened is named ${input.pane}; see list_conversations.`,
+      );
+    }
+    const agent = this.#authorize(context.actor, "message.send", target.projectId)!;
+    return this.#command(
+      context,
+      "pane.talk",
+      input,
+      "pane_message",
+      () => {
+        const message: PaneMessage = {
+          id: this.#newId(),
+          paneId: target.paneId,
+          fromName: this.#conversationName(agent.projectId, agent.nameWord ?? "agent"),
+          fromAgentSessionId: agent.id,
+          fromPaneId: null,
+          text: input.text.trim(),
+          status: "pending",
+          createdAt: this.#timestamp(),
+          decidedAt: null,
+        };
+        this.#store.insertPaneMessage(message);
+        return message.id;
+      },
+      (id) => this.#store.getPaneMessage(id)!,
+    );
+  }
+
+  /** Messages waiting over the person's Panes for them to put in or drop. */
+  listPendingPaneMessages(actor: Actor): PaneMessage[] {
+    this.#requireHuman(actor);
+    return this.#store.listPendingPaneMessages();
+  }
+
+  /** The person put a message in its Pane's input, or dropped it. */
+  decidePaneMessage(actor: Actor, messageId: string, status: "put" | "dropped"): PaneMessage {
+    this.#requireHuman(actor);
+    const message = this.#store.getPaneMessage(messageId);
+    if (message === null) throw notFound(`message ${messageId}`);
+    if (!this.#store.decidePaneMessage(messageId, status, this.#timestamp())) {
+      throw new AgentPlatformError("AGENT_INVALID_STATE", "That message was already handled.");
+    }
+    return this.#store.getPaneMessage(messageId)!;
+  }
+
+  // Versions and alternatives (AP-D079) ----------------------------------------------------------
+
+  /**
+   * A request's version and its alternatives are drafts of the requester's own work place: the
+   * person checks what that agent made, not something of another place.
+   */
+  #checkHandoffDrafts(
+    agent: AgentSession | null,
+    draftId: string | undefined,
+    payload: HandoffPayload,
+  ): void {
+    const drafts = [
+      ...(draftId === undefined ? [] : [draftId]),
+      ...payload.options.flatMap((option) =>
+        option.draftId === undefined ? [] : [option.draftId],
+      ),
+    ];
+    if (drafts.length === 0) return;
+    const place = agent === null ? null : (agent.workProjectId ?? agent.projectId);
+    for (const id of drafts) {
+      const draft = this.#store.getDraft(id);
+      if (draft === null || (place !== null && draft.workProjectId !== place)) {
+        throw new AgentPlatformError(
+          "AGENT_INVALID_REFERENCE",
+          "A draft named here is not one of your work place's drafts.",
+        );
+      }
+    }
+  }
+
+  /**
+   * The person answers the version they looked at (T6): when the request moved to a newer draft,
+   * or its work place has one since, the answer waits until they look at it.
+   */
+  #requireCurrentVersion(handoff: Handoff, seenDraftId: string | undefined): void {
+    if (handoff.draftId === null || handoff.draftId === undefined || seenDraftId === undefined) {
+      return;
+    }
+    const asked = this.#store.getDraft(handoff.draftId);
+    const seen = this.#store.getDraft(seenDraftId);
+    if (asked === null) return;
+    const latest = this.#store.latestDraft(asked.workProjectId);
+    const current = latest !== null && latest.seq > asked.seq ? latest : asked;
+    if (seen === null || seen.workProjectId !== asked.workProjectId || seen.seq < current.seq) {
+      throw new AgentPlatformError(
+        "AGENT_REVISION_STALE",
+        `It changed since: look at draft ${current.seq} and answer again.`,
+      );
+    }
+  }
+
+  /**
+   * What a request asks the person to look at (AP-D079): the draft it asked about, the one that is
+   * current now (newer when the work place moved on), and the draft of each alternative.
+   */
+  handoffDrafts(
+    actor: Actor,
+    handoffId: string,
+  ): {
+    readonly asked: WorkDraft | null;
+    readonly current: WorkDraft | null;
+    readonly options: readonly { readonly label: string; readonly draft: WorkDraft }[];
+  } {
+    this.#requireHuman(actor);
+    const handoff = this.#requireHandoff(handoffId);
+    const asked =
+      handoff.draftId === null || handoff.draftId === undefined
+        ? null
+        : this.#store.getDraft(handoff.draftId);
+    const latest = asked === null ? null : this.#store.latestDraft(asked.workProjectId);
+    return {
+      asked,
+      current: latest !== null && asked !== null && latest.seq > asked.seq ? latest : asked,
+      options: handoff.payload.options.flatMap((option) => {
+        const draft = option.draftId === undefined ? null : this.#store.getDraft(option.draftId);
+        return draft === null ? [] : [{ label: option.label, draft }];
+      }),
+    };
+  }
+
+  /** A work place's draft by its number, for an agent naming its alternatives (AP-D079). */
+  draftIdBySeq(actor: Actor, workProjectId: string, seq: number): string {
+    this.#authorize(actor, "state.read", this.workPlaceProject(workProjectId));
+    const draft = this.#store.findDraft(workProjectId, seq);
+    if (draft === null) throw notFound(`draft ${seq}`);
+    return draft.id;
+  }
+
+  /** The latest draft of a work place, for Naru recording a request's version. */
+  latestDraft(actor: Actor, workProjectId: string): WorkDraft | null {
+    this.#requireSystem(actor);
+    return this.#store.latestDraft(workProjectId);
+  }
+
+  // Work place drafts (AP-D063, AP-D076, AP-D078) ------------------------------------------------
+
+  /** The latest draft's number and tree, for Naru to number the next and skip an unchanged one. */
+  lastDraft(
+    actor: Actor,
+    workProjectId: string,
+  ): { readonly seq: number; readonly tree: string } | null {
+    this.#requireSystem(actor);
+    return this.#store.lastDraft(workProjectId);
+  }
+
+  /** Naru stacked a draft of a work place (AP-D078). Nobody is woken. */
+  recordDraft(
+    actor: Actor,
+    input: {
+      readonly workProjectId: string;
+      readonly seq: number;
+      readonly ref: string;
+      readonly commit: string;
+      readonly tree: string;
+      readonly head: string | null;
+      readonly picture: WorkDraft["picture"];
+      readonly agentSessionId: string | null;
+      /** The agent's name for it, e.g. an alternative (AP-D079). */
+      readonly label?: string | null;
+    },
+  ): WorkDraft {
+    this.#requireSystem(actor);
+    this.#requireProject(input.workProjectId);
+    const projectId = this.workPlaceProject(input.workProjectId);
+    const appended: AgentEvent[] = [];
+    const draft = this.#store.transaction(() => {
+      const created: WorkDraft & { readonly tree: string } = {
+        id: this.#newId(),
+        workProjectId: input.workProjectId,
+        projectId,
+        seq: input.seq,
+        ref: input.ref,
+        commit: input.commit,
+        tree: input.tree,
+        head: input.head,
+        picture: input.picture,
+        agentSessionId: input.agentSessionId,
+        label: input.label ?? null,
+        starredAt: null,
+        createdAt: this.#timestamp(),
+      };
+      this.#store.insertDraft(created);
+      appended.push(
+        this.#store.appendEvent({
+          id: this.#newId(),
+          type: "draft.created",
+          projectId,
+          actor,
+          subjectId: created.id,
+          correlationId: input.workProjectId,
+          data: { seq: input.seq, picture: input.picture },
+          createdAt: created.createdAt,
+        }),
+      );
+      return this.#store.getDraft(created.id)!;
+    });
+    this.#emit(appended);
+    return draft;
+  }
+
+  /** A work place's drafts, oldest first: for the person, and for agents of its project. */
+  listDrafts(actor: Actor, workProjectId: string): WorkDraft[] {
+    this.#requireProject(workProjectId);
+    this.#authorize(actor, "state.read", this.workPlaceProject(workProjectId));
+    return this.#store.listDrafts(workProjectId);
+  }
+
+  getDraft(actor: Actor, draftId: string): WorkDraft {
+    const draft = this.#store.getDraft(draftId);
+    if (draft === null) throw notFound("draft");
+    this.#authorize(actor, "state.read", draft.projectId);
+    return draft;
+  }
+
+  /** The person stars a draft, or takes the star away. */
+  setDraftStar(
+    actor: Actor,
+    input: { readonly draftId: string; readonly starred: boolean },
+  ): WorkDraft {
+    this.#requireHuman(actor);
+    const draft = this.#store.getDraft(input.draftId);
+    if (draft === null) throw notFound("draft");
+    this.#store.setDraftStar(draft.id, input.starred ? this.#timestamp() : null);
+    return this.#store.getDraft(draft.id)!;
+  }
+
+  // Work place previews (AP-D062, AP-D073) -------------------------------------------------------
+
+  /** The project a work place belongs to: a worktree Naru made belongs to its parent. */
+  workPlaceProject(workProjectId: string): string {
+    return this.#store.getWorktree(workProjectId)?.parentProjectId ?? workProjectId;
+  }
+
+  /** Whether the actor may start a work place's preview: agents that start processes there. */
+  authorizePreview(actor: Actor, workProjectId: string): void {
+    this.#requireProject(workProjectId);
+    this.#authorize(actor, "process.start", this.workPlaceProject(workProjectId));
+  }
+
+  getPreview(actor: Actor, workProjectId: string): WorkPreview | null {
+    this.#authorize(actor, "state.read", this.workPlaceProject(workProjectId));
+    return this.#store.getPreview(workProjectId);
+  }
+
+  /** Every work place's preview for the person or Naru; an agent reads its own project's. */
+  listPreviews(actor: Actor): WorkPreview[] {
+    if (actor.kind !== "agent") return this.#store.listPreviews();
+    const projectId = this.#actorProject(actor);
+    return projectId === null ? [] : this.#store.listPreviews([projectId]);
+  }
+
+  /**
+   * Records that a work place's preview runs (AP-D073): on the port Naru fixed for it, with the
+   * command, path, process and the commit it was started from. A work place keeps its port, unless
+   * something else took it where the person's phone opens it (AP-D082): `movedFrom` names that
+   * port and the preview moves once.
+   */
+  recordPreviewStarted(
+    context: CommandContext,
+    input: {
+      readonly workProjectId: string;
+      readonly port: number;
+      readonly command: string;
+      readonly path: string;
+      readonly processId: string;
+      readonly commit: string | null;
+      readonly movedFrom?: number;
+    },
+  ): WorkPreview {
+    this.authorizePreview(context.actor, input.workProjectId);
+    return this.#command(
+      context,
+      "preview.start",
+      input,
+      "preview",
+      (events) => {
+        const existing = this.#store.getPreview(input.workProjectId);
+        if (
+          existing !== null &&
+          existing.port !== input.port &&
+          existing.port !== input.movedFrom
+        ) {
+          throw new AgentPlatformError("AGENT_INVALID_STATE", "A work place keeps its port.");
+        }
+        const projectId = this.workPlaceProject(input.workProjectId);
+        const now = this.#timestamp();
+        this.#store.savePreview({
+          workProjectId: input.workProjectId,
+          projectId,
+          port: input.port,
+          command: input.command,
+          path: input.path,
+          processId: input.processId,
+          commit: input.commit,
+          startedAt: now,
+          stoppedAt: null,
+          updatedAt: now,
+        });
+        events.push({
+          type: "preview.started",
+          projectId,
+          subjectId: input.workProjectId,
+          correlationId: input.processId,
+          data: {
+            port: input.port,
+            commit: input.commit,
+            ...(input.movedFrom === undefined ? {} : { movedFrom: input.movedFrom }),
+          },
+        });
+        return input.workProjectId;
+      },
+      (id) => this.#store.getPreview(id)!,
+    );
+  }
+
+  /**
+   * Naru gave up starting a preview that keeps ending right after it starts (T10): the project's
+   * orchestrator is woken to look at why. Naru only.
+   */
+  recordPreviewFailed(
+    actor: Actor,
+    input: { readonly workProjectId: string; readonly exitCode: number | null },
+  ): void {
+    this.#requireSystem(actor);
+    const preview = this.#store.getPreview(input.workProjectId);
+    if (preview === null) throw notFound("preview");
+    const event = this.#store.appendEvent({
+      id: this.#newId(),
+      type: "preview.failed",
+      projectId: preview.projectId,
+      actor,
+      subjectId: preview.workProjectId,
+      correlationId: preview.processId,
+      data: { port: preview.port, exitCode: input.exitCode },
+      createdAt: this.#timestamp(),
+    });
+    this.#emit([event]);
+  }
+
+  /** Whether Naru itself runs this process (a preview), not an agent. */
+  isNaruProcess(processId: string): boolean {
+    return this.#store.getSharedProcess(processId)?.agentSessionId === null;
+  }
+
+  /** The person turns a preview off; Naru starts it again only when someone starts it. */
+  recordPreviewStopped(context: CommandContext, input: { readonly workProjectId: string }): void {
+    if (context.actor.kind === "agent") {
+      throw new AgentPlatformError("AGENT_ROLE_DENIED", "Only the person turns a preview off.");
+    }
+    this.#command(
+      context,
+      "preview.stop",
+      input,
+      "preview",
+      (events) => {
+        const preview = this.#store.getPreview(input.workProjectId);
+        if (preview === null) throw notFound("preview");
+        const now = this.#timestamp();
+        this.#store.savePreview({ ...preview, stoppedAt: now, updatedAt: now });
+        events.push({
+          type: "preview.stopped",
+          projectId: preview.projectId,
+          subjectId: preview.workProjectId,
+        });
+        return preview.workProjectId;
+      },
+      (id) => id,
+    );
+  }
+
+  /**
+   * Projects where the person's words of the last day were not read by an orchestrator (AP-D069):
+   * the conversation shows them unread, and Naru notices the stall like stopped work.
+   */
+  listProjectsWithUnreadWords(actor: Actor): string[] {
+    if (actor.kind === "agent") {
+      throw new AgentPlatformError("AGENT_ROLE_DENIED", "Only Naru checks for stalls.");
+    }
+    const since = new Date(Date.parse(this.#timestamp()) - 24 * 3_600_000).toISOString();
+    return this.#store.listProjectsWithUnreadHumanWords(since);
   }
 
   /** Cleaned-up agents, for the person's screens to name them in old records (AP-D033). */
@@ -2710,7 +4113,42 @@ export class AgentPlatformCore {
   getHandoff(actor: Actor, handoffId: string): Handoff {
     const handoff = this.#requireHandoff(handoffId);
     this.#authorize(actor, "state.read", handoff.projectId);
+    // The requesting agent read the person's answer (AP-D074).
+    if (
+      actor.kind === "agent" &&
+      handoff.status === "resolved" &&
+      handoff.requestedBy.kind === "agent" &&
+      handoff.requestedBy.agentSessionId === actor.agentSessionId
+    ) {
+      this.#store.recordHandoffReceipt(
+        actor.agentSessionId,
+        [handoff.id],
+        "read_at",
+        this.#timestamp(),
+      );
+    }
     return handoff;
+  }
+
+  /**
+   * The answers a turn of an agent started with (AP-D074): Naru delivered a wakeup that named the
+   * resolution of its own requests and the runtime accepted the turn. Only Naru records this.
+   */
+  recordHandoffDeliveries(
+    actor: Actor,
+    input: { readonly agentSessionId: string; readonly handoffIds: readonly string[] },
+  ): void {
+    this.#requireSystem(actor);
+    const own = input.handoffIds.filter((id) => {
+      const handoff = this.#store.getHandoff(id);
+      return (
+        handoff?.status === "resolved" &&
+        handoff.requestedBy.kind === "agent" &&
+        handoff.requestedBy.agentSessionId === input.agentSessionId
+      );
+    });
+    if (own.length === 0) return;
+    this.#store.recordHandoffReceipt(input.agentSessionId, own, "delivered_at", this.#timestamp());
   }
 
   // Handoffs -------------------------------------------------------------------------------------
@@ -2723,6 +4161,8 @@ export class AgentPlatformCore {
       readonly payload: HandoffPayload;
       /** The job it belongs to (AP-D050); Naru finds it when not given. */
       readonly jobGoalId?: string;
+      /** The version the person checks: a draft of the requester's work place (AP-D079). */
+      readonly draftId?: string;
     },
   ): Handoff {
     const agent = this.#authorize(context.actor, "handoff.request", input.projectId);
@@ -2733,14 +4173,20 @@ export class AgentPlatformCore {
       "handoff",
       (events) => {
         if (input.projectId !== null) this.#requireProject(input.projectId);
-        this.#checkHandoffPayload(input.projectId, input.payload);
+        const payload =
+          input.kind === "terminal-control"
+            ? this.#withOwnProcess(agent, input.projectId, input.payload)
+            : input.payload;
+        this.#checkHandoffPayload(input.projectId, payload);
+        this.#checkHandoffDrafts(agent, input.draftId, payload);
+        if (input.kind === "manual-test") this.#requireReviewedPiece(agent, payload);
         const handoff: Handoff = {
           id: this.#newId(),
           projectId: input.projectId,
           kind: input.kind,
           status: "open",
           requestedBy: context.actor,
-          payload: input.payload,
+          payload,
           resolution: null,
           jobGoalId: this.#handoffJob(
             agent,
@@ -2749,6 +4195,7 @@ export class AgentPlatformCore {
             input.payload.blockingTaskIds,
           ),
           round: 1,
+          draftId: input.draftId ?? null,
           createdAt: this.#timestamp(),
           updatedAt: null,
           resolvedAt: null,
@@ -2766,12 +4213,45 @@ export class AgentPlatformCore {
     );
   }
 
+  /**
+   * A worker's check of its own piece goes to the person once the piece passed review (AP-D057):
+   * the person sees work a reviewer already judged. Choosing between drafts is a question
+   * (`product-decision`) and goes at once. Orchestrators check whole jobs and are not held here.
+   */
+  #requireReviewedPiece(agent: AgentSession | null, payload: HandoffPayload): void {
+    if (agent === null || (agent.role !== "worker" && agent.role !== "specialist")) return;
+    const own = new Set<string>(
+      [agent.taskId ?? null, this.#store.findCurrentTaskForAgent(agent.id)?.id ?? null].filter(
+        (id): id is string => id !== null,
+      ),
+    );
+    for (const taskId of payload.blockingTaskIds) {
+      if (this.#store.getTask(taskId)?.assigneeAgentSessionId === agent.id) own.add(taskId);
+    }
+    for (const taskId of own) {
+      const reviews = this.#store.listReviews(taskId);
+      const passed = (["correctness", "intent"] as const).every(
+        (kind) => reviews.filter((review) => review.kind === kind).at(-1)?.verdict === "pass",
+      );
+      if (!passed) {
+        throw new AgentPlatformError(
+          "AGENT_INVALID_STATE",
+          "The person checks a piece after its review passed. Put your task to review and ask " +
+            "again once both reviews pass; to let the person choose between drafts, ask a " +
+            "product-decision instead.",
+        );
+      }
+    }
+  }
+
   resolveHandoff(
     context: CommandContext,
     input: {
       readonly handoffId: string;
       readonly decision: string;
       readonly chosenOption?: string;
+      /** The draft the person looked at (AP-D079). */
+      readonly seenDraftId?: string;
     },
   ): Handoff {
     this.#requireHuman(context.actor);
@@ -2782,10 +4262,15 @@ export class AgentPlatformCore {
       "handoff",
       (events) => {
         const handoff = this.#requireHandoff(input.handoffId);
+        this.#requireCurrentVersion(handoff, input.seenDraftId);
         const resolved: Handoff = {
           ...handoff,
           status: "resolved",
-          resolution: { decision: input.decision, chosenOption: input.chosenOption ?? null },
+          resolution: {
+            decision: input.decision,
+            chosenOption: input.chosenOption ?? null,
+            ...(input.seenDraftId === undefined ? {} : { seenDraftId: input.seenDraftId }),
+          },
           resolvedAt: this.#timestamp(),
         };
         if (!this.#store.closeHandoff(resolved)) {
@@ -2809,10 +4294,15 @@ export class AgentPlatformCore {
    */
   updateHandoff(
     context: CommandContext,
-    input: { readonly handoffId: string; readonly payload: HandoffPayload },
+    input: {
+      readonly handoffId: string;
+      readonly payload: HandoffPayload;
+      /** The next round's version (AP-D079); the last one stays when not given. */
+      readonly draftId?: string;
+    },
   ): Handoff {
     const current = this.#requireHandoff(input.handoffId);
-    this.#authorize(context.actor, "handoff.update", current.projectId);
+    const agent = this.#authorize(context.actor, "handoff.update", current.projectId);
     if (
       context.actor.kind !== "agent" ||
       current.requestedBy.kind !== "agent" ||
@@ -2827,11 +4317,17 @@ export class AgentPlatformCore {
       "handoff",
       (events) => {
         const handoff = this.#requireHandoff(input.handoffId);
-        this.#checkHandoffPayload(handoff.projectId, input.payload);
+        const payload =
+          handoff.kind === "terminal-control"
+            ? this.#withOwnProcess(agent, handoff.projectId, input.payload)
+            : input.payload;
+        this.#checkHandoffPayload(handoff.projectId, payload);
+        this.#checkHandoffDrafts(agent, input.draftId, payload);
         const updated: Handoff = {
           ...handoff,
-          payload: input.payload,
+          payload,
           round: (handoff.round ?? 1) + 1,
+          draftId: input.draftId ?? handoff.draftId ?? null,
           updatedAt: this.#timestamp(),
         };
         if (!this.#store.updateOpenHandoff(updated)) {
@@ -2847,6 +4343,68 @@ export class AgentPlatformCore {
       },
       (id) => this.#requireHandoff(id),
     );
+  }
+
+  /**
+   * A terminal-control request carries its terminal (AP-D085). When its agent attached no process
+   * and runs exactly one live process of its own in the request's project, Naru attaches that one,
+   * so the person opens the terminal from the request. Naru's previews are never an agent's own.
+   */
+  #withOwnProcess(
+    agent: AgentSession | null,
+    projectId: string | null,
+    payload: HandoffPayload,
+  ): HandoffPayload {
+    const attachments = payload.attachments ?? [];
+    if (
+      agent === null ||
+      projectId === null ||
+      attachments.some((attachment) => attachment.kind === "process") ||
+      attachments.length >= HANDOFF_ATTACHMENT_LIMIT
+    ) {
+      return payload;
+    }
+    const previews = new Set(this.#store.listPreviews().map((preview) => preview.processId));
+    const own = this.#store
+      .listSharedProcesses({ projectId })
+      .filter(
+        (process) =>
+          process.agentSessionId === agent.id &&
+          (process.status === "starting" || process.status === "running") &&
+          !previews.has(process.id),
+      );
+    if (own.length !== 1) return payload;
+    return {
+      ...payload,
+      attachments: [...attachments, { kind: "process", processId: own[0]!.id }],
+    };
+  }
+
+  /**
+   * Closes the open terminal-control requests that attach a process the person handed back
+   * (AP-D085). The answer says what happened; no option was chosen.
+   */
+  #closeTerminalRequests(processId: string, now: string, events: EventDraft[]): void {
+    const process = this.#requireSharedProcess(processId);
+    for (const handoff of this.#store.listOpenHandoffs(process.projectId)) {
+      const attached = (handoff.payload.attachments ?? []).some(
+        (attachment) => attachment.kind === "process" && attachment.processId === processId,
+      );
+      if (handoff.kind !== "terminal-control" || !attached) continue;
+      const resolved: Handoff = {
+        ...handoff,
+        status: "resolved",
+        resolution: { decision: "터미널을 돌려줬어요.", chosenOption: null },
+        resolvedAt: now,
+      };
+      if (!this.#store.closeHandoff(resolved)) continue;
+      events.push({
+        type: "handoff.resolved",
+        projectId: handoff.projectId,
+        subjectId: handoff.id,
+        data: { kind: handoff.kind, chosenOption: null, by: "hold-release" },
+      });
+    }
   }
 
   /** Blocking tasks and attached processes must be the handoff's project's (AP-D050). */
@@ -2883,7 +4441,24 @@ export class AgentPlatformCore {
     const blocking = blockingTaskIds[0];
     if (blocking !== undefined) return this.#goalOfTask(blocking);
     if (agent === null || agent.role === "main-orchestrator") return null;
-    if (agent.role === "project-orchestrator") return null;
+    // A room's worker asks in its room (AP-D087).
+    const room = this.#openRoomOf(agent.id);
+    if (room !== null) return room;
+    // An orchestrator runs many jobs and names the one it asks for; with only one open job in its
+    // project, the request is that job's (AP-D074), so it shows in that job's conversation.
+    if (agent.role === "project-orchestrator") {
+      const goals = this.#store
+        .listHumanGoals(40)
+        .filter((goal) => goal.scope.kind === "project" && goal.scope.projectId === projectId);
+      const completed = new Set(
+        this.#store
+          .listJobStates(goals.map((goal) => goal.id))
+          .filter((state) => state.completedAt)
+          .map((state) => state.goalId),
+      );
+      const open = goals.filter((goal) => !completed.has(goal.id));
+      return open.length === 1 ? open[0]!.id : null;
+    }
     if (agent.taskId) {
       const goal = this.#goalOfTask(agent.taskId);
       if (goal !== null) return goal;
@@ -3001,6 +4576,11 @@ export class AgentPlatformCore {
           correlationId: task.id,
           data: { kind: review.kind, verdict: review.verdict },
         });
+        // A review that does not pass sends the task back to work (AP-D084), so the worker's next
+        // move to review is a real change that wakes the orchestrator for the next review.
+        if (review.verdict !== "pass") {
+          this.#moveTask(task.id, { from: ["review"], to: "running", by: "review" }, events);
+        }
         return review.id;
       },
       (id) => this.#requireReview(id, task.id),
@@ -3025,6 +4605,17 @@ export class AgentPlatformCore {
       .listOpenHandoffs(task.projectId)
       .filter((handoff) => handoff.payload.blockingTaskIds.includes(task.id));
     for (const handoff of blocking) reasons.push(`open-handoff-${handoff.kind}`);
+    // A room's task also needs the person's approval and its orchestrator's OK (AP-D090).
+    if (this.roomOfTask(task.id) !== null) {
+      const request = this.#store.rooms.openMergeRequest(task.id);
+      if (request === null) reasons.push("no-merge-request");
+      else {
+        if (request.person === null) reasons.push("missing-person-approval");
+        else if (request.person === "declined") reasons.push("person-declined");
+        if (request.lead === null) reasons.push("missing-lead-ok");
+        else if (request.lead === "wait") reasons.push("lead-wait");
+      }
+    }
     return { open: reasons.length === 0, reasons };
   }
 
@@ -3122,6 +4713,23 @@ export class AgentPlatformCore {
     return { task, branch };
   }
 
+  /** A task's latest branch, for asking to merge it (AP-D090). */
+  taskBranch(actor: Actor, taskId: string): { readonly task: AgentTask; readonly branch: string } {
+    const task = this.#requireTask(taskId);
+    this.#authorize(actor, "task.merge", task.projectId);
+    const branch = this.#store
+      .listArtifacts(task.id)
+      .filter((artifact) => artifact.kind === "branch")
+      .at(-1)?.reference;
+    if (branch === undefined) {
+      throw new AgentPlatformError(
+        "AGENT_INVALID_STATE",
+        "The task has no branch yet; create_worktree first and commit there.",
+      );
+    }
+    return { task, branch };
+  }
+
   /** Records the commit a merge produced as the task's artifact. */
   recordMerge(
     context: CommandContext,
@@ -3153,6 +4761,34 @@ export class AgentPlatformCore {
           correlationId: task.id,
           data: { kind: artifact.kind, exitCode: null },
         });
+        // A room's merge ask is settled; its room sees the merge (AP-D090).
+        const request = this.#store.rooms.openMergeRequest(task.id);
+        if (request !== null) {
+          this.#store.rooms.updateMergeRequest({
+            ...request,
+            status: "merged",
+            closedAt: artifact.createdAt,
+          });
+          const room = this.#requireRoom(request.roomId);
+          this.#addTalk(events, {
+            projectId: room.projectId,
+            room,
+            author: context.actor.kind === "agent" ? context.actor.agentSessionId : null,
+            to: [TALK_ALL],
+            kind: "note",
+            text: `merged:${artifact.id}`,
+          });
+        }
+        // Integrated work is done (AP-D084): the job counts it finished without another step.
+        this.#moveTask(
+          task.id,
+          {
+            from: ["pending", "ready", "running", "blocked", "review", "failed"],
+            to: "done",
+            by: "merge",
+          },
+          events,
+        );
         return artifact.id;
       },
       (id) => this.#requireArtifact(id, task.id),
@@ -3237,6 +4873,1261 @@ export class AgentPlatformCore {
     );
   }
 
+  // Rooms (AP-D087~D091) -------------------------------------------------------------------------
+
+  /** Whether a job is a room the person opened with a button (AP-D087). */
+  isRoom(goalId: string): boolean {
+    return this.#store.rooms.isRoom(goalId);
+  }
+
+  /** Whether the actor is an orchestrator, which speaks in its place and watches rooms. */
+  isOrchestrator(actor: Actor): boolean {
+    if (actor.kind !== "agent") return false;
+    const agent = this.#store.getAgentSession(actor.agentSessionId);
+    return agent !== null && isOrchestratorRole(agent.role);
+  }
+
+  /** A room's tasks that have a worktree, with the project each merges into (AP-D092). */
+  roomWorkPlaces(roomId: string): {
+    readonly taskId: string;
+    readonly workProjectId: string;
+    readonly parentProjectId: string;
+  }[] {
+    const { tasks } = this.#jobWork(this.#requireRoom(roomId).id);
+    return this.#store.listTaskWorktrees(tasks.map((task) => task.id)).flatMap((worktree) =>
+      worktree.taskId === null
+        ? []
+        : [
+            {
+              taskId: worktree.taskId,
+              workProjectId: worktree.projectId,
+              parentProjectId: worktree.parentProjectId,
+            },
+          ],
+    );
+  }
+
+  /** The open room an agent is in (the newest); null outside rooms. */
+  agentRoom(actor: Actor): string | null {
+    return actor.kind === "agent" ? this.#openRoomOf(actor.agentSessionId) : null;
+  }
+
+  #openRoomOf(agentSessionId: string): string | null {
+    for (const roomId of this.#store.rooms.roomsOfAgent(agentSessionId)) {
+      if (!this.#store.getJobState(roomId)?.completedAt) return roomId;
+    }
+    return null;
+  }
+
+  /** The room an origin instruction serves when the agent is in it; null otherwise. */
+  #roomOfOrigin(originInstructionId: string, agentSessionId: string): string | null {
+    if (this.#store.getInstruction(originInstructionId) === null) return null;
+    const goal = this.#jobGoalOf(originInstructionId);
+    if (!this.#store.rooms.isRoom(goal)) return null;
+    return this.#store.rooms
+      .listMembers(goal)
+      .some((member) => member.agentSessionId === agentSessionId)
+      ? goal
+      : null;
+  }
+
+  /** The room a task serves, when its job is one. */
+  roomOfTask(taskId: string): string | null {
+    if (this.#store.getTask(taskId) === null) return null;
+    const goal = this.#goalOfTask(taskId);
+    return goal !== null && this.#store.rooms.isRoom(goal) ? goal : null;
+  }
+
+  /** What a room is about for wakeups (AP-D091): the room an event belongs to, if any. */
+  eventRoom(event: AgentEvent): string | null {
+    switch (event.type) {
+      case "job.message":
+        return typeof event.data.room === "string" ? event.data.room : null;
+      case "instruction.created":
+        return this.#store.rooms.isRoom(event.subjectId) ? event.subjectId : null;
+      case "task.created":
+      case "task.updated":
+        return this.roomOfTask(event.subjectId);
+      case "review.submitted":
+      case "artifact.published":
+        return event.correlationId === null ? null : this.roomOfTask(event.correlationId);
+      case "handoff.requested":
+      case "handoff.updated":
+      case "handoff.resolved":
+      case "handoff.cancelled": {
+        const goal = this.#store.getHandoff(event.subjectId)?.jobGoalId ?? null;
+        return goal !== null && this.#store.rooms.isRoom(goal) ? goal : null;
+      }
+      default:
+        return null;
+    }
+  }
+
+  /**
+   * The person opens a room with a button (AP-D087): their words become the job's goal. Naru then
+   * calls the first worker in (`callRoomAgent`). From the project place, an orchestrator's
+   * suggestion carries the person's words over unchanged.
+   */
+  openRoom(
+    context: CommandContext,
+    input: { readonly projectId: string; readonly verbatim: string; readonly fromTalkId?: string },
+  ): Room {
+    this.#requireHuman(context.actor);
+    return this.#command(
+      context,
+      "room.open",
+      input,
+      "room",
+      (events) => {
+        this.#requireProject(input.projectId);
+        let verbatim = input.verbatim;
+        if (input.fromTalkId !== undefined) {
+          const word = this.#store.rooms.getTalk(input.fromTalkId);
+          if (
+            word === null ||
+            word.roomId !== null ||
+            word.authorAgentSessionId !== null ||
+            word.projectId !== input.projectId
+          ) {
+            throw notFound("words in this project's place");
+          }
+          verbatim = word.text;
+        }
+        const goal = this.#instruction({
+          scope: { kind: "project", projectId: input.projectId },
+          author: { kind: "human" },
+          channel: "naru-ui",
+          originUserInstructionId: null,
+          supersedesId: null,
+          verbatim,
+        });
+        this.#store.rooms.insertRoom({
+          id: goal.id,
+          projectId: input.projectId,
+          title: null,
+          stage: null,
+          workerLimit: ROOM_LIMITS.workers,
+          limitAsk: null,
+          stoppedAt: null,
+          createdAt: goal.createdAt,
+        });
+        events.push(instructionCreated(goal));
+        return goal.id;
+      },
+      (id) => this.#requireRoom(id),
+    );
+  }
+
+  /**
+   * Calls an agent into a room (AP-D089): the person's first worker, or one a room's worker calls,
+   * in its own project or another. Workers and specialists past the room's limit are refused and
+   * the ask waits for the person (AP-D091); reviewers do not count.
+   */
+  callRoomAgent(
+    context: CommandContext,
+    input: {
+      readonly roomId?: string;
+      readonly projectId: string;
+      readonly role: "worker" | "reviewer" | "specialist";
+      readonly runtime: "claude" | "codex" | "antigravity";
+      readonly taskId?: string;
+      readonly roleLine?: string;
+      readonly why?: string;
+    },
+  ): AgentSession {
+    const caller = this.#roomActor(context.actor);
+    const roomId = input.roomId ?? (caller === null ? null : this.#openRoomOf(caller.id));
+    if (roomId === null) {
+      throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Name the room (its job id).");
+    }
+    const room = this.#requireRoom(roomId);
+    this.#requireOpenRoom(room);
+    if (caller !== null) {
+      this.#requireMember(room, caller);
+      this.#authorize(context.actor, "agent.spawn", caller.projectId);
+    }
+    if (input.role !== "reviewer" && !this.commandRecorded(context.actor, context.idempotencyKey)) {
+      const workers = this.#roomWorkers(room).length;
+      if (workers >= room.workerLimit) {
+        if (caller !== null) this.#askForWorker(context, room, caller, input.why ?? input.roleLine);
+        throw new AgentPlatformError(
+          "AGENT_INVALID_STATE",
+          `This room already has ${workers} workers, its limit. Naru asked the person for one ` +
+            "more; you wake when they answer. Until then, go on with the workers here.",
+        );
+      }
+    }
+    return this.#command(
+      context,
+      "room.call",
+      input,
+      "agent_session",
+      (events) => {
+        const place = this.#workPlace(input.projectId, input.role, input.taskId);
+        const now = this.#timestamp();
+        const id = this.#newId();
+        const session: AgentSession = {
+          id,
+          projectId: place.projectId,
+          role: input.role,
+          runtime: input.runtime,
+          runtimeSessionRef: null,
+          parentAgentSessionId: caller?.id ?? null,
+          native: false,
+          observation: "transcript",
+          conversationWriter: "orchestrator",
+          humanHoldSince: null,
+          status: "starting",
+          paneId: null,
+          launchMode: "runner",
+          taskId: place.taskId,
+          workProjectId: place.workProjectId,
+          nameWord: this.#store.freeNameWord(id),
+          ...(input.roleLine === undefined ? {} : { roleLine: input.roleLine }),
+          createdAt: now,
+          updatedAt: now,
+        };
+        this.#store.insertAgentSession(session);
+        events.push({
+          type: "agent_session.registered",
+          projectId: session.projectId,
+          subjectId: session.id,
+          data: { role: session.role, runtime: session.runtime, observation: session.observation },
+        });
+        this.#store.rooms.insertMember(room.id, {
+          agentSessionId: id,
+          calledBy: caller?.id ?? null,
+          joinedAt: now,
+        });
+        this.#addTalk(events, {
+          projectId: room.projectId,
+          room,
+          author: id,
+          to: [TALK_ALL],
+          kind: "joined",
+          text: (input.roleLine ?? input.why ?? "").trim(),
+        });
+        return id;
+      },
+      (id) => this.#requireAgentSession(id),
+    );
+  }
+
+  /** Records a worker's ask past the room's limit for the person (AP-D091). */
+  #askForWorker(
+    context: CommandContext,
+    room: Room,
+    caller: AgentSession,
+    why: string | undefined,
+  ): void {
+    this.#command(
+      { actor: context.actor, idempotencyKey: `${context.idempotencyKey}:limit` },
+      "room.limit_ask",
+      { roomId: room.id },
+      "room",
+      (events) => {
+        const current = this.#requireRoom(room.id);
+        const ask = { by: caller.id, why: (why ?? "").trim(), at: this.#timestamp() };
+        this.#store.rooms.updateRoom({ ...current, limitAsk: ask });
+        this.#addTalk(events, {
+          projectId: room.projectId,
+          room: current,
+          author: caller.id,
+          to: [TALK_PERSON],
+          kind: "note",
+          text: ask.why,
+        });
+        return room.id;
+      },
+      (id) => this.#requireRoom(id),
+    );
+  }
+
+  /** The person answers a worker's ask for one more worker (AP-D091). */
+  answerWorkerLimit(
+    context: CommandContext,
+    input: { readonly roomId: string; readonly allow: boolean },
+  ): Room {
+    this.#requireHuman(context.actor);
+    return this.#command(
+      context,
+      "room.limit_answer",
+      input,
+      "room",
+      (events) => {
+        const room = this.#requireRoom(input.roomId);
+        const ask = room.limitAsk;
+        if (ask === null) throw new AgentPlatformError("AGENT_INVALID_STATE", "Nobody asked.");
+        const next: Room = {
+          ...room,
+          limitAsk: null,
+          workerLimit: input.allow ? room.workerLimit + 1 : room.workerLimit,
+        };
+        this.#store.rooms.updateRoom(next);
+        this.#addTalk(events, {
+          projectId: room.projectId,
+          room: next,
+          author: null,
+          to: [ask.by],
+          kind: "note",
+          text: input.allow
+            ? "The person allowed one more worker in this room. Call it again."
+            : "The person said not to call another worker. Go on with the workers here.",
+        });
+        return room.id;
+      },
+      (id) => this.#requireRoom(id),
+    );
+  }
+
+  /**
+   * Words in a room or a project place (AP-D088), verbatim. They wake whom they are for: agents
+   * named, or everyone in the room for `all`. In a room the project orchestrator's words are its
+   * stepping in (`watch`); in the place it answers the person. Agents' words to agents stop at the
+   * room's limit until the person speaks again (AP-D091).
+   */
+  say(
+    context: CommandContext,
+    input: {
+      readonly roomId: string | null;
+      /** The project place when there is no room: the person names it, an agent's is its own. */
+      readonly projectId?: string;
+      readonly to: readonly string[];
+      readonly text: string;
+      /** An orchestrator suggesting a room for the person's words in the place (AP-D087). */
+      readonly opensFrom?: string;
+    },
+  ): Talk {
+    if (context.actor.kind === "system") {
+      throw new AgentPlatformError("AGENT_ROLE_DENIED", "Naru does not speak in rooms.");
+    }
+    const agent = this.#roomActor(context.actor);
+    if (agent !== null) this.#authorize(context.actor, "job.message", agent.projectId);
+    const text = input.text.trim();
+    if (text === "") throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Words need text.");
+    const lead = agent !== null && isOrchestratorRole(agent.role);
+    if (input.roomId === null) {
+      return this.#sayInPlace(
+        context,
+        agent,
+        input.projectId ?? agent?.projectId ?? null,
+        text,
+        input.opensFrom,
+      );
+    }
+    const room = this.#requireRoom(input.roomId);
+    return this.#command(
+      context,
+      "room.say",
+      input,
+      "talk",
+      (events) => {
+        this.#requireOpenRoom(room);
+        const members = this.#store.rooms
+          .listMembers(room.id)
+          .map((member) => member.agentSessionId);
+        const watchers = this.#roomWatchers(room, members);
+        if (
+          agent !== null &&
+          !members.includes(agent.id) &&
+          !(lead && watchers.includes(agent.id))
+        ) {
+          throw new AgentPlatformError("AGENT_SCOPE_DENIED", "You are not in this room.");
+        }
+        const to = this.#roomRecipients(input.to, [...members, ...watchers], agent === null);
+        if (
+          agent !== null &&
+          !lead &&
+          !to.includes(TALK_PERSON) &&
+          this.#store.rooms.countExchanges(room.id) >= ROOM_LIMITS.exchanges
+        ) {
+          throw new AgentPlatformError(
+            "AGENT_INVALID_STATE",
+            `Agents said ${ROOM_LIMITS.exchanges} things to each other here since the person last ` +
+              "spoke, the room's limit. Tell the person where it stands (to: person) and wait.",
+          );
+        }
+        if (agent === null && room.stoppedAt !== null) {
+          this.#store.rooms.updateRoom({ ...room, stoppedAt: null });
+        }
+        return this.#addTalk(events, {
+          projectId: room.projectId,
+          room,
+          author: agent?.id ?? null,
+          to,
+          kind: lead ? "watch" : "say",
+          text,
+        }).id;
+      },
+      (id) => this.#store.rooms.getTalk(id)!,
+    );
+  }
+
+  #sayInPlace(
+    context: CommandContext,
+    agent: AgentSession | null,
+    projectId: string | null,
+    text: string,
+    opensFrom: string | undefined,
+  ): Talk {
+    if (projectId === null) {
+      throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Name the room or the project.");
+    }
+    if (agent !== null && agent.role !== "project-orchestrator") {
+      throw new AgentPlatformError(
+        "AGENT_ROLE_DENIED",
+        "Only the project orchestrator answers in the project place; say it in your room.",
+      );
+    }
+    return this.#command(
+      context,
+      "place.say",
+      { projectId, text, opensFrom },
+      "talk",
+      (events) => {
+        this.#requireProject(projectId);
+        if (opensFrom !== undefined) {
+          const word = this.#store.rooms.getTalk(opensFrom);
+          if (
+            word === null ||
+            word.roomId !== null ||
+            word.authorAgentSessionId !== null ||
+            word.projectId !== projectId
+          ) {
+            throw notFound("the person's words in this place");
+          }
+        }
+        if (agent !== null) {
+          return this.#addTalk(events, {
+            projectId,
+            room: null,
+            author: agent.id,
+            to: [TALK_PERSON],
+            kind: "say",
+            text,
+            opensFrom: opensFrom ?? null,
+          }).id;
+        }
+        const lead = this.leadProjectOrchestrator(projectId);
+        if (lead === null || lead.retiredAt) {
+          throw new AgentPlatformError("AGENT_INVALID_STATE", "The project has no orchestrator.");
+        }
+        return this.#addTalk(events, {
+          projectId,
+          room: null,
+          author: null,
+          to: [lead.id],
+          kind: "say",
+          text,
+        }).id;
+      },
+      (id) => this.#store.rooms.getTalk(id)!,
+    );
+  }
+
+  /**
+   * A worker names its room in a few words and says which stage it is in (AP-D087, AP-D088):
+   * talking, writing the document, or building. Without a stage Naru reads it from the record.
+   */
+  setRoomTitle(
+    context: CommandContext,
+    input: { readonly roomId?: string; readonly title?: string; readonly stage?: RoomStage },
+  ): Room {
+    const agent = this.#roomActor(context.actor);
+    const roomId = input.roomId ?? (agent === null ? null : this.#openRoomOf(agent.id));
+    if (roomId === null) throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Name the room.");
+    const room = this.#requireRoom(roomId);
+    if (agent !== null) this.#requireMember(room, agent);
+    const title =
+      input.title === undefined
+        ? undefined
+        : input.title.replace(/\s+/gu, " ").trim().slice(0, ROOM_LIMITS.titleCharacters);
+    if (title === "" || (title === undefined && input.stage === undefined)) {
+      throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Give a title or a stage.");
+    }
+    return this.#command(
+      context,
+      "room.title",
+      input,
+      "room",
+      () => {
+        const current = this.#requireRoom(room.id);
+        this.#store.rooms.updateRoom({
+          ...current,
+          ...(title === undefined ? {} : { title }),
+          ...(input.stage === undefined ? {} : { stage: input.stage }),
+        });
+        return room.id;
+      },
+      (id) => this.#requireRoom(id),
+    );
+  }
+
+  /**
+   * A worker shares a document it wrote with its room (AP-D088): a path inside its work place (its
+   * worktree, else its project). The screen reads the file where it is; sharing the same path again
+   * marks it changed.
+   */
+  shareRoomDocument(
+    context: CommandContext,
+    input: {
+      readonly roomId?: string;
+      readonly workProjectId?: string;
+      readonly path: string;
+      readonly title: string;
+    },
+  ): RoomDocument {
+    const agent = this.#roomActor(context.actor);
+    if (agent === null) {
+      throw new AgentPlatformError("AGENT_ROLE_DENIED", "Workers share their documents.");
+    }
+    const roomId = input.roomId ?? this.#openRoomOf(agent.id);
+    if (roomId === null) throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Name the room.");
+    const room = this.#requireRoom(roomId);
+    this.#requireMember(room, agent);
+    const workProjectId = input.workProjectId ?? agent.workProjectId ?? agent.projectId;
+    if (workProjectId === null || !this.#inAgentProject(agent, workProjectId)) {
+      throw new AgentPlatformError(
+        "AGENT_SCOPE_DENIED",
+        "Share a document from your own work place.",
+      );
+    }
+    const path = input.path.trim().replace(/^\.\/+/u, "");
+    if (path === "" || path.startsWith("/") || path.split(/[\\/]/u).includes("..")) {
+      throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Give a path inside the work place.");
+    }
+    return this.#command(
+      context,
+      "room.document",
+      { ...input, roomId: room.id, workProjectId, path },
+      "room_document",
+      (events) => {
+        this.#requireProject(workProjectId);
+        const now = this.#timestamp();
+        const document = this.#store.rooms.upsertDocument({
+          id: this.#newId(),
+          roomId: room.id,
+          workProjectId,
+          path,
+          title: input.title.trim().slice(0, NARU_AGENT_LIMITS.titleCharacters) || path,
+          byAgentSessionId: agent.id,
+          createdAt: now,
+          updatedAt: now,
+        });
+        this.#addTalk(events, {
+          projectId: room.projectId,
+          room,
+          author: agent.id,
+          to: [TALK_ALL],
+          kind: "note",
+          text: `document:${document.id}`,
+        });
+        return document.id;
+      },
+      (id) => this.#store.rooms.getDocument(id)!,
+    );
+  }
+
+  /**
+   * A worker asks to integrate its task (AP-D090): Naru keeps the commit it asks for. The person
+   * approves on their stream card, the orchestrator of the task's project gives its OK, and the
+   * merge then integrates only that commit. A newer ask replaces an open one.
+   */
+  requestMerge(
+    context: CommandContext,
+    input: { readonly taskId: string; readonly note: string; readonly headCommit: string },
+  ): MergeRequest {
+    const task = this.#requireTask(input.taskId);
+    const agent = this.#authorize(context.actor, "task.merge", task.projectId);
+    const roomId = this.roomOfTask(task.id);
+    if (roomId === null) {
+      throw new AgentPlatformError(
+        "AGENT_INVALID_STATE",
+        "Only a room's tasks ask to merge; outside rooms the orchestrator merges when the gate opens.",
+      );
+    }
+    const room = this.#requireRoom(roomId);
+    if (agent !== null) this.#requireMember(room, agent);
+    if (!/^[0-9a-f]{7,64}$/u.test(input.headCommit)) {
+      throw new AgentPlatformError(
+        "AGENT_INVALID_STATE",
+        "The task branch has no commit to merge.",
+      );
+    }
+    return this.#command(
+      context,
+      "room.merge_request",
+      input,
+      "merge_request",
+      (events) => {
+        this.#requireOpenRoom(room);
+        const now = this.#timestamp();
+        const open = this.#store.rooms.openMergeRequest(task.id);
+        if (open !== null) {
+          this.#store.rooms.updateMergeRequest({ ...open, status: "closed", closedAt: now });
+        }
+        const request: MergeRequest = {
+          id: this.#newId(),
+          taskId: task.id,
+          roomId: room.id,
+          requestedBy: agent?.id ?? "person",
+          headCommit: input.headCommit,
+          note: input.note.trim(),
+          person: null,
+          personAt: null,
+          lead: null,
+          leadBy: null,
+          leadNote: null,
+          leadAt: null,
+          status: "open",
+          createdAt: now,
+          closedAt: null,
+        };
+        this.#store.rooms.insertMergeRequest(request);
+        const lead = this.leadProjectOrchestrator(task.projectId);
+        this.#addTalk(events, {
+          projectId: room.projectId,
+          room,
+          author: agent?.id ?? null,
+          to: [TALK_PERSON, ...(lead === null || lead.retiredAt ? [] : [lead.id])],
+          kind: "note",
+          text: `merge:${request.id}`,
+        });
+        return request.id;
+      },
+      (id) => this.#store.rooms.getMergeRequest(id)!,
+    );
+  }
+
+  /**
+   * An answer to a merge ask (AP-D090): the person's approval, or the orchestrator's OK, given by
+   * the orchestrator of the task's project or by the person in its place. Wakes the worker that
+   * asked.
+   */
+  answerMerge(
+    context: CommandContext,
+    input: {
+      readonly requestId: string;
+      readonly as: "person" | "lead";
+      readonly approve: boolean;
+      readonly note?: string;
+    },
+  ): MergeRequest {
+    const request = this.#store.rooms.getMergeRequest(input.requestId);
+    if (request === null) throw notFound("merge request");
+    const task = this.#requireTask(request.taskId);
+    const agent = this.#roomActor(context.actor);
+    if (agent === null) {
+      this.#requireHuman(context.actor);
+    } else {
+      const lead = this.leadProjectOrchestrator(task.projectId);
+      if (input.as !== "lead" || lead?.id !== agent.id) {
+        throw new AgentPlatformError(
+          "AGENT_ROLE_DENIED",
+          "The orchestrator of the task's project answers a merge ask; the person approves it.",
+        );
+      }
+    }
+    return this.#command(
+      context,
+      "room.merge_answer",
+      input,
+      "merge_request",
+      (events) => {
+        const current = this.#store.rooms.getMergeRequest(request.id)!;
+        if (current.status !== "open") {
+          throw new AgentPlatformError("AGENT_INVALID_STATE", "This merge ask is no longer open.");
+        }
+        const now = this.#timestamp();
+        const next: MergeRequest =
+          input.as === "person"
+            ? { ...current, person: input.approve ? "approved" : "declined", personAt: now }
+            : {
+                ...current,
+                lead: input.approve ? "ok" : "wait",
+                leadBy: agent?.id ?? "person",
+                leadNote: input.note?.trim() || null,
+                leadAt: now,
+              };
+        this.#store.rooms.updateMergeRequest(next);
+        const room = this.#requireRoom(current.roomId);
+        this.#addTalk(events, {
+          projectId: room.projectId,
+          room,
+          author: agent?.id ?? null,
+          to: current.requestedBy === "person" ? [TALK_ALL] : [current.requestedBy],
+          kind: agent === null ? "note" : "watch",
+          text:
+            input.note?.trim() || `merge-${input.as}:${input.approve ? "yes" : "no"}:${current.id}`,
+        });
+        return current.id;
+      },
+      (id) => this.#store.rooms.getMergeRequest(id)!,
+    );
+  }
+
+  /** The commit a room's task may merge must be the one the person approved (AP-D090). */
+  assertMergeHead(taskId: string, headCommit: string): void {
+    if (this.roomOfTask(taskId) === null) return;
+    const request = this.#store.rooms.openMergeRequest(taskId);
+    if (request === null || request.headCommit !== headCommit) {
+      throw new AgentPlatformError(
+        "AGENT_INVALID_STATE",
+        `The task branch is at ${headCommit.slice(0, 12)}, not the commit the person approved. ` +
+          "Ask again with request_merge.",
+      );
+    }
+  }
+
+  /**
+   * The person stops a whole room (AP-D091): what Naru must stop now, and a note in the room. The
+   * runtime stops the agents and their processes; words to an agent start it again.
+   */
+  stopRoom(context: CommandContext, input: { readonly roomId: string }): StopResult {
+    this.#requireHuman(context.actor);
+    const room = this.#requireRoom(input.roomId);
+    const { tasks, delegations } = this.#jobWork(room.id);
+    const agentIds = [...this.#jobAgentIds(tasks, delegations, room.id)];
+    const result = this.#stopTargets(agentIds);
+    this.#command(
+      context,
+      "room.stop",
+      input,
+      "room",
+      (events) => {
+        this.#store.rooms.updateRoom({
+          ...this.#requireRoom(room.id),
+          stoppedAt: this.#timestamp(),
+        });
+        this.#addTalk(events, {
+          projectId: room.projectId,
+          room,
+          author: null,
+          to: [TALK_ALL],
+          kind: "note",
+          text: "stopped",
+        });
+        return room.id;
+      },
+      (id) => this.#requireRoom(id),
+    );
+    return result;
+  }
+
+  /** The person stops a whole project: every agent of it, its orchestrator too (AP-D091). */
+  stopProject(context: CommandContext, input: { readonly projectId: string }): StopResult {
+    this.#requireHuman(context.actor);
+    this.#requireProject(input.projectId);
+    const agentIds = this.#store
+      .listAgentSessions(input.projectId)
+      .filter((agent) => !agent.native)
+      .map((agent) => agent.id);
+    const result = this.#stopTargets(agentIds);
+    this.#command(
+      context,
+      "project.stop",
+      input,
+      "talk",
+      (events) => {
+        for (const room of this.#store.rooms.listRooms(input.projectId)) {
+          if (
+            room.projectId === input.projectId &&
+            room.stoppedAt === null &&
+            !this.#store.getJobState(room.id)?.completedAt
+          ) {
+            this.#store.rooms.updateRoom({ ...room, stoppedAt: this.#timestamp() });
+          }
+        }
+        return this.#addTalk(events, {
+          projectId: input.projectId,
+          room: null,
+          author: null,
+          to: [TALK_ALL],
+          kind: "note",
+          text: "stopped",
+        }).id;
+      },
+      (id) => this.#store.rooms.getTalk(id)!,
+    );
+    return result;
+  }
+
+  #stopTargets(agentIds: readonly string[]): StopResult {
+    const agents = agentIds
+      .map((id) => this.#store.getAgentSession(id))
+      .filter(
+        (agent): agent is AgentSession =>
+          agent !== null &&
+          !agent.retiredAt &&
+          !agent.native &&
+          !RETIRABLE_AGENT_STATUSES.has(agent.status),
+      );
+    const ids = new Set(agents.map((agent) => agent.id));
+    const processes = this.#store
+      .listSharedProcesses({})
+      .filter(
+        (process) =>
+          process.agentSessionId !== null &&
+          ids.has(process.agentSessionId) &&
+          !RETIRABLE_PROCESS_STATUSES.has(process.status) &&
+          !this.isNaruProcess(process.id),
+      );
+    return {
+      agentSessionIds: agents.map((agent) => agent.id),
+      processIds: processes.map((process) => process.id),
+    };
+  }
+
+  /** A room as its agents read it (`read_room`): names instead of ids, the last words verbatim. */
+  readRoom(actor: Actor, roomId: string | null, limit = 60): RoomRead {
+    const agent = this.#roomActor(actor);
+    const id = roomId ?? (agent === null ? null : this.#openRoomOf(agent.id));
+    if (id === null) throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Name the room.");
+    const view = this.getRoomView(HUMAN_ACTOR, id, limit);
+    if (agent !== null) {
+      const inRoom =
+        view.members.some((member) => member.agentSessionId === agent.id) ||
+        view.watcherAgentSessionIds.includes(agent.id);
+      if (!inRoom) throw new AgentPlatformError("AGENT_SCOPE_DENIED", "You are not in this room.");
+    }
+    const names = new Map(view.agents.map((each) => [each.id, this.#agentName(each)]));
+    const name = (who: string) =>
+      who === TALK_PERSON || who === TALK_ALL ? who : (names.get(who) ?? who);
+    return {
+      room: {
+        id: view.room.id,
+        title: roomTitle(view.room, view.goal),
+        project: this.#projectName(view.room.projectId),
+        projectId: view.room.projectId,
+        stage: view.stage,
+        stopped: view.room.stoppedAt !== null,
+        completed: view.completedAt !== null,
+      },
+      goal: view.goal.verbatim ?? "",
+      members: view.members.map((member) => {
+        const each = view.agents.find((item) => item.id === member.agentSessionId);
+        return {
+          name: name(member.agentSessionId),
+          role: each?.role ?? "worker",
+          project: each?.projectId == null ? null : this.#projectName(each.projectId),
+          status: each?.status ?? "unknown",
+          roleLine: each?.roleLine ?? null,
+        };
+      }),
+      watchers: view.watcherAgentSessionIds.map(name),
+      talk: view.talk.map((talk) => ({
+        id: talk.id,
+        from: talk.authorAgentSessionId === null ? TALK_PERSON : name(talk.authorAgentSessionId),
+        to: talk.to.map(name),
+        kind: talk.kind,
+        text: talk.text,
+        at: talk.createdAt,
+      })),
+      earlier: view.earlier,
+      tasks: view.tasks.map((item) => ({
+        id: item.task.id,
+        title: item.task.title,
+        status: item.task.status,
+        assignee:
+          item.task.assigneeAgentSessionId === null ? null : name(item.task.assigneeAgentSessionId),
+        workProjectId: item.workProjectId,
+      })),
+      documents: view.documents.map((document) => ({
+        id: document.id,
+        title: document.title,
+        path: document.path,
+        workProjectId: document.workProjectId,
+      })),
+      mergeRequests: view.mergeRequests
+        .filter((request) => request.status === "open")
+        .map((request) => ({
+          id: request.id,
+          taskId: request.taskId,
+          headCommit: request.headCommit,
+          person: request.person,
+          lead: request.lead,
+        })),
+      exchanges: view.exchanges,
+      limits: {
+        exchanges: ROOM_LIMITS.exchanges,
+        workers: view.room.workerLimit,
+      },
+    };
+  }
+
+  /** One room with what its screen and its stream card need (AP-D092). */
+  getRoomView(actor: Actor, roomId: string, talkLimit?: number): RoomView {
+    this.#requireHuman(actor);
+    const room = this.#requireRoom(roomId);
+    const { goal, tasks, delegations } = this.#jobWork(room.id);
+    const members = this.#store.rooms.listMembers(room.id);
+    const memberIds = members.map((member) => member.agentSessionId);
+    const watchers = this.#roomWatchers(room, memberIds);
+    const agentIds = new Set([
+      ...memberIds,
+      ...this.#jobAgentIds(tasks, delegations, room.id),
+      ...watchers,
+    ]);
+    const { talk, earlier } = this.#store.rooms.listRoomTalk(room.id, talkLimit);
+    for (const each of talk) {
+      if (each.authorAgentSessionId !== null) agentIds.add(each.authorAgentSessionId);
+    }
+    const worktrees = this.#store.listTaskWorktrees(tasks.map((task) => task.id));
+    const documents = this.#store.rooms.listDocuments([room.id]);
+    return {
+      room,
+      goal,
+      completedAt: this.#store.getJobState(room.id)?.completedAt ?? null,
+      // What its worker said, else the record: a worktree is building, a document is planning.
+      stage: room.stage ?? (worktrees.length > 0 ? "build" : documents.length > 0 ? "doc" : "talk"),
+      members,
+      agents: [...agentIds]
+        .map((id) => this.#store.getAgentSession(id))
+        .filter((agent): agent is AgentSession => agent !== null),
+      watcherAgentSessionIds: watchers,
+      talk: this.#withReceipts(talk),
+      earlier,
+      tasks: tasks.map((task) => ({
+        task,
+        workProjectId:
+          worktrees.filter((worktree) => worktree.taskId === task.id).at(-1)?.projectId ?? null,
+      })),
+      documents,
+      mergeRequests: this.#store.rooms.listMergeRequests(room.id),
+      handoffs: this.#store.listJobHandoffs(room.id),
+      exchanges: this.#store.rooms.countExchanges(room.id),
+    };
+  }
+
+  /** The person's words with when each agent took them in (AP-D095); for the person's views. */
+  #withReceipts(talk: readonly Talk[]): Talk[] {
+    const receipts = this.#store.rooms.talkReceipts(
+      talk.filter((each) => each.authorAgentSessionId === null).map((each) => each.id),
+    );
+    return talk.map((each) => {
+      const own = receipts.get(each.id);
+      return own === undefined ? each : { ...each, receipts: own };
+    });
+  }
+
+  /** An accepted turn carried the person's words to this agent (AP-D095). */
+  recordTalkDeliveries(
+    actor: Actor,
+    input: { readonly agentSessionId: string; readonly talkIds: readonly string[] },
+  ): void {
+    this.#requireSystem(actor);
+    this.#store.rooms.markTalkDelivered(input.agentSessionId, input.talkIds, this.#timestamp());
+  }
+
+  /** Open rooms (and those completed in the last day) for the stream, each with its last words. */
+  listRoomViews(actor: Actor, talkLimit = 40): RoomView[] {
+    this.#requireHuman(actor);
+    const dayAgo = new Date(this.#now().getTime() - 86_400_000).toISOString();
+    return this.#store.rooms
+      .listRooms(null)
+      .filter((room) => {
+        const completedAt = this.#store.getJobState(room.id)?.completedAt;
+        return !completedAt || completedAt >= dayAgo;
+      })
+      .map((room) => this.getRoomView(actor, room.id, talkLimit));
+  }
+
+  /** A project's place (AP-D092): talk with its orchestrator, its rooms, documents and steps in. */
+  getProjectPlace(actor: Actor, projectId: string): ProjectPlaceView {
+    this.#requireHuman(actor);
+    this.#requireProject(projectId);
+    const lead = this.leadProjectOrchestrator(projectId);
+    const rooms = this.#store.rooms.listRooms(projectId);
+    const orchestrators = this.#store
+      .listAgentSessions(projectId)
+      .filter((agent) => agent.role === "project-orchestrator")
+      .map((agent) => agent.id);
+    return {
+      projectId,
+      lead,
+      talk: this.#withReceipts(this.#store.rooms.listPlaceTalk(projectId, 100)),
+      rooms: rooms.map((room) => ({
+        id: room.id,
+        projectId: room.projectId,
+        title: roomTitle(room, this.#store.getInstruction(room.id)),
+        completedAt: this.#store.getJobState(room.id)?.completedAt ?? null,
+        stoppedAt: room.stoppedAt,
+      })),
+      documents: this.#store.rooms.listDocuments(rooms.map((room) => room.id)),
+      interventions: this.#store.rooms.listInterventions(orchestrators, 20),
+    };
+  }
+
+  /**
+   * The words a wakeup carries for an agent (AP-D088): room words addressed to it, verbatim, and
+   * the person's first words of a room it was called into. References stay in the event lines.
+   */
+  roomWakeLines(actor: Actor, agentSessionId: string, events: readonly AgentEvent[]): string[] {
+    if (actor.kind !== "system") return [];
+    const lines: string[] = [];
+    let left: number = ROOM_LIMITS.wakeCharacters;
+    const push = (line: string) => {
+      if (left <= 0) return;
+      const kept = line.length > left ? `${line.slice(0, left)}… (read_room for the rest)` : line;
+      left -= line.length;
+      lines.push(kept);
+    };
+    const seen = new Set<string>();
+    for (const event of events) {
+      if (event.type === "instruction.created" && this.#store.rooms.isRoom(event.subjectId)) {
+        const room = this.#store.rooms.getRoom(event.subjectId)!;
+        if (
+          !this.#store.rooms
+            .listMembers(room.id)
+            .some((member) => member.agentSessionId === agentSessionId)
+        ) {
+          continue;
+        }
+        const goal = this.#store.getInstruction(room.id);
+        push(
+          `The person opened room "${roomTitle(room, goal)}" (job ${room.id}) and you are its ` +
+            `worker. Their words:\n${goal?.verbatim ?? ""}`,
+        );
+        continue;
+      }
+      if (event.type !== "job.message" || typeof event.data.talk !== "string") continue;
+      if (seen.has(event.data.talk)) continue;
+      seen.add(event.data.talk);
+      const talk = this.#store.rooms.getTalk(event.data.talk);
+      if (talk === null || !this.#talkWakes(talk, agentSessionId)) continue;
+      const room = talk.roomId === null ? null : this.#store.rooms.getRoom(talk.roomId);
+      const from =
+        talk.authorAgentSessionId === null
+          ? "The person"
+          : this.#agentNameById(talk.authorAgentSessionId);
+      const to = talk.to
+        .map((who) => (who === TALK_PERSON || who === TALK_ALL ? who : this.#agentNameById(who)))
+        .join(", ");
+      const where =
+        room === null
+          ? "your project's place"
+          : `room "${roomTitle(room, this.#store.getInstruction(room.id))}" (job ${room.id})`;
+      push(`${from} → ${to} in ${where}:\n${this.#talkText(talk)}`);
+    }
+    return lines;
+  }
+
+  /** Whether a room's or place's words wake an agent: named in them, or in the room for `all`. */
+  #talkWakes(talk: Talk, agentSessionId: string): boolean {
+    if (talk.kind === "joined" || talk.authorAgentSessionId === agentSessionId) return false;
+    if (talk.to.includes(agentSessionId)) return true;
+    return (
+      talk.to.includes(TALK_ALL) &&
+      talk.kind === "say" &&
+      talk.roomId !== null &&
+      this.#store.rooms
+        .listMembers(talk.roomId)
+        .some((member) => member.agentSessionId === agentSessionId)
+    );
+  }
+
+  /** What Naru's notes mean, for an agent that wakes to one. */
+  #talkText(talk: Talk): string {
+    if (talk.kind !== "note") return talk.text;
+    const merge = /^merge:(.+)$/u.exec(talk.text);
+    if (merge !== null) {
+      const request = this.#store.rooms.getMergeRequest(merge[1]!);
+      return request === null
+        ? "A merge was asked."
+        : `Asks to merge task ${request.taskId} at ${request.headCommit.slice(0, 12)}: ${request.note}\n` +
+            "As the orchestrator, check overlaps and order with other rooms, then answer_merge.";
+    }
+    const answer = /^merge-(person|lead):(yes|no):(.+)$/u.exec(talk.text);
+    if (answer !== null) {
+      const who =
+        answer[1] === "person" ? "The person" : "The orchestrator (answered by the person)";
+      return `${who} ${answer[2] === "yes" ? "said yes to" : "held back"} your merge ask ${answer[3]}.`;
+    }
+    return talk.text;
+  }
+
+  #agentName(agent: AgentSession): string {
+    return agent.nameWord ?? agent.id.slice(0, 8);
+  }
+
+  #agentNameById(agentSessionId: string): string {
+    const agent = this.#store.getAgentSession(agentSessionId);
+    return agent === null ? agentSessionId.slice(0, 8) : this.#agentName(agent);
+  }
+
+  #projectName(projectId: string): string {
+    return (
+      this.#store.listProjects().find((project) => project.id === projectId)?.name ?? projectId
+    );
+  }
+
+  /**
+   * Who words in a room go to (AP-D088): `person`, `all`, or agents in it (members and the
+   * orchestrators watching) by id, word or `project-word`. The person cannot address themselves.
+   */
+  #roomRecipients(refs: readonly string[], inRoom: readonly string[], byPerson: boolean): string[] {
+    const agents = [...new Set(inRoom)]
+      .map((id) => this.#store.getAgentSession(id))
+      .filter((agent): agent is AgentSession => agent !== null && !agent.retiredAt);
+    const to: string[] = [];
+    for (const raw of refs) {
+      const ref = raw.trim();
+      const lower = ref.toLowerCase();
+      if (lower === TALK_PERSON || lower === "사람" || lower === "나") {
+        if (byPerson)
+          throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Name whom the words are for.");
+        to.push(TALK_PERSON);
+        continue;
+      }
+      if (lower === TALK_ALL || lower === "모두") {
+        to.push(TALK_ALL);
+        continue;
+      }
+      const word = agentNameWordOf(ref).toLowerCase();
+      const agent = agents.find(
+        (each) => each.id === ref || (each.nameWord ?? "").toLowerCase() === word,
+      );
+      if (agent === undefined) {
+        throw new AgentPlatformError(
+          "AGENT_INVALID_REFERENCE",
+          `Not in this room: ${ref}. In it: ${agents.map((each) => this.#agentName(each)).join(", ") || "nobody"}.`,
+        );
+      }
+      to.push(agent.id);
+    }
+    return [...new Set(to)];
+  }
+
+  /** The orchestrators that watch a room: its project's lead and every member project's lead. */
+  #roomWatchers(room: Room, memberIds: readonly string[]): string[] {
+    const projects = new Set([room.projectId]);
+    for (const id of memberIds) {
+      const projectId = this.#store.getAgentSession(id)?.projectId;
+      if (projectId) projects.add(projectId);
+    }
+    return [...projects]
+      .map((projectId) => this.leadProjectOrchestrator(projectId))
+      .filter((lead): lead is AgentSession => lead !== null && !lead.retiredAt)
+      .map((lead) => lead.id);
+  }
+
+  /** Workers and specialists in a room now (reviewers do not count, AP-D091). */
+  #roomWorkers(room: Room): AgentSession[] {
+    return this.#store.rooms
+      .listMembers(room.id)
+      .map((member) => this.#store.getAgentSession(member.agentSessionId))
+      .filter(
+        (agent): agent is AgentSession =>
+          agent !== null &&
+          !agent.retiredAt &&
+          (agent.role === "worker" || agent.role === "specialist"),
+      );
+  }
+
+  /** Adds a line of talk and its event, one per project that has someone in it (AP-D088). */
+  #addTalk(
+    events: EventDraft[],
+    input: {
+      readonly projectId: string;
+      readonly room: Room | null;
+      readonly author: string | null;
+      readonly to: readonly string[];
+      readonly kind: TalkKind;
+      readonly text: string;
+      readonly opensFrom?: string | null;
+    },
+  ): Talk {
+    const talk: Talk = {
+      id: this.#newId(),
+      projectId: input.projectId,
+      roomId: input.room?.id ?? null,
+      authorAgentSessionId: input.author,
+      to: [...input.to],
+      kind: input.kind,
+      text: input.text,
+      opensFrom: input.opensFrom ?? null,
+      createdAt: this.#timestamp(),
+    };
+    this.#store.rooms.insertTalk(talk);
+    // The person's words wait for each agent they are for until a turn carries them (AP-D095).
+    if (input.author === null && input.kind === "say") {
+      const named = input.to.includes(TALK_ALL)
+        ? input.room === null
+          ? []
+          : this.#store.rooms.listMembers(input.room.id).map((member) => member.agentSessionId)
+        : input.to.filter((id) => id !== TALK_PERSON);
+      const recipients = named.filter((id) => {
+        const recipient = this.#store.getAgentSession(id);
+        return recipient !== null && !recipient.retiredAt && !recipient.native;
+      });
+      this.#store.rooms.insertTalkReceipts(talk.id, recipients);
+    }
+    // Agents read only their own project's events, so a room with another project's worker leaves
+    // the event in both; each project's orchestrator watches its own copy.
+    const projects = new Set([input.projectId]);
+    const people = [
+      ...(input.room === null
+        ? []
+        : this.#store.rooms.listMembers(input.room.id).map((member) => member.agentSessionId)),
+      ...(input.author === null ? [] : [input.author]),
+      ...input.to,
+    ];
+    for (const id of people) {
+      if (id === TALK_PERSON || id === TALK_ALL) continue;
+      const projectId = this.#store.getAgentSession(id)?.projectId;
+      if (projectId) projects.add(projectId);
+    }
+    for (const projectId of projects) {
+      events.push({
+        type: "job.message",
+        projectId,
+        subjectId: input.room?.id ?? talk.id,
+        correlationId: talk.id,
+        data: { room: input.room?.id ?? null, talk: talk.id, kind: talk.kind },
+      });
+    }
+    return talk;
+  }
+
+  #requireRoom(roomId: string): Room {
+    const room = this.#store.rooms.getRoom(roomId);
+    if (room === null) throw notFound("room");
+    return room;
+  }
+
+  #requireOpenRoom(room: Room): void {
+    if (this.#store.getJobState(room.id)?.completedAt) {
+      throw new AgentPlatformError("AGENT_INVALID_STATE", "The person completed this room.");
+    }
+  }
+
+  #requireMember(room: Room, agent: AgentSession): void {
+    if (
+      !this.#store.rooms.listMembers(room.id).some((member) => member.agentSessionId === agent.id)
+    ) {
+      throw new AgentPlatformError("AGENT_SCOPE_DENIED", "You are not in this room.");
+    }
+  }
+
+  /** The acting agent, or null for the person (and Naru). */
+  #roomActor(actor: Actor): AgentSession | null {
+    if (actor.kind !== "agent") return null;
+    const agent = this.#requireAgentSession(actor.agentSessionId);
+    if (agent.status === "stopped" || agent.status === "failed" || agent.retiredAt) {
+      throw new AgentPlatformError("AGENT_SCOPE_DENIED", "The agent session is no longer active.");
+    }
+    return agent;
+  }
+
+  /** What a room's worker may do besides its role's commands, in its own room (AP-D089). */
+  #roomGrants(agent: AgentSession, command: AgentCommandName): boolean {
+    return (
+      (agent.role === "worker" || agent.role === "specialist") &&
+      ROOM_WORKER_COMMANDS.has(command) &&
+      this.#openRoomOf(agent.id) !== null
+    );
+  }
+
   // Events ---------------------------------------------------------------------------------------
 
   /**
@@ -3252,16 +6143,24 @@ export class AgentPlatformCore {
         const scope = this.#store.getInstruction(event.subjectId)?.scope;
         if (scope?.kind === "agent") return scope.agentSessionId === agentSessionId;
         if (scope?.kind === "task") return assignedTo(scope.taskId);
-        // A project's instructions go to its orchestrator, global ones to the main orchestrator.
+        // A project's instructions go to its orchestrator, global ones to the main orchestrator. A
+        // room's goal goes to its workers (AP-D088).
         if (scope?.kind === "project") {
+          if (this.#store.rooms.isRoom(event.subjectId)) {
+            return this.#store.rooms
+              .listMembers(event.subjectId)
+              .some((member) => member.agentSessionId === agentSessionId);
+          }
           return this.leadProjectOrchestrator(scope.projectId)?.id === agentSessionId;
         }
         const agent = this.#store.getAgentSession(agentSessionId);
         return scope?.kind === "global" && agent?.role === "main-orchestrator";
       }
       case "task.created":
-      case "task.updated":
         return assignedTo(event.subjectId);
+      case "task.updated":
+        // A merged, finished task needs nothing more from its worker (AP-D084).
+        return assignedTo(event.subjectId) && event.data.status !== "done";
       case "review.submitted":
         return assignedTo(event.correlationId);
       case "handoff.resolved":
@@ -3269,10 +6168,23 @@ export class AgentPlatformCore {
         const requester = this.#store.getHandoff(event.subjectId)?.requestedBy;
         return requester?.kind === "agent" && requester.agentSessionId === agentSessionId;
       }
+      // Words in a room or a project place wake whom they are for (AP-D088).
+      case "job.message": {
+        if (typeof event.data.talk !== "string") return false;
+        const talk = this.#store.rooms.getTalk(event.data.talk);
+        return talk !== null && this.#talkWakes(talk, agentSessionId);
+      }
       case "agent_session.hold_released":
         return event.subjectId === agentSessionId;
       case "shared_process.hold_released":
         return this.#store.getSharedProcess(event.subjectId)?.agentSessionId === agentSessionId;
+      // Its own process failed or was lost to a restart, e.g. the terminal a person was to type a
+      // password into (AP-D074): the agent prepares it again.
+      case "shared_process.updated":
+        return (
+          (event.data.status === "failed" || event.data.status === "unknown") &&
+          this.#store.getSharedProcess(event.subjectId)?.agentSessionId === agentSessionId
+        );
       default:
         return false;
     }
@@ -3412,7 +6324,7 @@ export class AgentPlatformCore {
     if (agent.status === "stopped" || agent.status === "failed") {
       throw new AgentPlatformError("AGENT_SCOPE_DENIED", "The agent session is no longer active.");
     }
-    if (!AGENT_ROLE_COMMANDS[agent.role].includes(command)) {
+    if (!AGENT_ROLE_COMMANDS[agent.role].includes(command) && !this.#roomGrants(agent, command)) {
       throw new AgentPlatformError("AGENT_ROLE_DENIED", `Role ${agent.role} cannot ${command}.`);
     }
     // The main orchestrator is global; every other role is confined to its own project.
@@ -3451,6 +6363,43 @@ export class AgentPlatformCore {
     );
   }
 
+  /**
+   * Naru moves a task itself when its own record settles it (AP-D084): a review that does not pass,
+   * a merge. Only from the given states; anything else is left as the agents set it.
+   */
+  #moveTask(
+    taskId: string,
+    move: {
+      readonly from: readonly AgentTaskStatus[];
+      readonly to: AgentTaskStatus;
+      readonly by: "review" | "merge";
+    },
+    events: EventDraft[],
+  ): void {
+    const task = this.#requireTask(taskId);
+    if (!move.from.includes(task.status)) return;
+    const next: AgentTask = {
+      ...task,
+      status: move.to,
+      revision: task.revision + 1,
+      updatedAt: this.#timestamp(),
+    };
+    if (!this.#store.updateTask(next, task.revision)) {
+      throw new AgentPlatformError("AGENT_REVISION_STALE", "The task changed; try again.");
+    }
+    events.push({
+      type: "task.updated",
+      projectId: next.projectId,
+      subjectId: next.id,
+      data: {
+        status: next.status,
+        previousStatus: task.status,
+        revision: next.revision,
+        by: move.by,
+      },
+    });
+  }
+
   #authorizeTaskUpdate(
     actor: Actor,
     task: AgentTask,
@@ -3459,7 +6408,10 @@ export class AgentPlatformCore {
   ): AgentSession | null {
     if (actor.kind !== "agent") return null;
     const agent = this.#requireAgentSession(actor.agentSessionId);
-    if (AGENT_ROLE_COMMANDS[agent.role].includes("task.update")) {
+    if (
+      AGENT_ROLE_COMMANDS[agent.role].includes("task.update") ||
+      this.#roomGrants(agent, "task.update")
+    ) {
       return this.#authorize(actor, "task.update", task.projectId);
     }
     this.#authorize(actor, "task.update_own_status", task.projectId);
@@ -3684,6 +6636,8 @@ const CAPABILITY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const CONVERSATION_INSTRUCTIONS = 200;
 /** The person's words outside an open job's work that an agent still reads (AP-D044). */
 const RECENT_WORDS = 20;
+/** Characters of paths one outside change keeps (AP-D071); the rest is only counted. */
+const OUTSIDE_CHANGE_PATH_CHARACTERS = 200;
 
 interface InstructionTarget {
   readonly projectId: string | null;
@@ -3863,8 +6817,10 @@ export interface AgentJob {
   readonly projectIds: readonly string[];
   /** When an orchestrator first passed it on. */
   readonly delegatedAt: string | null;
-  /** What the person asked in later rounds, after reopening it (AP-D036). */
+  /** What the person asked in later rounds, after reopening it (AP-D036) or its result (AP-D052). */
   readonly followUps: readonly Instruction[];
+  /** The person's other words in its conversation, which start no round (AP-D069). */
+  readonly replies: readonly Instruction[];
   readonly round: number;
   /** When the person completed it; null while open (AP-D036). */
   readonly completedAt: string | null;
@@ -3944,6 +6900,41 @@ export interface JobReportInput {
 }
 
 /** Everything a job left, for the result screen (AP-D052). */
+/** A job as its conversation (AP-D069). */
+export interface JobConversation {
+  readonly job: AgentJob;
+  /** The person's words in the job, oldest first: the goal, later rounds and replies. */
+  readonly words: readonly Instruction[];
+  /** What the job's agents said to the person, oldest first. */
+  readonly messages: readonly JobMessage[];
+  /**
+   * The job's questions and checks, open or answered, oldest first (AP-D050); they show in the
+   * conversation where they were asked, with their buttons (AP-D056).
+   */
+  readonly handoffs: readonly Handoff[];
+  /** The orchestrator's result reports, one per round, oldest first (AP-D052). */
+  readonly reports: readonly JobReport[];
+  /** Changes to its projects outside its agents' turns (AP-D071), oldest first. */
+  readonly outsideChanges: readonly AgentEvent[];
+  /** Whom each of the person's words reached and who read it. */
+  readonly receipts: readonly InstructionReceipt[];
+  /** When the person's answers to its requests reached the requesting agents (AP-D074). */
+  readonly handoffReceipts: readonly HandoffReceipt[];
+  /** What its orchestrator asked other projects, verbatim, oldest first (AP-D077). */
+  readonly requests: readonly Instruction[];
+  /** Who the person's words go to now: the project's orchestrator. */
+  readonly recipientAgentSessionIds: readonly string[];
+  /** Other projects' orchestrators that joined the job; the person names them to reach them. */
+  readonly joinedAgentSessionIds: readonly string[];
+  /**
+   * The agents its work went to (AP-D085): its tasks' assignees, the agents started for them,
+   * those given work in it by name and those that reviewed it.
+   */
+  readonly memberAgentSessionIds: readonly string[];
+  /** The agents named above, including cleaned-up ones, for their names. */
+  readonly agents: readonly AgentSession[];
+}
+
 export interface JobRecord {
   readonly job: AgentJob;
   readonly delegations: readonly Instruction[];

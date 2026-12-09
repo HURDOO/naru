@@ -106,6 +106,41 @@ describe("LaunchProfileRegistry", () => {
     expect(registry.resolve(fresh).args).not.toContain("--resume");
     expect(registry.resolve(fresh).args).not.toContain("--dangerously-skip-permissions");
   });
+  it("launches agy without auth probes and reopens only a stored UUID conversation", () => {
+    const commandRunner = vi.fn<CommandRunner>();
+    const registry = new LaunchProfileRegistry({
+      antigravityExecutable: "/bin/sh",
+      environment,
+      commandRunner,
+    });
+    const fresh = registry.resolve(context("antigravity", "antigravity"));
+    expect(fresh).toMatchObject({ file: "/bin/sh", args: [] });
+    expect(fresh.environment).not.toHaveProperty("NARU_SESSION_SECRET");
+    expect(commandRunner).not.toHaveBeenCalled();
+
+    const conversation = "33333333-3333-4333-8333-333333333333";
+    const resume = context("antigravity", "antigravity");
+    resume.pane.antigravitySessionId = conversation;
+    expect(registry.resolve(resume).args).toEqual(["--conversation", conversation]);
+    resume.pane.antigravitySessionId = "--dangerously-skip-permissions";
+    expect(registry.resolve(resume).args).toEqual([]);
+
+    expect(() => registry.resolve(context("antigravity", "claude-code"))).toThrow(
+      /Antigravity 실행 프로필/,
+    );
+    expect(() =>
+      new LaunchProfileRegistry({ environment: { PATH: "/nonexistent" } }).resolve(
+        context("antigravity", "antigravity"),
+      ),
+    ).toThrow(expect.objectContaining({ code: "ANTIGRAVITY_EXECUTABLE_MISSING" }));
+    expect(() =>
+      new LaunchProfileRegistry({
+        antigravityExecutable: "/nonexistent/agy",
+        environment,
+      }).resolve(context("antigravity", "antigravity")),
+    ).toThrow(expect.objectContaining({ code: "ANTIGRAVITY_EXECUTABLE_MISSING" }));
+  });
+
   it("inherits the main Codex model while resolving approved profiles as structured arguments", () => {
     const runner = vi.fn<CommandRunner>(() => doctorResult());
     let now = 1_000;
@@ -172,6 +207,68 @@ describe("LaunchProfileRegistry", () => {
       context("codex", "codex-main", "44444444-4444-4444-8444-444444444444", false),
     );
     expect(identifiedOnly.args).not.toContain("resume");
+  });
+
+  it("gives the person's own Claude and Codex Panes Naru's tools only when they launch (AP-D075)", () => {
+    const minted: string[] = [];
+    const registry = new LaunchProfileRegistry({
+      claudeExecutable: "/bin/sh",
+      codexExecutable: "/bin/sh",
+      claudeActivityHookCommand: CLAUDE_ACTIVITY_HOOK_COMMAND,
+      environment,
+      commandRunner: (_file, args) =>
+        args[0] === "auth"
+          ? { stdout: '{"loggedIn":true}', stderr: "", status: 0 }
+          : doctorResult(),
+      personPaneTools: (paneId) => {
+        minted.push(paneId);
+        return {
+          command: "/opt/node",
+          args: ["/opt/naru/agent-mcp-cli.js"],
+          env: {
+            NARU_AGENT_SOCKET: "/tmp/agent.sock",
+            NARU_AGENT_CAPABILITY: "token-1",
+            NARU_AGENT_TOOLSET: "pane",
+          },
+        };
+      },
+    });
+    // A check before a launch mints nothing.
+    const checked = registry.resolve(context("claude", "claude-code"));
+    expect(checked.args).not.toContain("--mcp-config");
+    expect(minted).toEqual([]);
+
+    const claude = registry.resolve(context("claude", "claude-code"), "launch");
+    const config = JSON.parse(claude.args[claude.args.indexOf("--mcp-config") + 1]!) as {
+      mcpServers: Record<string, { command: string; env: Record<string, string> }>;
+    };
+    expect(config.mcpServers.naru).toMatchObject({
+      command: "/opt/node",
+      env: { NARU_AGENT_TOOLSET: "pane", NARU_AGENT_CAPABILITY: "token-1" },
+    });
+    // Added to the person's own MCP servers, not in place of them; Naru's hooks stay.
+    expect(claude.args).not.toContain("--strict-mcp-config");
+    const settings = JSON.parse(claude.args[claude.args.indexOf("--settings") + 1]!) as {
+      hooks: Record<string, unknown>;
+      permissions: { allow: string[] };
+    };
+    expect(Object.keys(settings.hooks)).toHaveLength(12);
+    expect(settings.permissions.allow).toEqual(["mcp__naru"]);
+    // The capability reaches the MCP server's environment, not Claude's own.
+    expect(claude.environment.NARU_AGENT_CAPABILITY).toBeUndefined();
+
+    const codex = registry.resolve(
+      context("codex", "codex-main", "33333333-3333-4333-8333-333333333333"),
+      "launch",
+    );
+    expect(codex.args).toContain('mcp_servers.naru.command="/opt/node"');
+    expect(codex.args).toContain('mcp_servers.naru.args=["/opt/naru/agent-mcp-cli.js"]');
+    expect(codex.args).toContain(
+      'mcp_servers.naru.env={NARU_AGENT_SOCKET="/tmp/agent.sock",NARU_AGENT_CAPABILITY="token-1",NARU_AGENT_TOOLSET="pane"}',
+    );
+    // The overrides come before Codex's resume subcommand.
+    expect(codex.args.slice(-2)).toEqual(["resume", "33333333-3333-4333-8333-333333333333"]);
+    expect(minted).toHaveLength(2);
   });
 
   it("starts only the allowlisted login shell and strips Naru configuration from children", () => {

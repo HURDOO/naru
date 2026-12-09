@@ -124,4 +124,59 @@ describe("ClaudeActivitySemantics", () => {
       repository.close();
     }
   });
+
+  it("follows the Antigravity conversation named by any event, including a resume", () => {
+    const repository = new NaruRepository(":memory:");
+    try {
+      const project = repository.createProject("/tmp/naru-antigravity-resume", "fixture");
+      const workspace = repository.getWorkspace(project.id);
+      const created = repository.createPane(project.id, {
+        kind: "antigravity",
+        workspaceVersion: workspace.version,
+        targetPaneId: workspace.activePaneId,
+        direction: "horizontal",
+      });
+      expect(created).toMatchObject({
+        kind: "antigravity",
+        title: "Antigravity 1",
+        launchProfile: "antigravity",
+      });
+      repository.beginPaneRuntime(created.id, firstRuntime);
+      const semantics = new ClaudeActivitySemantics({
+        repository,
+        paneId: created.id,
+        runtimeId: firstRuntime,
+        emitActivity: () => undefined,
+        paneKind: "antigravity",
+      });
+      const resumed = "66666666-6666-4666-8666-666666666666";
+      const switched = "77777777-7777-4777-8777-777777777777";
+      const stored = () => repository.getPaneContext(created.id)?.pane;
+      const state = () => stored()?.activity.state;
+
+      // `agy --conversation` does not emit SessionStart; the first turn still names it.
+      semantics.accept({ type: "turn-start", sessionId: resumed, cwd: project.path });
+      expect(stored()?.antigravitySessionId).toBe(resumed);
+      expect(stored()?.claudeSessionId ?? null).toBeNull();
+      expect(state()).toBe("running");
+      semantics.accept({ type: "turn-completed", sessionId: resumed, cwd: project.path });
+      expect(state()).toBe("completed");
+
+      semantics.accept({ type: "turn-start", sessionId: resumed, cwd: project.path });
+      semantics.accept({ type: "turn-canceled", sessionId: resumed, cwd: project.path });
+      expect(state()).toBe("canceled");
+
+      // An in-TUI `/resume` switches the conversation the next restart reopens.
+      semantics.accept({ type: "turn-start", sessionId: switched, cwd: project.path });
+      expect(stored()?.antigravitySessionId).toBe(switched);
+      semantics.accept({ type: "turn-failed", sessionId: switched, cwd: project.path });
+      expect(state()).toBe("failed");
+
+      repository.clearAntigravitySession(created.id);
+      expect(stored()?.antigravitySessionId).toBeNull();
+      expect(() => repository.clearClaudeSession(created.id)).toThrow(/Claude Pane/);
+    } finally {
+      repository.close();
+    }
+  });
 });

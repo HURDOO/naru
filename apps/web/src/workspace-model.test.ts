@@ -7,6 +7,7 @@ import type { AgentBoard } from "./api";
 import {
   addPaneToView,
   activeViewPaneId,
+  agentControls,
   applyViewChanges,
   nextViewName,
   ownerLabel,
@@ -153,6 +154,23 @@ describe("who writes a Pane (AP-D005, AP-D029)", () => {
     expect(paneDisplayName(pane(2))).toBe("Terminal 2");
     expect(paneDisplayName(pane(2, { customTitle: "로그 보기" }))).toBe("로그 보기");
     expect(paneDisplayName(pane(2, { customTitle: null }))).toBe("Terminal 2");
+  });
+
+  it("guards an agent's running Pane until the person takes it over (AP-D086)", () => {
+    const worker = agent(1, { paneId: id(1) });
+    const held = agent(2, { paneId: id(2), humanHoldSince: NOW });
+    const ended = { ...process(id(5), false), id: id(301), status: "exited" as const };
+    const owners = paneOwners(
+      board([worker, held], [process(id(3), false), process(id(4), true), ended]),
+      projectName,
+    );
+
+    expect(agentControls(ownerOf(owners, id(9)))).toBe(false); // the person's own Pane
+    expect(agentControls(ownerOf(owners, id(1)))).toBe(true);
+    expect(agentControls(ownerOf(owners, id(2)))).toBe(false); // taken over
+    expect(agentControls(ownerOf(owners, id(3)))).toBe(true);
+    expect(agentControls(ownerOf(owners, id(4)))).toBe(false); // taken over
+    expect(agentControls(ownerOf(owners, id(5)))).toBe(false); // its process ended
   });
 });
 

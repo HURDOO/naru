@@ -59,6 +59,107 @@ describe("Agent Platform core", () => {
     );
   });
 
+  it("refuses a delegation to a task nobody is assigned to (AP-D083)", () => {
+    const fixture = platform();
+    const { orchestrator, worker } = fixture.team();
+    const goal = fixture.goal();
+    const task = fixture.core.createTask(fixture.ctx(agent(orchestrator)), {
+      projectId: fixture.projectId,
+      title: "login",
+      purpose: "",
+      completionCriteria: [],
+      originInstructionId: goal,
+    });
+    const send = () =>
+      fixture.core.delegate(fixture.ctx(agent(orchestrator)), {
+        scope: { kind: "task", projectId: fixture.projectId, taskId: task.id },
+        verbatim: "로그인 화면을 만들어라",
+        originUserInstructionId: goal,
+      });
+    // Naru does not pick an assignee for the orchestrator; the work would have reached nobody.
+    expectCode(send, "AGENT_INVALID_STATE");
+    expect(fixture.core.getDelegatedWork(agent(worker)).instructions).toEqual([]);
+    fixture.core.updateTask(fixture.ctx(agent(orchestrator)), {
+      taskId: task.id,
+      expectedRevision: task.revision,
+      assigneeAgentSessionId: worker,
+    });
+    const sent = send();
+    expect(
+      fixture.core.getDelegatedWork(agent(worker)).instructions.map((item) => item.id),
+    ).toEqual([sent.id]);
+  });
+
+  it("sends a task back to work when a review does not pass, and finishes it on merge (AP-D084)", () => {
+    const fixture = platform();
+    const { orchestrator, worker, reviewer } = fixture.team();
+    const task = fixture.core.createTask(fixture.ctx(agent(orchestrator)), {
+      projectId: fixture.projectId,
+      title: "live send",
+      purpose: "",
+      completionCriteria: [],
+      originInstructionId: fixture.goal(),
+      assigneeAgentSessionId: worker,
+    });
+    const move = (status: "running" | "review") => {
+      const current = fixture.core.getTaskDetail(HUMAN, task.id).task;
+      return fixture.core.updateTask(fixture.ctx(agent(worker)), {
+        taskId: task.id,
+        expectedRevision: current.revision,
+        status,
+      });
+    };
+    const review = (verdict: "pass" | "needs-changes") =>
+      fixture.core.submitReview(fixture.ctx(agent(reviewer)), {
+        taskId: task.id,
+        kind: "correctness",
+        verdict,
+        findings: "-",
+      });
+    const taskEvents = () =>
+      fixture.core
+        .readEvents(HUMAN, { afterSeq: 0 })
+        .filter((event) => event.type === "task.updated" && event.subjectId === task.id)
+        .map((event) => [event.data.previousStatus, event.data.status, event.data.by]);
+    move("running");
+    move("review");
+
+    review("needs-changes");
+    expect(fixture.core.getTaskDetail(HUMAN, task.id).task.status).toBe("running");
+    // The fix going back to review is a change of state, so the orchestrator hears of it.
+    const back = move("review");
+    expect(back.status).toBe("review");
+    const resubmitted = fixture.core
+      .readEvents(HUMAN, { afterSeq: 0 })
+      .filter((event) => event.type === "task.updated")
+      .at(-1)!;
+    expect(fixture.core.eventConcernsAgent(resubmitted, worker)).toBe(true);
+
+    // A passing review leaves the task where it is.
+    review("pass");
+    expect(fixture.core.getTaskDetail(HUMAN, task.id).task.status).toBe("review");
+
+    fixture.core.recordMerge(fixture.ctx(agent(orchestrator)), {
+      taskId: task.id,
+      commit: "0123456789abcdef0123456789abcdef01234567",
+      summary: "merged",
+    });
+    expect(fixture.core.getTaskDetail(HUMAN, task.id).task.status).toBe("done");
+    expect(taskEvents()).toEqual([
+      ["ready", "running", "worker"],
+      ["running", "review", "worker"],
+      ["review", "running", "review"],
+      ["running", "review", "worker"],
+      ["review", "done", "merge"],
+    ]);
+    // A finished task does not wake its worker.
+    const finished = fixture.core
+      .readEvents(HUMAN, { afterSeq: 0 })
+      .filter((event) => event.type === "task.updated")
+      .at(-1)!;
+    expect(fixture.core.eventConcernsAgent(finished, worker)).toBe(false);
+  });
+
   it("shows a worker the work addressed to it with the user instruction it serves (A03)", () => {
     const fixture = platform();
     const { orchestrator, worker, reviewer } = fixture.team();
@@ -104,16 +205,18 @@ describe("Agent Platform core", () => {
     ).toContain(goal);
   });
 
-  it("lists the connected projects for the main orchestrator only, without paths (A02)", () => {
+  it("lists the connected projects for orchestrators, without paths (A02, AP-D077)", () => {
     const fixture = platform();
-    const { main, orchestrator } = fixture.team();
+    const { main, orchestrator, worker } = fixture.team();
     fixture.repository.createProject("/tmp/naru-second-project", "second");
     const listed = fixture.core.listProjects(agent(main));
     expect(listed.map((project) => project.name)).toEqual(["agent-project", "second"]);
     expect(listed[0]).toMatchObject({ hasOrchestrator: true, agents: 3 });
     expect(listed[1]).toMatchObject({ hasOrchestrator: false, agents: 0, tasks: 0 });
     expect(JSON.stringify(listed)).not.toContain("/tmp/");
-    expectCode(() => fixture.core.listProjects(agent(orchestrator)), "AGENT_SCOPE_DENIED");
+    // A project orchestrator finds the project to ask (AP-D077); a worker asks nobody.
+    expect(fixture.core.listProjects(agent(orchestrator))).toEqual(listed);
+    expectCode(() => fixture.core.listProjects(agent(worker)), "AGENT_SCOPE_DENIED");
   });
 
   it("keeps the latest human instruction in force and forgets text on request", () => {
@@ -872,6 +975,132 @@ describe("shared processes, holds and spawned agents (AP-D005, AP-D006)", () => 
     await monitor.tick();
     expect(released).toEqual(["process:idle-timeout", "agent:disconnect-timeout"]);
     expect(fixture.repository.agentPlatform.listHumanHolds()).toEqual([]);
+  });
+});
+
+describe("a terminal handed to the person and back (AP-D074, AP-D085)", () => {
+  const terminalPayload = (attachments?: HandoffPayload["attachments"]): HandoffPayload => ({
+    ...handoffPayload([]),
+    reason: "ansible이 SSH 비밀번호를 물어요",
+    options: [],
+    recommendation: "터미널에서 직접 입력",
+    resumeCondition: "입력 뒤 결과를 읽고 이어서 적용",
+    ...(attachments === undefined ? {} : { attachments }),
+  });
+  const terminal = (fixture: ReturnType<typeof platform>, owner: string, purpose: string) => {
+    const started = fixture.core.startSharedProcess(fixture.ctx(agent(owner)), {
+      projectId: fixture.projectId,
+      purpose,
+      command: "ansible-playbook site.yml --ask-pass",
+      ports: [],
+      keep: "keep",
+    });
+    return fixture.core.updateSharedProcessState(SYSTEM, {
+      processId: started.id,
+      status: "running",
+    });
+  };
+
+  it("attaches the asking agent's only live terminal, and never picks one among several", () => {
+    const fixture = platform();
+    const { orchestrator, worker } = fixture.team();
+    const ask = (kind: "terminal-control" | "product-decision" = "terminal-control") =>
+      fixture.core.requestHandoff(fixture.ctx(agent(worker)), {
+        projectId: fixture.projectId,
+        kind,
+        payload: terminalPayload(),
+      });
+    // Another agent's terminal is not the asker's.
+    terminal(fixture, orchestrator, "orchestrator's own run");
+    const first = terminal(fixture, worker, "deploy");
+    expect(ask().payload.attachments).toEqual([{ kind: "process", processId: first.id }]);
+    // A question of another kind stays as the agent wrote it.
+    expect(ask("product-decision").payload.attachments).toBeUndefined();
+    // What the agent attached stays as it is.
+    const named = fixture.core.requestHandoff(fixture.ctx(agent(worker)), {
+      projectId: fixture.projectId,
+      kind: "terminal-control",
+      payload: terminalPayload([{ kind: "doc", path: "docs/DEPLOY.md" }]),
+    });
+    expect(named.payload.attachments).toEqual([
+      { kind: "doc", path: "docs/DEPLOY.md" },
+      { kind: "process", processId: first.id },
+    ]);
+
+    // With two live terminals Naru does not guess; the next round, after one ended, gets the other.
+    const second = terminal(fixture, worker, "deploy again");
+    const unsure = ask();
+    expect(unsure.payload.attachments).toBeUndefined();
+    fixture.core.updateSharedProcessState(SYSTEM, {
+      processId: first.id,
+      status: "exited",
+      exitCode: 0,
+    });
+    const next = fixture.core.updateHandoff(fixture.ctx(agent(worker)), {
+      handoffId: unsure.id,
+      payload: terminalPayload(),
+    });
+    expect(next.round).toBe(2);
+    expect(next.payload.attachments).toEqual([{ kind: "process", processId: second.id }]);
+  });
+
+  it("closes the request when the person hands the terminal back, not when Naru takes it back", () => {
+    const fixture = platform();
+    const { worker } = fixture.team();
+    const process = terminal(fixture, worker, "deploy");
+    const handoff = fixture.core.requestHandoff(fixture.ctx(agent(worker)), {
+      projectId: fixture.projectId,
+      kind: "terminal-control",
+      payload: terminalPayload(),
+    });
+    const other = fixture.core.requestHandoff(fixture.ctx(agent(worker)), {
+      projectId: fixture.projectId,
+      kind: "product-decision",
+      payload: terminalPayload([{ kind: "process", processId: process.id }]),
+    });
+    const events: AgentEvent[] = [];
+    fixture.core.subscribe((event) => events.push(event));
+    const hold = (actor: Actor, held: boolean, reason: "takeover" | "release" | "idle-timeout") =>
+      fixture.core.setSharedProcessHold(fixture.ctx(actor), {
+        processId: process.id,
+        held,
+        reason,
+      });
+
+    // Naru takes the terminal back after a quiet while: the person may not have typed yet.
+    hold(HUMAN, true, "takeover");
+    hold(SYSTEM, false, "idle-timeout");
+    expect(fixture.core.getHandoff(HUMAN, handoff.id).status).toBe("open");
+
+    hold(HUMAN, true, "takeover");
+    events.splice(0);
+    hold(HUMAN, false, "release");
+    expect(fixture.core.getHandoff(HUMAN, handoff.id)).toMatchObject({
+      status: "resolved",
+      resolution: { decision: "터미널을 돌려줬어요.", chosenOption: null },
+    });
+    // Only the terminal request closes; a question that merely shows the terminal stays.
+    expect(fixture.core.getHandoff(HUMAN, other.id).status).toBe("open");
+    // The agent gets the terminal and the answer in one go.
+    expect(events.map((event) => event.type)).toEqual([
+      "shared_process.hold_released",
+      "handoff.resolved",
+    ]);
+    expect(events[1]).toMatchObject({
+      subjectId: handoff.id,
+      data: { kind: "terminal-control", chosenOption: null, by: "hold-release" },
+    });
+    expect(events.every((event) => fixture.core.eventConcernsAgent(event, worker))).toBe(true);
+    // Answering it again is refused, as for any closed request.
+    expectCode(
+      () =>
+        fixture.core.resolveHandoff(fixture.ctx(HUMAN), {
+          handoffId: handoff.id,
+          decision: "비밀번호 입력",
+          chosenOption: "비밀번호 입력",
+        }),
+      "AGENT_INVALID_STATE",
+    );
   });
 });
 

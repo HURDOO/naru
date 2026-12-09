@@ -41,10 +41,26 @@ def validate_contract() -> None:
     # Prints the guidance Naru gives managed agents and the agent tool names it serves.
     source = r"""
 import { orchestrationSkillMarkdown } from "./apps/server/src/agent-runtime/orchestration-skill.ts";
-import { AGENT_TOOLS } from "./apps/server/src/agent-platform/tools.ts";
+import { AGENT_TOOLS, mcpToolDefinitions } from "./apps/server/src/agent-platform/tools.ts";
+// Every parameter name a tool takes, nested ones too (an option's draft_seq).
+const names = (schema) => {
+  const found = [];
+  const walk = (node) => {
+    if (node === null || typeof node !== "object") return;
+    for (const [name, value] of Object.entries(node.properties ?? {})) {
+      found.push(name);
+      walk(value);
+    }
+    walk(node.items);
+    for (const key of ["anyOf", "oneOf", "allOf"]) (node[key] ?? []).forEach(walk);
+  };
+  walk(schema);
+  return found;
+};
 process.stdout.write(JSON.stringify({
   markdown: orchestrationSkillMarkdown(),
   tools: AGENT_TOOLS.map((tool) => tool.name),
+  parameters: mcpToolDefinitions().flatMap((tool) => names(tool.inputSchema)),
 }));
 """
     output = subprocess.run(
@@ -59,10 +75,8 @@ process.stdout.write(JSON.stringify({
     if skill != contract["markdown"]:
         fail("SKILL.md differs from orchestrationSkillMarkdown(); regenerate it.")
     referenced = set(re.findall(r"`([a-z]+(?:_[a-z]+)+)`", skill))
-    known = set(contract["tools"]) | {
-        "origin_user_instruction_id",
-        "idempotency_key",
-    }
+    # Tools and the parameters they take; the skill names both.
+    known = set(contract["tools"]) | set(contract["parameters"])
     missing = sorted(name for name in referenced if name not in known and "." not in name)
     if missing:
         fail(f"SKILL.md names tools Naru does not serve: {missing}")

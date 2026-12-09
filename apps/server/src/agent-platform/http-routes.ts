@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
@@ -16,18 +18,22 @@ import {
   ResolveHandoffRequestSchema,
   SetAgentHoldRequestSchema,
   SetProcessHoldRequestSchema,
+  SendHandoverRequestSchema,
+  SetRoleLineRequestSchema,
   type Actor,
   type AgentApprovalDecision,
   type AgentRuntimeState,
   type AgentSession,
   type Handoff,
   type SharedProcess,
+  type WorkDraft,
 } from "@naru/contracts/naru-agent/v1";
 import {
   AgentHistoryReadSchema,
   AgentHistoryWindowSchema,
   type AgentHistoryWindow,
 } from "@naru/contracts/naru-agent/v1/history";
+import { JobReplyToRequestSchema } from "@naru/contracts/naru-agent/v1/reply";
 import type { HistoryRead } from "../agent-runtime/history-window.js";
 import type { JobLifecycle } from "../agent-runtime/jobs.js";
 import { SupervisorError } from "../agent-runtime/supervisor.js";
@@ -78,6 +84,26 @@ export interface AgentRuntimeControl {
 }
 
 /** Shared processes (SharedProcessRuntime) as the browser routes use them. */
+/** Where a draft's picture is (AP-D078); null when it has none. */
+export interface WorkDraftPictures {
+  picturePath(draft: WorkDraft): string | null;
+}
+
+const DraftsQuerySchema = z.strictObject({ workProjectId: z.string().uuid() });
+const DraftStarRequestSchema = z.strictObject({
+  starred: z.boolean(),
+  idempotencyKey: z.string().uuid(),
+});
+
+/** Work places' previews (AP-D073), as the person's screens list and control them. */
+export interface WorkPreviewControl {
+  list(): Promise<unknown[]>;
+  restart(workProjectId: string): Promise<unknown>;
+  stop(workProjectId: string): Promise<unknown>;
+  /** Ends a worktree's preview before completing its job removes the worktree. */
+  endWorkPlace(workProjectId: string): Promise<void>;
+}
+
 export interface SharedProcessControl {
   setHold(
     context: { readonly actor: Actor; readonly idempotencyKey: string },
@@ -111,6 +137,10 @@ export function registerAgentPlatformRoutes(
   removePane?: (paneId: string) => Promise<void>,
   /** Completing and reopening jobs (AP-D036). */
   jobs?: JobLifecycle,
+  /** Work places' previews (AP-D073). */
+  previews?: WorkPreviewControl,
+  /** Work places' drafts' pictures (AP-D078). */
+  drafts?: WorkDraftPictures,
 ): void {
   const mutate = (request: FastifyRequest): void => {
     guards.requireUnsafeRequest(request);
@@ -121,6 +151,12 @@ export function registerAgentPlatformRoutes(
       throw new AgentPlatformError("AGENT_RUNTIME_UNAVAILABLE", "Jobs cannot be completed here.");
     }
     return jobs;
+  };
+  const requirePreviews = (): WorkPreviewControl => {
+    if (previews === undefined) {
+      throw new AgentPlatformError("AGENT_RUNTIME_UNAVAILABLE", "Previews do not run here.");
+    }
+    return previews;
   };
   const pendingApprovals = (agents: readonly AgentSession[]) =>
     runtime === undefined
@@ -313,6 +349,206 @@ export function registerAgentPlatformRoutes(
     );
   });
 
+  /** Every work place's preview with its address and whether it is behind (AP-D073). */
+  app.get("/api/agent/previews", async (request) => {
+    guards.requireSession(request);
+    return { previews: previews === undefined ? [] : await previews.list() };
+  });
+
+  /** The person starts a preview again with its own command. */
+  app.post("/api/agent/previews/:id/restart", async (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    IdempotentRequestSchema.parse(request.body);
+    return requirePreviews().restart(id);
+  });
+
+  /** The person turns a preview off; Naru does not start it again until someone starts it. */
+  app.post("/api/agent/previews/:id/stop", async (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    IdempotentRequestSchema.parse(request.body);
+    return requirePreviews().stop(id);
+  });
+
+  /** What the agents in the person's own Panes proposed to hand over, waiting (AP-D075). */
+  app.get("/api/agent/handovers", (request) => {
+    guards.requireSession(request);
+    const projects = new Map(
+      core.listProjects(HUMAN).map((project) => [project.projectId, project.name]),
+    );
+    // Who it goes to, as the person reads it: the project, or the agent's `project-word`.
+    const to = (handover: { projectId: string | null; agentSessionId: string | null }) => {
+      const project = projects.get(handover.projectId ?? "") ?? "";
+      if (handover.agentSessionId === null) return project;
+      const word = core.getAgentSession(HUMAN, handover.agentSessionId).nameWord;
+      return word ? `${project}-${word}` : project;
+    };
+    return {
+      handovers: core
+        .listPendingHandovers(HUMAN)
+        .map((handover) => ({ ...handover, to: to(handover) })),
+    };
+  });
+
+  /**
+   * The person sends a handover from the bar over their Pane, as written or edited. A goal for a
+   * project needs its orchestrator running, as the control room's 맡기기 does; words to an agent
+   * that is down start it again.
+   */
+  app.post("/api/agent/handovers/:id/send", async (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    const input = SendHandoverRequestSchema.parse(request.body);
+    const runtimeKind = core.handoverRuntime(HUMAN, id);
+    const sent = core.sendHandover(
+      { actor: HUMAN, idempotencyKey: input.idempotencyKey },
+      { handoverId: id, text: input.text },
+    );
+    const control = runtime;
+    if (control !== undefined) {
+      const { handover } = sent;
+      let target =
+        handover.kind === "ask"
+          ? core.leadProjectOrchestrator(handover.projectId!)
+          : core.getAgentSession(HUMAN, handover.agentSessionId!);
+      if (handover.kind === "ask" && (target === null || target.retiredAt)) {
+        target = core.registerAgentSession(
+          { actor: HUMAN, idempotencyKey: randomUUID() },
+          {
+            projectId: handover.projectId,
+            role: "project-orchestrator",
+            runtime: runtimeKind,
+            native: false,
+            observation: "transcript",
+            conversationWriter: "orchestrator",
+          },
+        );
+      }
+      if (
+        target !== null &&
+        !target.retiredAt &&
+        (target.status === "stopped" ||
+          target.status === "failed" ||
+          target.status === "unknown" ||
+          target.status === "starting")
+      ) {
+        const id = target.id;
+        await runtimeCall(() => control.launch(id, {})).catch(() => undefined);
+      }
+    }
+    return sent;
+  });
+
+  /** The person drops a handover; nothing of it becomes their words. */
+  app.post("/api/agent/handovers/:id/drop", (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    IdempotentRequestSchema.parse(request.body);
+    return core.dropHandover(HUMAN, id);
+  });
+
+  /** The conversations the person opened in Panes, named, for the conversation map (AP-D080). */
+  app.get("/api/agent/conversations", (request) => {
+    guards.requireSession(request);
+    return { panes: core.listPaneConversations(HUMAN) };
+  });
+
+  /** The person writes or clears an agent's one-line role. */
+  app.put("/api/agent/sessions/:id/role-line", (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    const { roleLine } = SetRoleLineRequestSchema.parse(request.body);
+    core.setRoleLine(HUMAN, { agentSessionId: id }, roleLine);
+    return core.getAgentSession(HUMAN, id);
+  });
+
+  /** The person writes or clears the one-line role of a conversation they opened. */
+  app.put("/api/agent/conversations/:id/role-line", (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    const { roleLine } = SetRoleLineRequestSchema.parse(request.body);
+    core.setRoleLine(HUMAN, { paneId: id }, roleLine);
+    return { panes: core.listPaneConversations(HUMAN) };
+  });
+
+  /** What was said to the person's own conversations, waiting over their Panes. */
+  app.get("/api/agent/pane-messages", (request) => {
+    guards.requireSession(request);
+    return { messages: core.listPendingPaneMessages(HUMAN) };
+  });
+
+  /**
+   * The person put a message in its Pane's input (the browser pasted it, without Enter), or
+   * dropped it.
+   */
+  app.post("/api/agent/pane-messages/:id/put", (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    IdempotentRequestSchema.parse(request.body);
+    return core.decidePaneMessage(HUMAN, id, "put");
+  });
+
+  app.post("/api/agent/pane-messages/:id/drop", (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    IdempotentRequestSchema.parse(request.body);
+    return core.decidePaneMessage(HUMAN, id, "dropped");
+  });
+
+  /** What a request asks the person to look at: its draft, the current one, its alternatives. */
+  app.get("/api/agent/handoffs/:id/drafts", (request) => {
+    guards.requireSession(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    return core.handoffDrafts(HUMAN, id);
+  });
+
+  /** A work place's drafts, oldest first (AP-D078). */
+  app.get("/api/agent/drafts", (request) => {
+    guards.requireSession(request);
+    const { workProjectId } = DraftsQuerySchema.parse(request.query);
+    return { drafts: core.listDrafts(HUMAN, workProjectId) };
+  });
+
+  /** A draft's picture of its preview; owner-only on disk, private to the session here. */
+  app.get("/api/agent/drafts/:id/picture", async (request, reply) => {
+    guards.requireSession(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    const file = drafts?.picturePath(core.getDraft(HUMAN, id)) ?? null;
+    const picture = file === null ? null : await readFile(file).catch(() => null);
+    if (picture === null) throw new AgentPlatformError("AGENT_NOT_FOUND", "No picture.");
+    return reply
+      .type("image/jpeg")
+      .header("cache-control", "private, max-age=31536000, immutable")
+      .send(picture);
+  });
+
+  /** The person stars a draft, or takes the star away. */
+  app.post("/api/agent/drafts/:id/star", (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    const { starred } = DraftStarRequestSchema.parse(request.body);
+    return core.setDraftStar(HUMAN, { draftId: id, starred });
+  });
+
+  /** A job as its conversation: the person's words, its agents' messages and receipts (AP-D069). */
+  app.get("/api/agent/jobs/:id/conversation", (request) => {
+    guards.requireSession(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    return core.getJobConversation(HUMAN, id);
+  });
+
+  /** The person writes in an open job's conversation; no new round starts (AP-D069). */
+  app.post("/api/agent/jobs/:id/reply", (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    const input = JobReplyToRequestSchema.parse(request.body);
+    return core.replyInJob(
+      { actor: HUMAN, idempotencyKey: input.idempotencyKey },
+      { goalId: id, verbatim: input.verbatim, ...(input.to === undefined ? {} : { to: input.to }) },
+    );
+  });
+
   /** The person asks the job's orchestrators for its result report again (AP-D052). */
   app.post("/api/agent/jobs/:id/report-request", (request) => {
     mutate(request);
@@ -392,6 +628,8 @@ export function registerAgentPlatformRoutes(
         handoffId: id,
         decision: input.decision,
         ...(input.chosenOption === undefined ? {} : { chosenOption: input.chosenOption }),
+        // The version the person looked at (AP-D079): a newer one is answered again.
+        ...(input.seenDraftId === undefined ? {} : { seenDraftId: input.seenDraftId }),
       },
     );
     if (!replay && runtime !== undefined) answerHeldRequester(core, runtime, handoff);
@@ -428,7 +666,12 @@ export function registerAgentPlatformRoutes(
     const { id } = IdParamsSchema.parse(request.params);
     const input = SetAgentHoldRequestSchema.parse(request.body);
     const context = { actor: HUMAN, idempotencyKey: input.idempotencyKey };
-    const managed = runtime !== undefined && isManaged(core.getAgentSession(HUMAN, id));
+    const agent = core.getAgentSession(HUMAN, id);
+    const managed = runtime !== undefined && isManaged(agent);
+    if (input.held && input.surface === "tui" && agent.runtime === "antigravity") {
+      // Antigravity runs only through its runner (AP-D094); take over in Chat instead.
+      throw new AgentPlatformError("AGENT_RUNTIME_UNAVAILABLE", "This agent has no TUI form.");
+    }
     if (input.held) {
       const held = core.setHumanHold(context, {
         agentSessionId: id,
@@ -471,12 +714,18 @@ export function registerAgentPlatformRoutes(
   app.post("/api/agent/agents", async (request, reply) => {
     mutate(request);
     const input = CreateManagedAgentRequestSchema.parse(request.body);
+    // The person chooses the project; each project's orchestrator takes its work (AP-D058).
+    if (input.role === "main-orchestrator") {
+      throw new AgentPlatformError(
+        "AGENT_ROLE_DENIED",
+        "Naru no longer starts a main orchestrator; give the work to a project's orchestrator.",
+      );
+    }
     const replay = core.commandRecorded(HUMAN, input.idempotencyKey);
-    const main = input.role === "main-orchestrator";
     const agent = core.registerAgentSession(
       { actor: HUMAN, idempotencyKey: input.idempotencyKey },
       {
-        projectId: main ? null : input.projectId,
+        projectId: input.projectId,
         role: input.role,
         runtime: input.runtime,
         native: false,
@@ -484,11 +733,7 @@ export function registerAgentPlatformRoutes(
         conversationWriter: "orchestrator",
       },
     );
-    if (!replay) {
-      await runtimeCall(() =>
-        runtime.launch(agent.id, main ? { hostProjectId: input.hostProjectId } : {}),
-      );
-    }
+    if (!replay) await runtimeCall(() => runtime.launch(agent.id, {}));
     return reply.code(201).send(core.getAgentSession(HUMAN, agent.id));
   });
 
@@ -497,7 +742,7 @@ export function registerAgentPlatformRoutes(
     const { id } = IdParamsSchema.parse(request.params);
     EmptyBodySchema.parse(request.body);
     const agent = core.getAgentSession(HUMAN, id);
-    if ((agent.runtime !== "claude" && agent.runtime !== "codex") || agent.native) {
+    if (!naruRuntime(agent) || agent.native) {
       throw new AgentPlatformError("AGENT_RUNTIME_UNAVAILABLE", "This agent has no Naru runtime.");
     }
     await runtimeCall(() => runtime.launch(id));
@@ -628,15 +873,16 @@ export function handoffAnswerText(handoff: Handoff): string {
 
 /** Launched by Naru in a Pane; other sessions only carry the Core hold. */
 function isManaged(agent: AgentSession): boolean {
-  return (
-    (agent.runtime === "claude" || agent.runtime === "codex") &&
-    !agent.native &&
-    agent.paneId !== null
-  );
+  return naruRuntime(agent) && !agent.native && agent.paneId !== null;
+}
+
+/** Runtimes Naru runs itself (AP-D011, AP-D094); OpenCode is observed only. */
+function naruRuntime(agent: AgentSession): boolean {
+  return agent.runtime === "claude" || agent.runtime === "codex" || agent.runtime === "antigravity";
 }
 
 /** Runtime refusals become the agent error contract the browser already understands. */
-function runtimeCall<T>(call: () => T): T {
+export function runtimeCall<T>(call: () => T): T {
   try {
     const result = call();
     if (result instanceof Promise) {

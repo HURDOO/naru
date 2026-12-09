@@ -29,7 +29,10 @@ const AGENT_COLORS = ["#83b3d6", "#b49cf0", "#6fc7c0", "#e59ac0", "#b6d97a", "#e
 const ORCHESTRATOR_COLOR = "#f28a55";
 
 export interface AgentIdentity {
+  /** `project-word` (AP-D070); agents named before it keep their role and number. */
   readonly name: string;
+  /** What it does, shown beside its name. */
+  readonly role: string;
   /** One character for the avatar. */
   readonly glyph: string;
   readonly color: string;
@@ -77,8 +80,24 @@ export function agentIdentity(
   agents: readonly AgentSession[],
   projectName: (projectId: string | null) => string,
 ): AgentIdentity {
+  const orchestrator = agent.role === "main-orchestrator" || agent.role === "project-orchestrator";
+  const role = orchestrator ? "오케스트레이터" : roleName(agent.role);
+  // Its own word names it: the person and other agents can call it by the word alone (AP-D070).
+  if (typeof agent.nameWord === "string") {
+    return {
+      name:
+        agent.projectId === null
+          ? agent.nameWord
+          : `${projectName(agent.projectId)}-${agent.nameWord}`,
+      role,
+      glyph: orchestrator ? "◆" : agent.nameWord.slice(0, 1).toUpperCase(),
+      color: orchestrator
+        ? ORCHESTRATOR_COLOR
+        : AGENT_COLORS[hash(agent.id) % AGENT_COLORS.length]!,
+    };
+  }
   if (agent.role === "main-orchestrator") {
-    return { name: "메인 오케스트레이터", glyph: "◆", color: ORCHESTRATOR_COLOR };
+    return { name: "메인 오케스트레이터", role, glyph: "◆", color: ORCHESTRATOR_COLOR };
   }
   if (agent.role === "project-orchestrator") {
     // A project should have one; when it has more (AP-D037), numbers tell them apart.
@@ -94,6 +113,7 @@ export function agentIdentity(
     const suffix = peers.length > 1 && index >= 0 ? ` ${index + 1}` : "";
     return {
       name: `${projectName(agent.projectId)} 오케스트레이터${suffix}`,
+      role,
       glyph: "◆",
       color: ORCHESTRATOR_COLOR,
     };
@@ -108,6 +128,7 @@ export function agentIdentity(
   const ordinal = Math.max(1, peers.findIndex((peer) => peer.id === agent.id) + 1);
   return {
     name: `${roleName(agent.role)} ${ordinal}`,
+    role,
     glyph: roleName(agent.role).slice(0, 1),
     color: AGENT_COLORS[hash(agent.id) % AGENT_COLORS.length]!,
   };

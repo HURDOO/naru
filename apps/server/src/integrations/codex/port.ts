@@ -97,7 +97,7 @@ export class NaruCodexIntegration implements NaruCodexIntegrationPort {
   launch(bootstrap: string): CodexLaunchPlan {
     const verified = this.#verify(bootstrap, "launch");
     const context = this.#requireCodexPane(verified.paneId);
-    const command = this.launchProfiles.resolve(context);
+    const command = this.launchProfiles.resolve(context, "launch");
     if (
       !this.repository.claimIntegrationLaunch(
         verified.bindingId,

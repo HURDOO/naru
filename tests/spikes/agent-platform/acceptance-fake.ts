@@ -87,7 +87,22 @@ async function until<T>(
 
 function puppetSdk(socketPath: string): string {
   return `import { createConnection } from "node:net";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 const PUPPET = ${JSON.stringify(socketPath)};
+// Saved conversations, as Claude keeps its transcripts on disk: a runner started again after a
+// Naru restart resumes the same conversation (AP-D042), and Naru reads its history.
+const STORE = PUPPET + "-sessions";
+function saved(sessionId) {
+  try {
+    return JSON.parse(readFileSync(STORE + "/" + sessionId + ".json", "utf8"));
+  } catch {
+    return [];
+  }
+}
+function save(sessionId, said) {
+  mkdirSync(STORE, { recursive: true });
+  writeFileSync(STORE + "/" + sessionId + ".json", JSON.stringify(said));
+}
 function naru(options, tool, args) {
   const server = options.mcpServers.naru;
   return new Promise((resolve) => {
@@ -120,26 +135,28 @@ function puppet(first, options) {
   });
 }
 export function query({ prompt, options }) {
-  const said = [];
+  const sessionId = options.resume ?? crypto.randomUUID();
+  const said = options.resume === undefined ? [] : saved(options.resume);
   const name = options.extraArgs?.name ?? "";
   const role = /## Role: ([a-z -]+)/.exec(options.systemPrompt?.append ?? "")?.[1] ?? "unknown";
   async function* run() {
-    yield { type: "system", subtype: "init", session_id: options.resume ?? crypto.randomUUID() };
+    yield { type: "system", subtype: "init", session_id: sessionId };
     for await (const message of prompt) {
       const text = message.message.content;
       said.push({ type: "user", message: { role: "user", content: text } });
       const say = await puppet({ type: "turn", name, role, text }, options);
       said.push({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: say }] } });
+      save(sessionId, said);
       yield { type: "result", subtype: "success", is_error: false };
     }
   }
   const iterator = run();
   iterator.interrupt = async () => {};
-  globalThis.__naruSaid = said;
   return iterator;
 }
-export async function getSessionMessages() {
-  return globalThis.__naruSaid ?? [];
+export async function getSessionMessages(sessionId, { offset = 0, limit } = {}) {
+  const said = saved(sessionId);
+  return said.slice(offset, limit === undefined ? undefined : offset + limit);
 }
 `;
 }
@@ -299,6 +316,17 @@ class Person {
     return (await response.json()) as T;
   }
 
+  /** A write whose refusal is the point: the status, without throwing. */
+  async postRaw(path: string, body: Json): Promise<{ status: number }> {
+    const response = await fetch(`${this.stack.origin}${path}`, {
+      method: "POST",
+      headers: this.#headers,
+      body: JSON.stringify(body),
+    });
+    await response.body?.cancel();
+    return { status: response.status };
+  }
+
   close(): void {
     clearInterval(this.#heartbeat);
     this.#socket?.terminate();
@@ -371,6 +399,12 @@ const memory = {
   needsReview: new Set<string>(),
   /** Which worker took which task (the worker's own memory of its assignment). */
   taskOwners: new Map<string, string>(),
+  /** Tasks whose worker asks the person to check them once both reviews passed (AP-D057). */
+  needsCheck: new Set<string>(),
+  /** The delegation each task was given by, to name its job in the conversation (AP-D069). */
+  taskWork: new Map<string, string>(),
+  /** Each project's job (the person's goal), as its orchestrator remembers it. */
+  jobs: new Map<string, string>(),
 };
 function remember(taskId: string, reply: ToolReply): void {
   memory.mergeRefusals.set(taskId, [
@@ -390,39 +424,6 @@ const PROJECT_PLANS: Record<string, { title: string; kind: string }[]> = {
     { title: "beta-docs", kind: "docs" },
   ],
 };
-
-async function mainTurn(turn: Turn): Promise<string> {
-  const instructions = (
-    (await turn.call("get_applicable_user_instructions", {})).result as { instructions: Json[] }
-  ).instructions;
-  const goal = instructions
-    .filter((item) => (item.scope as Json).kind === "global" && typeof item.verbatim === "string")
-    .at(-1);
-  if (goal === undefined || !once(`main:${text(goal.id)}`)) return "nothing new";
-  const projects = (await turn.call("list_projects", {})).result as Json[];
-  for (const line of text(goal.verbatim).split("\n")) {
-    const match = /^(\w+):\s*(.+)$/u.exec(line.trim());
-    const project = projects.find((candidate) => candidate.name === match?.[1]);
-    if (match === null || project === undefined) continue;
-    const projectId = text(project.projectId);
-    if (project.hasOrchestrator !== true) {
-      await turn.call("spawn_agent", {
-        project_id: projectId,
-        role: "project-orchestrator",
-        runtime: "claude",
-        idempotency_key: uuidFrom(`spawn:${text(goal.id)}:${projectId}`),
-      });
-    }
-    await turn.call("delegate", {
-      scope_kind: "project",
-      project_id: projectId,
-      verbatim: match[2],
-      origin_user_instruction_id: goal.id,
-      idempotency_key: uuidFrom(`goal:${text(goal.id)}:${projectId}`),
-    });
-  }
-  return "goals passed to the projects";
-}
 
 async function orchestratorTurn(turn: Turn, person: Person): Promise<string> {
   const work = (await turn.call("get_delegated_work", {})).result as {
@@ -446,8 +447,15 @@ async function orchestratorTurn(turn: Turn, person: Person): Promise<string> {
     const id = text(instruction.id);
     if (!once(`po:${id}`)) continue;
     const origin = text(instruction.originUserInstructionId) || id;
+    // AP-D069: the goal reached us; say first what we understood, in the job's conversation.
+    await turn.call("post_job_message", {
+      job_id: id,
+      text: `이렇게 이해했습니다: ${text(instruction.verbatim)}`,
+      idempotency_key: uuidFrom(`understood:${id}`),
+    });
     if (state.activePlan === null && once(`plan:${projectId}`)) {
       await planProject(turn, projectId, projectName, text(instruction.verbatim), origin);
+      memory.jobs.set(projectId, origin);
       continue;
     }
     // A later user instruction: pass it to the workers of open tasks, citing it (A03).
@@ -478,6 +486,19 @@ async function orchestratorTurn(turn: Turn, person: Person): Promise<string> {
       continue;
     }
     if (detail.reviews.length < rounds * 2) continue; // the reviewer is still at it
+    // A reviewed piece its worker shows the person waits for their answer (AP-D057, A14).
+    if (memory.needsCheck.has(task.id)) {
+      const reviewed = ["correctness", "intent"].every(
+        (kind) =>
+          detail.reviews.filter((review) => review.kind === kind).at(-1)?.verdict === "pass",
+      );
+      const handoff = memory.handoffs.get(task.id);
+      const answered =
+        handoff !== undefined &&
+        ((await turn.call("get_handoff_status", { handoff_id: handoff })).result as Json).status ===
+          "resolved";
+      if (reviewed && !answered) continue;
+    }
     if (!detail.mergeGate.open) {
       // Reviewed but rejected (A11): a merge is refused; it is fixed and reviewed again.
       const refused = await turn.call("merge_task", { task_id: task.id });
@@ -513,6 +534,28 @@ async function orchestratorTurn(turn: Turn, person: Person): Promise<string> {
         idempotency_key: uuidFrom(`sync:${task.id}:${rounds}`),
       });
     }
+  }
+
+  // AP-D052: once every task of the job is merged, report its result in the job.
+  const after = (await turn.call("get_project_state", { project_id: projectId })).result as {
+    tasks: TaskRecord[];
+  };
+  const job = memory.jobs.get(projectId);
+  if (
+    job !== undefined &&
+    projectName === "alpha" &&
+    after.tasks.length > 0 &&
+    after.tasks.every((task) => task.status === "done") &&
+    once(`report:${job}`)
+  ) {
+    await turn.call("report_job_result", {
+      job_goal_id: job,
+      summary: "passkey 로그인 화면과 API를 만들어 병합했습니다.",
+      check: { kind: "command", command: "pnpm test" },
+      test_flow: [{ action: "pnpm test를 실행한다", expect: "모두 통과한다" }],
+      verified: ["리뷰 두 개 통과", "직접 확인 통과"],
+      idempotency_key: uuidFrom(`report-call:${job}`),
+    });
   }
   return "project updated";
 }
@@ -637,6 +680,7 @@ async function workerTurn(turn: Turn): Promise<string> {
     const assignment = /^TASK (\S+) kind=(\S+) run=(\S+)(?: worktree=(\S+))?/u.exec(said);
     if (assignment !== null && once(`worker:${id}`)) {
       memory.taskOwners.set(assignment[1]!, turn.agentId);
+      memory.taskWork.set(assignment[1]!, id);
       await doTask(turn, assignment[1]!, assignment[2]!, assignment[3]!, assignment[4]);
       continue;
     }
@@ -655,9 +699,40 @@ async function workerTurn(turn: Turn): Promise<string> {
       await setStatus(turn, taskId, "review");
     }
   }
-  // A handoff of ours was answered: continue the task it blocked (A14) or the design (A10).
+  // A piece that passed both reviews goes to the person to check (AP-D057, A14).
+  for (const taskId of memory.needsCheck) {
+    if (memory.taskOwners.get(taskId) !== turn.agentId || memory.handoffs.has(taskId)) continue;
+    const detail = (await turn.call("get_task_detail", { task_id: taskId })).result as {
+      task: Json;
+      reviews: Json[];
+    };
+    const passed = ["correctness", "intent"].every(
+      (kind) => detail.reviews.filter((review) => review.kind === kind).at(-1)?.verdict === "pass",
+    );
+    if (!passed) continue;
+    const handoff = (
+      await turn.call("request_human_handoff", {
+        kind: "manual-test",
+        project_id: detail.task.projectId,
+        reason: "로그인 API를 직접 확인해 주세요.",
+        blocking_task_ids: [taskId],
+        independent_work_to_continue: ["문서 작업"],
+        options: [
+          { label: "통과", description: "예상대로 동작" },
+          { label: "다시", description: "문제 있음" },
+        ],
+        recommendation: "dev server에서 로그인 후 응답 확인",
+        risks: [],
+        prepared_environment: ["dev server http://127.0.0.1:5173", "curl /login"],
+        resume_condition: "사용자 결정",
+        idempotency_key: uuidFrom(`handoff:${taskId}`),
+      })
+    ).result as Json | undefined;
+    if (handoff !== undefined) memory.handoffs.set(taskId, text(handoff.id));
+  }
+  // The design deviation was answered: continue the design (A10).
   for (const [taskId, handoffId] of memory.handoffs) {
-    if (memory.taskOwners.get(taskId) !== turn.agentId) continue;
+    if (memory.taskOwners.get(taskId) !== turn.agentId || memory.needsCheck.has(taskId)) continue;
     const handoff = (await turn.call("get_handoff_status", { handoff_id: handoffId }))
       .result as Json;
     if (handoff.status !== "resolved" || !once(`resume:${handoffId}`)) continue;
@@ -699,30 +774,26 @@ async function doTask(turn: Turn, taskId: string, kind: string, runId: string, w
     await finish(turn, taskId);
     return;
   }
-  if (kind === "api" || kind === "design") {
+  if (kind === "api") {
+    // The person checks this piece once its reviews passed (AP-D057).
+    memory.needsCheck.add(taskId);
+  }
+  if (kind === "design") {
     const handoff = (
-      await turn.call(kind === "api" ? "request_human_handoff" : "propose_design_change", {
-        ...(kind === "api" ? { kind: "manual-test" } : {}),
+      await turn.call("propose_design_change", {
         project_id: (
           (await turn.call("get_task_detail", { task_id: taskId })).result as { task: Json }
         ).task.projectId,
-        reason: kind === "api" ? "로그인 API를 직접 확인해 주세요." : "별도 UI가 필요해 보입니다.",
+        reason: "별도 UI가 필요해 보입니다.",
         blocking_task_ids: [taskId],
         independent_work_to_continue: ["문서 작업"],
-        options:
-          kind === "api"
-            ? [
-                { label: "통과", description: "예상대로 동작" },
-                { label: "다시", description: "문제 있음" },
-              ]
-            : [
-                { label: "Hook/MCP 유지", description: "공식 확장 지점" },
-                { label: "별도 UI", description: "비공식 API 필요" },
-              ],
-        recommendation: kind === "api" ? "dev server에서 로그인 후 응답 확인" : "Hook/MCP 유지",
+        options: [
+          { label: "Hook/MCP 유지", description: "공식 확장 지점" },
+          { label: "별도 UI", description: "비공식 API 필요" },
+        ],
+        recommendation: "Hook/MCP 유지",
         risks: [],
-        prepared_environment:
-          kind === "api" ? ["dev server http://127.0.0.1:5173", "curl /login"] : [],
+        prepared_environment: [],
         resume_condition: "사용자 결정",
         idempotency_key: uuidFrom(`handoff:${taskId}`),
       })
@@ -735,6 +806,15 @@ async function doTask(turn: Turn, taskId: string, kind: string, runId: string, w
 }
 
 async function finish(turn: Turn, taskId: string): Promise<void> {
+  // AP-D057: the worker tells the person about its own piece, verbatim, in the job.
+  const work = memory.taskWork.get(taskId);
+  if (work !== undefined) {
+    await turn.call("post_job_message", {
+      job_id: work,
+      text: `${taskId.slice(0, 8)} 작업을 끝냈습니다. 테스트 통과, 리뷰를 기다립니다.`,
+      idempotency_key: uuidFrom(`piece:${taskId}`),
+    });
+  }
   const runId = memory.runs.get(taskId)!;
   await turn.call("publish_artifact", {
     task_id: taskId,
@@ -820,7 +900,6 @@ const puppets = servePuppets(
   },
   async (turn) => {
     turns.set(turn.agentId, (turns.get(turn.agentId) ?? 0) + 1);
-    if (turn.role === "main orchestrator") return mainTurn(turn);
     if (turn.role === "project orchestrator") return orchestratorTurn(turn, person);
     if (turn.role === "worker") return workerTurn(turn);
     if (turn.role === "reviewer") return reviewerTurn(turn);
@@ -839,18 +918,32 @@ try {
   }
   const view = (name: string) => person.get<ProjectView>(`/api/agent/projects/${projects[name]!}`);
 
-  // A02 + A05: the user gives the main orchestrator goals for two projects.
-  await person.post("/api/agent/agents", {
+  // A02 + A05: the person gives each project its goal; each project's orchestrator takes it
+  // (AP-D058). Naru starts no main orchestrator.
+  const refused = await person.postRaw("/api/agent/agents", {
     role: "main-orchestrator",
     hostProjectId: projects.alpha,
     runtime: "claude",
     idempotencyKey: randomUUID(),
   });
-  const goal = await person.post<{ id: string }>("/api/agent/instructions", {
-    scope: { kind: "global" },
-    verbatim: "alpha: 로그인 기능을 passkey로 만든다\nbeta: 결제 연동 설계를 정리한다",
-    idempotencyKey: randomUUID(),
-  });
+  const goals: Record<string, { id: string }> = {};
+  for (const [name, verbatim] of [
+    ["alpha", "로그인 기능을 passkey로 만든다"],
+    ["beta", "결제 연동 설계를 정리한다"],
+  ] as const) {
+    await person.post("/api/agent/agents", {
+      projectId: projects[name]!,
+      role: "project-orchestrator",
+      runtime: "claude",
+      idempotencyKey: randomUUID(),
+    });
+    goals[name] = await person.post<{ id: string }>("/api/agent/instructions", {
+      scope: { kind: "project", projectId: projects[name]! },
+      verbatim,
+      idempotencyKey: randomUUID(),
+    });
+  }
+  const goal = goals.alpha!;
   const [alphaPlanned, betaPlanned] = await Promise.all(
     ["alpha", "beta"].map((name) =>
       until(
@@ -868,9 +961,10 @@ try {
   );
   check(
     "A02",
-    orchestrators.every((agent) => agent !== undefined && agent.paneId !== null) &&
+    refused.status === 403 &&
+      orchestrators.every((agent) => agent !== undefined && agent.paneId !== null) &&
       alphaTask.task.originInstructionId === goal.id,
-    "main → project orchestrators spawned in Host Panes for alpha and beta; each made a plan and 2 tasks whose origin is the user's global instruction",
+    "a main orchestrator is refused (403); the person's goal for each project reached its orchestrator in a Host Pane, which made a plan and 2 tasks whose origin is that goal",
   );
   const workers = await until(
     async () => (await view("alpha")).agents.filter((agent) => agent.role === "worker"),
@@ -921,9 +1015,15 @@ try {
   );
 
   // A13: Naru restarts while agents are live; nothing is duplicated and work continues.
+  // NARU_ACCEPTANCE_SKIP_RESTART=1 leaves the restart out to check the rest on its own.
+  const restart = process.env.NARU_ACCEPTANCE_SKIP_RESTART !== "1";
   const before = await Promise.all(["alpha", "beta"].map((name) => view(name)));
-  await stack.restartServer();
-  await person.signIn();
+  if (restart) {
+    await stack.restartServer();
+    await person.signIn();
+  } else {
+    process.stdout.write("SKIP A13: the restart was left out (NARU_ACCEPTANCE_SKIP_RESTART=1)\n");
+  }
   const after = await Promise.all(["alpha", "beta"].map((name) => view(name)));
   const sameShape = before.every(
     (state, index) =>
@@ -931,6 +1031,23 @@ try {
       state.agents.length === after[index]!.agents.length &&
       after[index]!.activePlan?.id === state.activePlan?.id,
   );
+  // NARU_ACCEPTANCE_TRACE=1: each agent's status changes for a while after the restart (the
+  // runners Naru starts again on its own code, AP-D042).
+  if (restart && process.env.NARU_ACCEPTANCE_TRACE === "1") {
+    const seen = new Map<string, string>();
+    const started = Date.now();
+    while (Date.now() - started < 15_000) {
+      for (const agent of await allAgents()) {
+        const line = `${agent.role} ${agent.status}`;
+        if (seen.get(agent.id) !== line) {
+          seen.set(agent.id, line);
+          const at = Math.round((Date.now() - started) / 100) / 10;
+          process.stdout.write(`TRACE +${at}s ${agent.id.slice(0, 8)} ${line}\n`);
+        }
+      }
+      await new Promise((done) => setTimeout(done, 500));
+    }
+  }
 
   // A03: the user tells the alpha project something new; the worker receives it with provenance.
   const correction = await person.post<{ id: string }>("/api/agent/instructions", {
@@ -943,6 +1060,8 @@ try {
     (lines) => lines.some((line) => line.includes("비밀번호 입력은 절대 저장하지 않는다")),
     "worker got the update",
   );
+  // Started again on this Naru after the restart (AP-D042), none of them failed.
+  const failedAfterRestart = (await allAgents()).filter((agent) => agent.status === "failed");
   check(
     "A03",
     received.some((line) => line.startsWith("origin:비밀번호 입력은 절대 저장하지 않는다")) &&
@@ -950,14 +1069,21 @@ try {
     "a project instruction reached alpha's workers through the orchestrator's task delegation, citing the user's own instruction as origin",
   );
 
-  // A14: the manual test request carries the prepared environment; answering it resumes only that task.
+  // A14: the worker's check of its reviewed piece carries the prepared environment (AP-D057);
+  // answering it lets only that task merge.
   const manual = await until(
     () => view("alpha"),
     (state) => state.openHandoffs.some((handoff) => handoff.kind === "manual-test"),
     "manual test handoff",
+    240_000,
   );
   const handoff = manual.openHandoffs.find((item) => item.kind === "manual-test")!;
   const prepared = (handoff.payload.preparedEnvironment as string[]).join(" | ");
+  const apiTask = manual.tasks.find((task) => task.title === "alpha-api")!;
+  const apiBefore = await person.get<{
+    mergeGate: { open: boolean; reasons: string[] };
+    reviews: { kind: string; verdict: string }[];
+  }>(`/api/agent/tasks/${apiTask.id}`);
   const blockedBefore = (await view("beta")).tasks.find(
     (task) => task.title === "beta-design",
   )!.status;
@@ -966,19 +1092,23 @@ try {
     chosenOption: "통과",
     idempotencyKey: randomUUID(),
   });
-  const resumed = await until(
+  const merged = await until(
     () => view("alpha"),
-    (state) =>
-      ["review", "done"].includes(state.tasks.find((task) => task.title === "alpha-api")!.status),
-    "alpha-api resumed",
+    (state) => state.tasks.find((task) => task.title === "alpha-api")!.status === "done",
+    "alpha-api merged",
+    240_000,
   );
   const blockedAfter = (await view("beta")).tasks.find(
     (task) => task.title === "beta-design",
   )!.status;
   check(
     "A14",
-    prepared.includes("dev server") && blockedBefore === "blocked" && blockedAfter === "blocked",
-    `handoff had environment "${prepared}"; after "통과" alpha-api went to ${resumed.tasks.find((task) => task.title === "alpha-api")!.status} while beta-design stayed ${blockedAfter}`,
+    prepared.includes("dev server") &&
+      apiBefore.reviews.filter((review) => review.verdict === "pass").length >= 2 &&
+      apiBefore.mergeGate.reasons.includes("open-handoff-manual-test") &&
+      blockedBefore === "blocked" &&
+      blockedAfter === "blocked",
+    `the check came after both reviews passed and held the merge (${apiBefore.mergeGate.reasons.join(", ")}); environment "${prepared}"; after "통과" alpha-api went to ${merged.tasks.find((task) => task.title === "alpha-api")!.status} while beta-design stayed ${blockedAfter}`,
   );
 
   // A11 + A15: reviews gate both alpha branches; the second is rebased, reviewed again, then merged.
@@ -1012,10 +1142,50 @@ try {
       [...screenRefusals, ...apiRefusals].some((line) => line.includes("conflicts with")),
     `two worktrees integrated into alpha main by merge commits (${merges}); the conflicting one was refused without touching the checkout, merged main in its worktree, was reviewed again and merged`,
   );
+  if (restart) {
+    check(
+      "A13",
+      sameShape && failedAfterRestart.length === 0,
+      `after a Naru restart the plans, tasks and agents were unchanged, no agent failed (${failedAfterRestart.length}) and the agents carried the work on to integration`,
+    );
+  }
+
+  // AP-D069: the alpha job, read as one conversation from the goal's receipt to its result.
+  const conversation = await until(
+    () =>
+      person.get<{
+        receipts: {
+          instructionId: string;
+          agentSessionId: string;
+          deliveredAt: string | null;
+          readAt: string | null;
+        }[];
+        messages: { authorAgentSessionId: string; text: string }[];
+        handoffs?: { kind: string; status: string }[];
+        reports?: { round: number }[];
+      }>(`/api/agent/jobs/${goal.id}/conversation`),
+    (state) => (state.reports ?? []).length > 0,
+    "alpha result report",
+    120_000,
+  );
+  const alphaOrchestrator = orchestrators[0]!.id;
+  const receipt = conversation.receipts.find(
+    (item) => item.instructionId === goal.id && item.agentSessionId === alphaOrchestrator,
+  );
+  const pieces = conversation.messages.filter(
+    (message) => message.authorAgentSessionId !== alphaOrchestrator,
+  );
   check(
-    "A13",
-    sameShape,
-    "after a Naru restart the plans, tasks and agents were unchanged and the agents carried the work on to integration",
+    "JOB",
+    receipt?.deliveredAt != null &&
+      receipt.readAt != null &&
+      conversation.messages[0]?.authorAgentSessionId === alphaOrchestrator &&
+      pieces.length >= 2 &&
+      (conversation.handoffs ?? []).some(
+        (item) => item.kind === "manual-test" && item.status === "resolved",
+      ) &&
+      (conversation.reports ?? []).length === 1,
+    `one conversation holds the goal (delivered and read by its orchestrator), the orchestrator's understanding first, ${pieces.length} pieces reported by their workers, the answered check and the result report`,
   );
 
   // A07/A06 hold-style check on a live worker: a person's hold blocks the orchestrator, release wakes it.
@@ -1064,6 +1234,10 @@ try {
   }
 } finally {
   if (results.some((result) => result.status === "FAIL")) exitCode = 1;
+  // Keeps Naru's log for a failed run (the temp stack is removed below).
+  if (process.env.NARU_ACCEPTANCE_LOG !== undefined) {
+    writeFileSync(process.env.NARU_ACCEPTANCE_LOG, readFileSync(stack.logFile), { mode: 0o600 });
+  }
   person.close();
   puppets.close();
   await stack.stop();

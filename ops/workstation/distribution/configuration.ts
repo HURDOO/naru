@@ -122,6 +122,7 @@ export function createInstanceConfiguration(
     dirname(layout.runtime.nodeExecutable),
     dirname(intent.codexExecutable),
     ...(intent.claudeExecutable === undefined ? [] : [dirname(intent.claudeExecutable)]),
+    ...(intent.antigravityExecutable === undefined ? [] : [dirname(intent.antigravityExecutable)]),
     dirname(intent.shellExecutable),
     "/usr/bin",
     "/bin",
@@ -145,6 +146,7 @@ export function createInstanceConfiguration(
     "codex-main",
     "codex-quick",
     ...(intent.claudeExecutable === undefined ? [] : ["claude-code"]),
+    ...(intent.antigravityExecutable === undefined ? [] : ["antigravity"]),
   ];
   const localSessionCli = artifact.features.includes(ARTIFACT_FEATURE_LOCAL_SESSION_CLI)
     ? {
@@ -164,7 +166,9 @@ export function createInstanceConfiguration(
       HOME: layout.homeDirectory,
       SHELL: intent.shellExecutable,
       PATH: pathValue,
-      ...(intent.claudeExecutable === undefined ? {} : { NARU_PTY_HOSTED: "1" }),
+      ...(intent.claudeExecutable === undefined && intent.antigravityExecutable === undefined
+        ? {}
+        : { NARU_PTY_HOSTED: "1" }),
       COLORTERM: "truecolor",
       NARU_CODEX_INTEGRATION_SOCKET: layout.sockets.naruIntegration,
       NARU_CODEX_HOOK_RUNNER: layout.runtime.nodeExecutable,
@@ -175,6 +179,12 @@ export function createInstanceConfiguration(
             NARU_CLAUDE_HOOK_RUNNER: layout.runtime.nodeExecutable,
             NARU_CLAUDE_HOOK_ENTRY: layout.entrypoints.claudeIntegrationHook,
           }),
+      ...(intent.antigravityExecutable === undefined
+        ? {}
+        : {
+            NARU_ANTIGRAVITY_HOOK_RUNNER: layout.runtime.nodeExecutable,
+            NARU_ANTIGRAVITY_HOOK_ENTRY: layout.entrypoints.antigravityIntegrationHook,
+          }),
     },
   };
   const resourcePolicy = {
@@ -183,6 +193,7 @@ export function createInstanceConfiguration(
       intent.shellExecutable,
       layout.runtime.nodeExecutable,
       ...(intent.claudeExecutable === undefined ? [] : [intent.claudeExecutable]),
+      ...(intent.antigravityExecutable === undefined ? [] : [intent.antigravityExecutable]),
     ],
     maxCols: 500,
     maxRows: 200,
@@ -217,6 +228,17 @@ export function createInstanceConfiguration(
               profileId: "claude-code",
               executable: layout.runtime.nodeExecutable,
               args: [layout.entrypoints.claudeIntegrationLauncher],
+              envPolicyId: environmentPolicy.envPolicyId,
+              resourcePolicyId: resourcePolicy.resourcePolicyId,
+            },
+          ]),
+      ...(intent.antigravityExecutable === undefined
+        ? []
+        : [
+            {
+              profileId: "antigravity",
+              executable: layout.runtime.nodeExecutable,
+              args: [layout.entrypoints.antigravityIntegrationLauncher],
               envPolicyId: environmentPolicy.envPolicyId,
               resourcePolicyId: resourcePolicy.resourcePolicyId,
             },
@@ -266,6 +288,17 @@ export function createInstanceConfiguration(
               appId: naruCallerAppId,
               integrationKind: "claude",
               profileIds: ["claude-code"],
+              configKeys: ["policyRef", "bindingId"],
+            },
+          ]),
+      ...(intent.antigravityExecutable === undefined
+        ? []
+        : [
+            {
+              policyRef: "naru-antigravity-v0",
+              appId: naruCallerAppId,
+              integrationKind: "antigravity",
+              profileIds: ["antigravity"],
               configKeys: ["policyRef", "bindingId"],
             },
           ]),
@@ -335,6 +368,9 @@ export function createInstanceConfiguration(
     NARU_DEFAULT_AGENT_PANE_KIND: intent.defaultAgentPaneKind ?? "codex",
     NARU_CODEX_PATH: intent.codexExecutable,
     ...(intent.claudeExecutable === undefined ? {} : { NARU_CLAUDE_PATH: intent.claudeExecutable }),
+    ...(intent.antigravityExecutable === undefined
+      ? {}
+      : { NARU_ANTIGRAVITY_PATH: intent.antigravityExecutable }),
     ...(intent.agentPlatform === undefined
       ? {}
       : {

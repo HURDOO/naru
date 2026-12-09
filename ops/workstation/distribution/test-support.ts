@@ -55,6 +55,7 @@ export function createDistributionFixture(
     readonly packagedNodeRuntime?: boolean;
     readonly localSessionCliFeature?: boolean;
     readonly claudeEntrypoints?: boolean;
+    readonly antigravityEntrypoints?: boolean;
   } = {},
 ): DistributionFixture {
   const root = mkdtempSync("/private/tmp/n");
@@ -87,6 +88,9 @@ export function createDistributionFixture(
     ...(options.claudeEntrypoints === undefined
       ? {}
       : { claudeEntrypoints: options.claudeEntrypoints }),
+    ...(options.antigravityEntrypoints === undefined
+      ? {}
+      : { antigravityEntrypoints: options.antigravityEntrypoints }),
   });
   const selectedNodeExecutable =
     options.packagedNodeRuntime === true
@@ -184,6 +188,7 @@ export function createArtifactFixture(
     readonly packagedNodeRuntime?: boolean;
     readonly localSessionCliFeature?: boolean;
     readonly claudeEntrypoints?: boolean;
+    readonly antigravityEntrypoints?: boolean;
     readonly fileOverrides?: Readonly<Record<string, string>>;
   } = {},
 ): string {
@@ -228,6 +233,18 @@ export function createArtifactFixture(
           },
           {
             path: "components/naru/dist/claude-integration-hook-cli.js",
+            contents: "export {};\n",
+          },
+        ]
+      : []),
+    ...(options.antigravityEntrypoints === true
+      ? [
+          {
+            path: "components/naru/dist/antigravity-integration-launcher.js",
+            contents: "export {};\n",
+          },
+          {
+            path: "components/naru/dist/antigravity-hook-cli.js",
             contents: "export {};\n",
           },
         ]
