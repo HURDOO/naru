@@ -39,6 +39,7 @@ import type { WorkspaceViewMode } from "./workspace-view";
 import {
   activeViewPaneId,
   addPaneToView,
+  agentControls,
   nextViewName,
   ownerLabel,
   ownerOf,
@@ -140,6 +141,7 @@ const NEW_PANES: readonly { kind: PaneKind; label: string; launchProfile?: strin
   { kind: "terminal", label: "터미널" },
   { kind: "claude", label: "Claude Code", launchProfile: "claude-code" },
   { kind: "codex", label: "Codex", launchProfile: "codex-main" },
+  { kind: "antigravity", label: "Antigravity", launchProfile: "antigravity" },
   { kind: "files", label: "Files" },
   { kind: "docs", label: "Docs" },
   { kind: "tasks", label: "Tasks" },
@@ -559,6 +561,8 @@ function kindName(kind: PaneKind): string {
       return "Claude Code";
     case "codex":
       return "Codex";
+    case "antigravity":
+      return "Antigravity";
     case "terminal":
       return "터미널";
     case "files":
@@ -919,6 +923,7 @@ function ViewStage(
             paneCover={(pane) => (agentPanes.covered(pane) ? <AgentPaneCover pane={pane} /> : null)}
             paneBanner={handoverBanner}
             agentPane={(pane) => agentPanes.agentFor(pane) !== undefined}
+            agentControlled={(pane) => props.owners !== null && agentControls(props.ownerFor(pane))}
             paneExtras={(pane) => (
               <PaneHeaderExtras
                 pane={pane}
@@ -1183,6 +1188,9 @@ function PaneStage(
           }
           paneBanner={handoverBanner}
           agentPane={(target) => agentPanes.agentFor(target) !== undefined}
+          agentControlled={(target) =>
+            props.owners !== null && agentControls(props.ownerFor(target))
+          }
           paneExtras={() => (
             <PaneHeaderExtras
               pane={pane}
@@ -1570,7 +1578,7 @@ function PaneHeaderExtras(props: PaneActionsProps): React.JSX.Element {
           title={
             owner.held
               ? "에이전트에게 돌려주고 오케스트레이터에게 알립니다"
-              : "에이전트의 지금 차례를 멈추고 내가 이 Pane을 잡습니다"
+              : "내가 잡고 이 기기에서 바로 입력합니다. 놓기 전까지 에이전트는 쓰지 못합니다"
           }
         >
           <Glyph name={owner.held ? "release" : "hand"} /> {owner.held ? "놓기" : "끼어들기"}

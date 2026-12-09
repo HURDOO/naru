@@ -706,3 +706,101 @@ Gateway 계약은 PI-D021(PI-11), 배포 계약은 WV0-D017이다. `docs/TASKS.m
   - 남은 것: 사용자의 로그인 뒤 화면 확인과 실기기 확인, 실제 사용. 사람 Pane의 Claude·Codex가 `set_my_role`을
     부르거나 `[이름] 글`에 답하는 것은 실제 사용에서 본다.
 - 열린 질문(REPLAN §6): 제출 범위의 평가 6건을 어떤 비교로 할지. 데모 방식은 별도 논의에서 정한다.
+
+### AP-T35. 새 화면 실험 (AP-D081, 시안 C)
+
+- [x] 1단계: 기기마다 고르는 새 화면. 대화 목록, 나를 기다림, 맡긴 일 대화(말풍선, 작업자마다 그 자리에서 바뀌는
+      자리, 지금 하는 일 한 줄, 그 자리에서 답하기), 작업자 스레드, 새 일 맡기기. 2026-12-07, 브랜치
+      `upgrade/replan-ui`. 확인은 validation/web-ui.md의 AP-T35다.
+- [ ] 2단계: 대화 옆 작업 자리. 미리보기와 시안 판(AP-T31), 필요할 때 터미널. 사람이 연 Pane 대화를 새 화면에서 연다.
+  - 미리보기와 시안 판은 넣었다(2026-12-07, 사용자가 "미리보기 보여주는 기능은 어디 갔냐"고 물음). 머리글
+    [미리보기]와 결과의 [미리보기에서 보기]가 대화 옆에 연다. 남은 것: 터미널, 사람이 연 Pane 대화, 확인 요청의 첨부.
+    확인은 validation/web-ui.md의 "일 끝내기와 대화 옆 미리보기"다.
+- [x] 3단계: 에이전트 말투 규칙을 지침(`skills/naru-orchestration/SKILL.md`, 관리형 지침 같은 글)에 넣는다.
+      "Talking to the person": 첫 문단은 결론 한두 문장, 빈 줄 다음 자세한 것, 대화체, 한국어는 해요체. 화면은 앞 두
+      문장을 고르는 대신 첫 문단을 쓴 그대로 보인다. 총괄의 지금 하는 일 한 줄, 토스트 자리, `upgrade/replan`(미리보기
+      포트 수정) 합침도 함께. 2026-12-07, 사용자가 지침도 이 브랜치에서 하라고 했다. 확인은 validation/web-ui.md의
+      AP-T35 3단계다. 실제 Claude·Codex가 지침대로 쓰는지는 naru-v2-ui에서 본다.
+- 곁가지(AP-D082): naru-v2-ui의 미리보기가 운영 Gateway 중계의 포트(43100)에 남아 내부망 주소로 열리지 않았다. 다시
+  띄울 때 그 포트가 막혀 있으면 한 번 옮긴다. 회귀 테스트는 `agent-previews.test.ts`. naru-v2-ui에서 43100 → 43108로
+  옮겨져 내부망 주소가 열리는 것을 확인했다.
+- 곁가지(AP-D083): naru-v2-ui에서 담당자 없는 작업 앞으로 맡긴 일이 아무에게도 가지 않아 작업자 둘이 한 번도 일을
+  시작하지 않았다. 그런 `delegate`를 거절하고(자동 지정은 하지 않는다), 새 화면에 "시작 전"·"막힘"을 보인다. 회귀
+  테스트는 `agent-platform-core.test.ts`.
+- 곁가지(AP-D060 지침 보강): naru-v2-ui에서 사람 말 59자가 위임 1,848자가 됐다(AP-D060 배경의 18자 → 1,778자와 같은
+  꼴). 지침과 `delegate` 도구 설명에 "보통 몇 줄"과 뺄 것(읽으면 아는 파일·구조, 받는 쪽이 고를 설계, 끝내는 절차,
+  상시 규칙)을 이름으로 적고 평가 사례를 더했다. 서버가 길이를 재거나 알리지는 않는다(사용자 결정, 2026-12-07).
+- 곁가지(AP-D084): naru-v2-ui의 transfer 일이 "고칠 것 있음" 리뷰 뒤 작업이 `review`에 남아 총괄이 깨지 않고 한 시간
+  넘게 멈췄고, 합친 뒤에도 "0개 끝남"이었다. 통과하지 못한 리뷰는 작업을 `running`으로, 합치기는 `done`으로 옮긴다.
+  회귀 테스트는 `agent-platform-core.test.ts`.
+- 곁가지(AP-D081 여는 일): 다시 열린 새 화면이 보던 transfer 일 대신 가장 오래 말하지 않은 cheers 일을 띄워 사람의
+  말이 다른 총괄에게 갔다. 보던 일을 기억하고, 없으면 마지막으로 말한 열린 일을 열고, 입력창에 받는 총괄을 보인다.
+  회귀 테스트는 `next-model.test.ts`·`next-choice.test.ts`.
+- 곁가지(AP-D081 일 끝내기): 사용자가 transfer 일에 "굳. 작업 완료"라고 썼지만 총괄에게 간 말일 뿐이라 일이 열린 채였다.
+  새 화면에 [끝내기]와 확인 창(정리할 것을 고르고, 끝낸 뒤 정리한 것·남긴 것)을 넣고, 끝난 일에 쓰면 다시 연다. 회귀
+  테스트는 `next-model.test.ts`.
+- 곁가지(AP-D085, 2026-12-08 1차): naru-v2-ui에서 transfer 일이 production에 배포를 부탁한 날 나온 것. 다른 총괄
+  이름, 받는 쪽 칩(`JobReplyToRequest.to`), 터미널 요청 카드와 돌려주면 닫히는 요청·자동 첨부, 틀에 못 넣는 미리보기의
+  안내와 Gateway 새 탭(`OpenPreviewResult.framing`), 사람 말의 원본 지시 줄 없애기, 사람 손 일은 요청도 여는 지침,
+  다른 일의 새 말 표시와 한 줄 알림, 스레드의 `post_job_message` 말, 말풍선 글 색. 회귀 테스트는 `next-model.test.ts`,
+  `next-choice.test.ts`, `agent-conversation.test.ts`, `agent-job-conversation.test.ts`, `agent-platform-core.test.ts`,
+  `preview-relay.test.ts`, 실제 브라우저와 Gateway는 `tests/preview/browser-pane.spec.ts`. 확인은 validation/web-ui.md의
+  AP-D085다.
+- 곁가지(AP-D086, 2026-12-08 2차): 에이전트 Pane을 잡는 길을 "끼어들기" 하나로 합쳤다. 끼어들면 hold와 그 기기의
+  Pane 제어가 함께 오고, 놓으면 둘 다 돌아간다. hold 없는 Pane 제어 가져오기와, 화면 제어를 옮기며 에이전트 Pane을
+  가져가는 것은 서버가 막는다. 회귀 테스트는 `agent-pane-control.test.ts`, `agent-runtime-host.test.ts`,
+  `workspace-model.test.ts`. 확인은 validation/web-ui.md의 AP-D086이다.
+- [ ] 4단계: 사용자가 naru-v2에서 써 보고 확정하면 옛 화면의 겹치는 곳을 걷어 낸다. 확정 전에는 지우지 않는다.
+- 진단과 시안: 화면 진단 artifact, 시안 canvas(A 덜어내기, B 말풍선과 실시간, C 스레드와 말투). 둘 다 비공개다.
+
+### AP-T36. D: 방과 줄기 (AP-D087~D092)
+
+- [x] 1단계: 컨셉 보고(D_CONCEPT.md)와 결정(proposed). 2026-12-08, 사용자가 "일단 만들어보고 확인"으로 승인.
+- [x] 2단계: 오늘(2026-12-08) 생긴 일을 인수 시험으로 쓴다. 방에서 다른 프로젝트 작업자에게 바로 말하기, 카드의 답은 그
+      카드의 작업자에게만, 총괄은 읽기 전용, 비밀번호 요청은 방의 터미널, 사람 손 요청은 줄기 카드, 다른 방의 차례는
+      방에 있어도 보임, 총괄의 지금 하는 일은 방에 없음.
+  - 2026-12-08: Core·도구·깨우기 수준은 `agent-rooms.test.ts`(17), 화면 규칙은 `stream-model.test.ts`, stand-in runtime으로
+    실제 Host 위의 흐름은 UI sandbox의 방 장면이다.
+  - 2026-12-09: `tests/spikes/agent-platform/acceptance-rooms.ts`(D1 방, D2 부르기, D3 합치기, D4 읽기 전용, D5 멈추기).
+    가짜, 실제 Claude, 실제 Codex(모든 에이전트) 모두 5/5(가짜의 D3는 부탁과 허락까지). 찾은 결함: Codex 총괄의 Naru
+    도구가 `approval never`에 모두 거절됨(고침, AP-D089). 터미널·사람 손 요청은 가짜 runtime(sandbox 장면과
+    `agent-rooms.test.ts`)으로만 봤다. 기록은 validation/web-ui.md의 "AP-T36 실제 모델 인수".
+- [x] 3단계: 서버. 방과 방의 말(AP-D088), 방의 작업자 권한과 읽기 전용 총괄(AP-D089), 합치기 조건과 줄
+      세우기(AP-D090), 멈춤 장치와 한도(AP-D091), 지침. 2026-12-08, DB v35, 계약 `naru-agent/v1/room`.
+- [-] 4단계: 화면(AP-D092). 줄기, 방(작업 칸 포함), 프로젝트 자리, 휴대폰. 1440·768·360px와 키보드.
+  - 2026-12-08: 줄기·방·작업 칸(문서, 터미널, 미리보기, 변경)·프로젝트 자리·휴대폰을 `?ui=d`로 붙였다. sandbox에서 시안과
+    나란히 봤다(validation/web-ui.md의 AP-T36). 키보드만으로 다니기도 확인했다. 남은 것: 실기기, 휴대폰 시안
+    시트(6번)를 시안이 있는 요청으로 확인.
+- [-] 5단계: naru-v2-ui에 올려 새 일부터 D로 써 본다. 배포는 매번 사용자 승인을 받는다.
+  - 2026-12-09: 사용자 승인("배포부터 하자")으로 build `naru-v2-ui-0a09f76`을 올렸다(naru-v2-ui receipt 9, Naru만
+    재시작, DB v34→v35, 적용 직전 DB 백업). 남은 것: 사용자가 실제 일로 써 보기, 실기기 휴대폰 확인.
+  - 2026-12-09: 사용자 승인("배포 ㄱㄱ")으로 main을 합친 build `naru-v2-ui-0b99e8b`(Antigravity Pane, AP-D093)를
+    올렸다. receipt 10(upgrade, Host·Gateway·Naru 재시작, DB v35→v36, 적용 직전 DB 백업)과 receipt 11(reconfigure,
+    Antigravity 실행 파일 설정). 재시작 뒤 총괄 넷이 방 지침·읽기 전용으로 다시 떴다.
+  - 2026-12-10: 사용자 승인("ㄱㄱ")으로 받기 전의 말 표시와 입력 저장(AP-D095) build `naru-v2-ui-19538a8`을
+    올렸다(receipt 13, Naru만 재시작, DB v37→v38, 적용 직전 DB 백업). 회색으로 기다리는 말은 sandbox에서 받은 시각을
+    비워 봤고, 실제로 바쁜 작업자에게 보낸 말로는 아직 보지 않았다.
+- 선행: AP-T35 3단계까지. 열린 일은 지금 방식으로 끝낸다.
+- 완료 조건: 2단계의 인수 시험이 모두 통과하고(가짜 runtime, 그리고 실제 모델은 어느 쪽인지 표시), 시안 캔버스의
+  화면과 실제 화면을 나란히 확인한다.
+
+### AP-T37. Antigravity 작업자 runtime (AP-D094)
+
+- [x] 1단계: `agy acp` 확인(validation/antigravity.md). 2026-12-09, 실제 agy 1.5.27로 세션, HTTP·stdio MCP와 env, 지침
+      덧붙이기, 권한 요청, 멈춤, 새 process에서 이어 가기, 이력 replay, 모드·모델 바꾸기가 모두 PASS.
+- [x] 2단계: 서버. 계약과 DB v37, ACP client와 runner, runner Pane과 Host 실행기, 방 열기·작업자 부르기, 지침.
+  - 2026-12-09: `agent-runtime/antigravity/`(ACP client, runner, Pane host), `antigravity-agent-runner`, DB v37
+    (`writable_schema`로 CHECK만 넓힘), `antigravity-launch` 응답의 runner 채널, 모드 `auto`와 사람의 agy 모델(사용자
+    결정), 방 지침. 시험: `agent-runtime-antigravity*.test.ts`(가짜 agy, 실제 runner 진입점), v37 migration 시험.
+- [-] 3단계: 화면. 이름표, 방을 열 때 runtime 고르기.
+  - 2026-12-09: 이름표 "Antigravity", 줄기의 넓은 새 일 입력칸에 작업자 고르기(좁은 칸·휴대폰에는 두지 않음), 옛 화면의
+    TUI 이어받기는 Antigravity에 없음. sandbox에서 1440px로 확인하고 그 자리에서 Antigravity 방을 열어 봤다. 남은 것:
+    768·360px를 브라우저로 확인(창을 줄여도 폭이 바뀌지 않아 못 봤다. 코드상 좁은 칸에는 그리지 않는다).
+- [x] 4단계: 인수. 가짜 agy로 runner·supervisor 시험, 실제 agy로 `acceptance-rooms.ts`(작업자 Antigravity, 총괄 Claude).
+  - 2026-12-09: 가짜 agy 3/3(D1, 승인 쓰기, D5), 실제 agy 5/5(3회차, 372초). 기록은 validation/antigravity.md.
+- [-] 5단계: naru-v2-ui에 올린다(사용자 승인, Host 재시작, DB v36→v37).
+  - 2026-12-09: 사용자 승인("ㄱㄱ")으로 build `naru-v2-ui-5a48770`을 올렸다(receipt 12, Host·Gateway·Naru 재시작,
+    DB v36→v37, 적용 직전 DB 백업, doctor 25/25). 남은 것: 사용자가 방에서 Antigravity 작업자로 실제 일을 해 보기.
+- 완료 조건: 방에서 Antigravity 작업자를 부르거나 방을 Antigravity로 열어, 그 작업자가 방에 말하고 파일을 고쳐 사람
+  승인으로 합치고, 멈추고 이어 가는 것을 실제 agy로 확인한다. 모드가 `auto`(사용자 결정)라 파일 쓰기 승인은 묻지 않고,
+  묻는 경우의 승인 흐름은 가짜 agy로 본다. 이어 가기는 ACP 확인(실제)과 runner 시험(가짜)으로 본다.

@@ -117,6 +117,28 @@ describe("T14 Workstation CLI auth command", () => {
         ]),
       ).toBe(0);
       expect(JSON.parse(output)).toMatchObject({ claudeExecutable: fixture.codexExecutable });
+      expect(JSON.parse(output)).not.toHaveProperty("antigravityExecutable");
+      output = "";
+      expect(
+        await runDistributionCli([
+          ...base.slice(0, -1),
+          "--antigravity",
+          fixture.codexExecutable,
+          "--json",
+        ]),
+      ).toBe(0);
+      expect(JSON.parse(output)).toMatchObject({ antigravityExecutable: fixture.codexExecutable });
+      expect(JSON.parse(output)).not.toHaveProperty("claudeExecutable");
+      expect(() =>
+        parseDistributionArguments([
+          ...base.slice(0, -1),
+          "--antigravity",
+          fixture.codexExecutable,
+          "--antigravity",
+          fixture.codexExecutable,
+          "--json",
+        ]),
+      ).toThrow(/--antigravity may be supplied only once/);
       expect(
         await runDistributionCli([
           ...base.slice(0, -1),

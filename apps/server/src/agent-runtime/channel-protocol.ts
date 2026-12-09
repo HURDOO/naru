@@ -120,8 +120,40 @@ export const CodexRunnerPlanSchema = z.strictObject({
   instructions: z.string().max(64_000),
 });
 export type CodexRunnerPlan = z.infer<typeof CodexRunnerPlanSchema>;
-export type AnyRunnerPlan = RunnerPlan | CodexRunnerPlan;
-export const AnyRunnerPlanSchema = z.union([RunnerPlanSchema, CodexRunnerPlanSchema]);
+
+/**
+ * A managed Antigravity agent's plan (AP-D094). The runner starts `agy acp` and drives it over ACP:
+ * Naru's MCP server (stdio, ACP's list form) and the role guidance go into the session. The mode
+ * is the person's choice for room workers (`auto`); the model follows the person's agy settings.
+ */
+export const AntigravityRunnerPlanSchema = z.strictObject({
+  runtime: z.literal("antigravity"),
+  executable: z.string().min(1).max(4_096),
+  cwd: z.string().min(1).max(4_096),
+  resumeRef: Id.nullable(),
+  mode: z.enum(["default", "accept-edits", "auto", "plan"]).optional(),
+  mcpServers: z
+    .array(
+      z.strictObject({
+        name: z.string().regex(/^[a-z_]{1,40}$/),
+        command: z.string().min(1).max(4_096),
+        args: z.array(z.string().max(4_096)).max(32),
+        env: z
+          .array(z.strictObject({ name: z.string().min(1).max(80), value: z.string().max(4_096) }))
+          .max(16),
+      }),
+    )
+    .max(4),
+  instructions: z.string().max(64_000),
+});
+export type AntigravityRunnerPlan = z.infer<typeof AntigravityRunnerPlanSchema>;
+
+export type AnyRunnerPlan = RunnerPlan | CodexRunnerPlan | AntigravityRunnerPlan;
+export const AnyRunnerPlanSchema = z.union([
+  RunnerPlanSchema,
+  CodexRunnerPlanSchema,
+  AntigravityRunnerPlanSchema,
+]);
 
 export const NaruMessageSchema = z.discriminatedUnion("type", [
   z.strictObject({

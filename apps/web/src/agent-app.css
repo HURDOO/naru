@@ -2357,6 +2357,23 @@ button.ag-chip:hover:not(:disabled) {
   list-style: none;
 }
 
+/* "자세히" under an agent's long request: the rest of it, in place. */
+.ag-request-more {
+  align-self: flex-start;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--subtle);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+
+.ag-request-more:hover {
+  color: var(--text);
+}
+
 .ag-origin summary::-webkit-details-marker {
   display: none;
 }
@@ -2625,6 +2642,62 @@ button.ag-tool-call:hover {
 .ag-tool-title[data-mono="true"] {
   font-family: var(--ag-mono);
   font-size: 12px;
+}
+
+/* What an agent said to the person in a job's conversation: its words, with where they went. */
+.ag-said {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ag-said-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ag-faint);
+  font-size: 12px;
+}
+
+.ag-said[data-failed="true"] .ag-said-label {
+  color: var(--ag-amber);
+}
+
+/* An agent's thinking, when its model shares it: in place, dimmer and smaller than its answers. */
+.ag-thinking {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--ag-faint);
+  font-size: 13px;
+}
+
+.ag-thinking > svg {
+  flex: none;
+  margin-top: 3px;
+}
+
+.ag-thinking .ag-prose {
+  min-width: 0;
+  flex: 1;
+  color: inherit;
+  font-size: inherit;
+}
+
+/* A step the agent described: its words first, the command after them, dimmer. */
+.ag-tool-title:has(+ .ag-tool-command) {
+  flex: 0 1 auto;
+}
+
+.ag-tool-command {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--ag-faint);
+  font-family: var(--ag-mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ag-fold-detail {

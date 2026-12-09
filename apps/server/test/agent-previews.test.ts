@@ -215,6 +215,39 @@ describe("work place previews (AP-D073)", () => {
     ]);
   });
 
+  it("moves a preview whose port something else took to a port that works", async () => {
+    // A preview picked before the internal-network check sat under a Gateway relay's port.
+    const f = fixture();
+    const first = await f.previews.startPreview(f.ctx(agent(f.worker)), {
+      workProjectId: f.worktree.id,
+      command: "npm start",
+    });
+    expect(first.port).toBe(43_100);
+    f.held.add(43_100);
+    const second = await f.previews.startPreview(f.ctx(agent(f.worker)), {
+      workProjectId: f.worktree.id,
+      command: "npm start",
+    });
+    expect(second).toMatchObject({ port: 43_101, url: "http://192.0.2.10:43101/" });
+    expect(f.closed).toEqual([first.processId]);
+    expect(f.core.getPreview(SYSTEM, f.worktree.id)?.port).toBe(43_101);
+    // Otherwise a work place keeps its port: a move must name the port it leaves.
+    await expectCode(
+      () =>
+        Promise.resolve(
+          f.core.recordPreviewStarted(f.ctx(SYSTEM), {
+            workProjectId: f.worktree.id,
+            port: 43_102,
+            command: "npm start",
+            path: "/",
+            processId: second.processId!,
+            commit: null,
+          }),
+        ),
+      "AGENT_INVALID_STATE",
+    );
+  });
+
   it("gives each work place its own port, skipping ports something else holds", async () => {
     const f = fixture();
     f.held.add(43_100);

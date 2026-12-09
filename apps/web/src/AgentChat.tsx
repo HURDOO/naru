@@ -31,6 +31,7 @@ import {
   reviewKindLabel,
   reviewVerdictLabel,
   roleName,
+  runtimeName,
 } from "./agent-labels";
 import {
   askKindLabel,
@@ -47,6 +48,7 @@ import { CheckDetails, EmptyNote, ProceedButton, ProcessRow } from "./AgentInbox
 import { Avatar, ChatMarkdown, Icon, type IconName, Pill } from "./agent-ui";
 import { autosize, PHONE, submitOnEnter, useMedia } from "./agent-dom";
 import { ApiFailure, type AgentInstructions } from "./api";
+import { foldText } from "./next-model";
 import { AgentRow } from "./ControlRoom";
 
 const RUNTIME_POLL_MS = 2_000;
@@ -522,7 +524,7 @@ function Conversation({
   );
   const meta = [
     agent.projectId === null ? "전체" : app.projectName(agent.projectId),
-    agent.runtime === "codex" ? "Codex" : agent.runtime === "claude" ? "Claude" : "OpenCode",
+    runtimeName(agent.runtime),
     task === undefined ? null : `맡은 일: ${task.title}`,
   ]
     .filter((part) => part !== null)
@@ -733,7 +735,8 @@ function AgentMenu({
         ),
     });
   }
-  if (live && !held && inPane === null) {
+  // Antigravity has no TUI form yet (AP-D094).
+  if (live && !held && inPane === null && agent.runtime !== "antigravity") {
     items.push({
       label: "TUI에서 직접 이어받기",
       run: () =>
@@ -990,6 +993,7 @@ function Thread({
             group={group}
             identity={identity}
             divider={index === dividerAt}
+            live={index === groups.length - 1 && turnStartedAt !== null}
           />
         ))}
         {dividerAt === groups.length && blocks !== null && <TakeoverLine />}
@@ -1135,6 +1139,35 @@ function top(element: Element): number {
   return element.getBoundingClientRect().top;
 }
 
+/**
+ * What another agent asked this one (a delegation, a request to review or fix): its first
+ * paragraph, the whole of it a tap away. Agents write these long; the person reads the gist.
+ */
+function RequestText({
+  text,
+  folds,
+}: {
+  readonly text: string;
+  readonly folds: boolean;
+}): React.JSX.Element {
+  const [open, setOpen] = useState(false);
+  const folded = folds ? foldText(text) : null;
+  if (folded === null || !folded.folded) return <p>{text}</p>;
+  return (
+    <>
+      <p>{open ? text : folded.lead}</p>
+      <button
+        type="button"
+        className="ag-request-more"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        {open ? "접기" : "자세히"}
+      </button>
+    </>
+  );
+}
+
 function TakeoverLine(): React.JSX.Element {
   return (
     <li className="ag-divider" role="separator">
@@ -1147,10 +1180,13 @@ function ThreadGroup({
   group,
   identity,
   divider,
+  live = false,
 }: {
   readonly group: ThreadGroupModel;
   readonly identity: ReturnType<ReturnType<typeof useAgentApp>["identity"]>;
   readonly divider: boolean;
+  /** The turn that runs now: its latest calls show open, step by step. */
+  readonly live?: boolean;
 }): React.JSX.Element {
   const app = useAgentApp();
   const line = divider ? <TakeoverLine /> : null;
@@ -1195,7 +1231,7 @@ function ThreadGroup({
             {block.answered?.kind === "question" && block.answered.chosen !== null && (
               <span className="ag-bubble-choice">선택 · {block.answered.chosen}</span>
             )}
-            <p>{block.text}</p>
+            <RequestText text={block.text} folds={block.source.kind === "agent"} />
             {block.answered?.kind === "question" && (
               <details className="ag-origin">
                 <summary>
@@ -1227,19 +1263,38 @@ function ThreadGroup({
           <Avatar identity={identity} size={22} />
           {identity.name}
         </span>
-        {group.blocks.map((block) =>
+        {group.blocks.map((block, index) =>
           block.kind === "answer" ? (
             <ChatMarkdown key={block.key} text={block.text} block={block.key} />
-          ) : block.kind === "thinking" ? (
-            <FoldRow
+          ) : block.kind === "said" ? (
+            // What it said to the person in the job's conversation reads as its words, not as
+            // one more folded call (AP-D085).
+            <div
               key={block.key}
-              icon="brain"
-              label="생각함"
-              detail={block.text}
-              block={block.key}
-            />
+              className="ag-said"
+              data-block={block.key}
+              data-failed={block.failed}
+            >
+              <span className="ag-said-label">
+                <Icon name="chat" size={12} />
+                {block.failed ? "일의 대화에 쓰지 못함" : "일의 대화에 말함"}
+              </span>
+              <ChatMarkdown text={block.text} />
+            </div>
+          ) : block.kind === "thinking" ? (
+            // What the agent thought, when the model shares it, reads in place, dimmer than its
+            // answers; a fold that hid it behind "생각함" gave nothing to read at a glance.
+            <div key={block.key} className="ag-thinking" data-block={block.key}>
+              <Icon name="brain" size={14} />
+              <ChatMarkdown text={block.text} />
+            </div>
           ) : block.kind === "tools" ? (
-            <ToolGroup key={block.key} calls={block.calls} block={block.key} />
+            <ToolGroup
+              key={block.key}
+              calls={block.calls}
+              block={block.key}
+              openAtFirst={live && index === group.blocks.length - 1}
+            />
           ) : block.kind === "ask" ? (
             <AskCard key={block.key} ask={block} />
           ) : null,
@@ -1377,11 +1432,14 @@ const TOOL_ICONS: Readonly<Record<ToolKind, IconName>> = {
 function ToolGroup({
   calls,
   block,
+  openAtFirst = false,
 }: {
   readonly calls: readonly ToolCall[];
   readonly block: string;
+  /** The calls of the turn that runs now show open, so the person sees each step as it comes. */
+  readonly openAtFirst?: boolean;
 }): React.JSX.Element {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(openAtFirst);
   const failed = calls.filter((call) => call.failed).length;
   const changes = changeSummary(calls);
   const duration = calls.reduce((sum, call) => sum + (call.durationMs ?? 0), 0);
@@ -1418,9 +1476,11 @@ function ToolCallRow({ call }: { readonly call: ToolCall }): React.JSX.Element {
   const body = (
     <>
       <Icon name={TOOL_ICONS[call.kind]} size={13} />
-      <span className="ag-tool-title" data-mono={mono}>
-        {call.title}
+      {/* What the agent said the step is for reads first; the command itself follows, dimmer. */}
+      <span className="ag-tool-title" data-mono={mono && call.note === undefined}>
+        {call.note ?? call.title}
       </span>
+      {call.note !== undefined && <span className="ag-tool-command">{call.title}</span>}
       {(call.added !== null || call.removed !== null) && (
         <span className="ag-diff">
           {call.added !== null && <span data-sign="plus">+{call.added}</span>}
@@ -1604,11 +1664,7 @@ function Composer({
         />
         <div className="ag-composer-row">
           <span className="ag-chip" data-static="true">
-            {agent.runtime === "codex"
-              ? "Codex"
-              : agent.runtime === "claude"
-                ? "Claude"
-                : "OpenCode"}
+            {runtimeName(agent.runtime)}
           </span>
           <span className="ag-grow" />
           {working && text.trim() === "" ? (
@@ -1890,7 +1946,7 @@ function TaskContext({
             ))}
             {(runtime?.children.length ?? 0) > 0 && (
               <li className="ag-muted">
-                {agent.runtime === "codex" ? "Codex" : "Claude"} 보조 에이전트{" "}
+                {runtimeName(agent.runtime)} 보조 에이전트{" "}
                 {runtime!.children.length}개 실행 중 · 관찰만
               </li>
             )}

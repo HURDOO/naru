@@ -280,6 +280,33 @@ describe("a job's conversation (AP-D069)", () => {
     );
   });
 
+  it("names everyone the job's work went to, its reviewers too, though they say nothing (AP-D085)", () => {
+    const f = fixture();
+    const goal = f.give("태그 페이지를 만들어 줘");
+    const reviewer = f.register(f.blog.id, "reviewer");
+    const bystander = f.register(f.blog.id, "reviewer");
+    f.core.createTask(f.ctx(agent(f.orchestrator)), {
+      projectId: f.blog.id,
+      title: "태그 목록",
+      purpose: "",
+      completionCriteria: ["tests pass"],
+      originInstructionId: goal.id,
+      assigneeAgentSessionId: f.worker,
+    });
+    f.core.delegate(f.ctx(agent(f.orchestrator)), {
+      scope: { kind: "agent", projectId: f.blog.id, agentSessionId: reviewer },
+      verbatim: "태그 목록을 리뷰해 주세요",
+      originUserInstructionId: goal.id,
+    });
+    const conversation = f.core.getJobConversation(HUMAN, goal.id);
+    expect(conversation.memberAgentSessionIds).toEqual(
+      expect.arrayContaining([f.worker, reviewer]),
+    );
+    expect(conversation.memberAgentSessionIds).not.toContain(bystander);
+    expect(conversation.agents.map((each) => each.id)).toContain(reviewer);
+    expect(conversation.messages).toEqual([]);
+  });
+
   it("records the person's reply as the job's instruction without a new round", () => {
     const f = fixture();
     const goal = f.give("태그 페이지를 만들어 줘");
@@ -464,6 +491,53 @@ describe("asking another project (AP-D077)", () => {
       goal.id,
       named.id,
       plain.id,
+    ]);
+  });
+
+  it("sends the person's words to the 총괄 they chose, never one the job did not ask (AP-D085)", () => {
+    const f = fixture();
+    const goal = f.give("태그 페이지를 만들어 줘");
+    ask(f, goal.id);
+    const word = f.core.getAgentSession(HUMAN, f.shopOrchestrator).nameWord!;
+    // The choice wins over a name in the words: talking about shop to the job's own 총괄.
+    const own = f.core.replyInJob(f.ctx(HUMAN), {
+      goalId: goal.id,
+      verbatim: `${word} 쪽 결과 나오면 반영해`,
+      to: f.blog.id,
+    });
+    expect(own.scope).toEqual({ kind: "project", projectId: f.blog.id });
+    const chosen = f.core.replyInJob(f.ctx(HUMAN), {
+      goalId: goal.id,
+      verbatim: "엔드포인트는 /api/tags로 해 줘",
+      to: f.shop.id,
+    });
+    expect(chosen.scope).toEqual({ kind: "project", projectId: f.shop.id });
+    expect(chosen.originUserInstructionId).toBe(goal.id);
+    expect(f.core.instructionRecipients(SYSTEM, chosen.id).map((item) => item.id)).toEqual([
+      f.shopOrchestrator,
+    ]);
+
+    // A project the job never asked gets nothing, even with a 총괄 of its own.
+    const cafe = f.repository.createProject("/tmp/naru-conversation-cafe", "cafe");
+    f.register(cafe.id, "project-orchestrator");
+    expectCode(
+      () => f.core.replyInJob(f.ctx(HUMAN), { goalId: goal.id, verbatim: "x", to: cafe.id }),
+      "AGENT_INVALID_REFERENCE",
+    );
+    // Nor does a project the job asked once its 총괄 is gone.
+    f.core.updateAgentRuntimeState(SYSTEM, {
+      agentSessionId: f.shopOrchestrator,
+      status: "stopped",
+    });
+    f.core.retireAgentSession(f.ctx(HUMAN), { agentSessionId: f.shopOrchestrator });
+    expectCode(
+      () => f.core.replyInJob(f.ctx(HUMAN), { goalId: goal.id, verbatim: "y", to: f.shop.id }),
+      "AGENT_INVALID_REFERENCE",
+    );
+    expect(f.core.getJobConversation(HUMAN, goal.id).words.map((item) => item.id)).toEqual([
+      goal.id,
+      own.id,
+      chosen.id,
     ]);
   });
 

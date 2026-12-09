@@ -14,7 +14,6 @@ import {
   FollowUpJobRequestSchema,
   CreateManagedAgentRequestSchema,
   IdempotentRequestSchema,
-  JobReplyRequestSchema,
   ReopenJobRequestSchema,
   ResolveHandoffRequestSchema,
   SetAgentHoldRequestSchema,
@@ -34,6 +33,7 @@ import {
   AgentHistoryWindowSchema,
   type AgentHistoryWindow,
 } from "@naru/contracts/naru-agent/v1/history";
+import { JobReplyToRequestSchema } from "@naru/contracts/naru-agent/v1/reply";
 import type { HistoryRead } from "../agent-runtime/history-window.js";
 import type { JobLifecycle } from "../agent-runtime/jobs.js";
 import { SupervisorError } from "../agent-runtime/supervisor.js";
@@ -542,10 +542,10 @@ export function registerAgentPlatformRoutes(
   app.post("/api/agent/jobs/:id/reply", (request) => {
     mutate(request);
     const { id } = IdParamsSchema.parse(request.params);
-    const input = JobReplyRequestSchema.parse(request.body);
+    const input = JobReplyToRequestSchema.parse(request.body);
     return core.replyInJob(
       { actor: HUMAN, idempotencyKey: input.idempotencyKey },
-      { goalId: id, verbatim: input.verbatim },
+      { goalId: id, verbatim: input.verbatim, ...(input.to === undefined ? {} : { to: input.to }) },
     );
   });
 
@@ -666,7 +666,12 @@ export function registerAgentPlatformRoutes(
     const { id } = IdParamsSchema.parse(request.params);
     const input = SetAgentHoldRequestSchema.parse(request.body);
     const context = { actor: HUMAN, idempotencyKey: input.idempotencyKey };
-    const managed = runtime !== undefined && isManaged(core.getAgentSession(HUMAN, id));
+    const agent = core.getAgentSession(HUMAN, id);
+    const managed = runtime !== undefined && isManaged(agent);
+    if (input.held && input.surface === "tui" && agent.runtime === "antigravity") {
+      // Antigravity runs only through its runner (AP-D094); take over in Chat instead.
+      throw new AgentPlatformError("AGENT_RUNTIME_UNAVAILABLE", "This agent has no TUI form.");
+    }
     if (input.held) {
       const held = core.setHumanHold(context, {
         agentSessionId: id,
@@ -737,7 +742,7 @@ export function registerAgentPlatformRoutes(
     const { id } = IdParamsSchema.parse(request.params);
     EmptyBodySchema.parse(request.body);
     const agent = core.getAgentSession(HUMAN, id);
-    if ((agent.runtime !== "claude" && agent.runtime !== "codex") || agent.native) {
+    if (!naruRuntime(agent) || agent.native) {
       throw new AgentPlatformError("AGENT_RUNTIME_UNAVAILABLE", "This agent has no Naru runtime.");
     }
     await runtimeCall(() => runtime.launch(id));
@@ -868,15 +873,16 @@ export function handoffAnswerText(handoff: Handoff): string {
 
 /** Launched by Naru in a Pane; other sessions only carry the Core hold. */
 function isManaged(agent: AgentSession): boolean {
-  return (
-    (agent.runtime === "claude" || agent.runtime === "codex") &&
-    !agent.native &&
-    agent.paneId !== null
-  );
+  return naruRuntime(agent) && !agent.native && agent.paneId !== null;
+}
+
+/** Runtimes Naru runs itself (AP-D011, AP-D094); OpenCode is observed only. */
+function naruRuntime(agent: AgentSession): boolean {
+  return agent.runtime === "claude" || agent.runtime === "codex" || agent.runtime === "antigravity";
 }
 
 /** Runtime refusals become the agent error contract the browser already understands. */
-function runtimeCall<T>(call: () => T): T {
+export function runtimeCall<T>(call: () => T): T {
   try {
     const result = call();
     if (result instanceof Promise) {

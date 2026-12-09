@@ -45,7 +45,8 @@ export const AgentRoleSchema = z.enum([
 ]);
 export type AgentRole = z.infer<typeof AgentRoleSchema>;
 
-export const AgentRuntimeSchema = z.enum(["codex", "claude", "opencode"]);
+/** `antigravity`: workers, specialists and reviewers only, driven over ACP (AP-D094). */
+export const AgentRuntimeSchema = z.enum(["codex", "claude", "opencode", "antigravity"]);
 export type AgentRuntime = z.infer<typeof AgentRuntimeSchema>;
 
 /** Only levels proven for the installed runtime may be recorded (INV-03, V04/V05). */

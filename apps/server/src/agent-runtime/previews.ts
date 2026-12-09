@@ -281,7 +281,12 @@ export class WorkPreviews {
       await this.#end(existing);
       await this.#waitFree(existing.port);
     }
-    const port = existing?.port ?? (await this.#freePort());
+    // The address stays, unless something else now holds its port where the phone opens it (a
+    // preview picked before the internal-network check, under a Gateway relay's port): then the
+    // preview moves to a port that works (AP-D082).
+    const stays = existing !== null && (await this.#usable(existing.port));
+    const port = stays ? existing.port : await this.#freePort();
+    const movedFrom = existing !== null && !stays ? { movedFrom: existing.port } : {};
     const commit = await this.#head(project);
     // Naru's own process: it outlives the agent's run and Naru starts it again (AP-D073). Like the
     // agents' processes it belongs to the project (a worktree's records would keep the worktree
@@ -306,6 +311,7 @@ export class WorkPreviews {
       path,
       processId: process.id,
       commit,
+      ...movedFrom,
     });
     return this.view(preview);
   }
@@ -347,17 +353,21 @@ export class WorkPreviews {
    */
   async #freePort(): Promise<number> {
     const taken = new Set(this.#options.core.listPreviews(SYSTEM).map((preview) => preview.port));
-    const free =
-      this.#options.portFree ??
-      ((port: number) => portFree(port, this.#options.network.privateAddress()));
     for (let port = PREVIEW_PORT_RANGE.first; port <= PREVIEW_PORT_RANGE.last; port += 1) {
       if (taken.has(port)) continue;
-      if (await free(port)) return port;
+      if (await this.#usable(port)) return port;
     }
     throw new AgentPlatformError(
       "AGENT_INVALID_STATE",
       `Every preview port (${PREVIEW_PORT_RANGE.first}–${PREVIEW_PORT_RANGE.last}) is in use.`,
     );
+  }
+
+  /** Whether nothing holds the port, on every address and on the one the phone opens. */
+  #usable(port: number): Promise<boolean> {
+    return this.#options.portFree === undefined
+      ? portFree(port, this.#options.network.privateAddress())
+      : this.#options.portFree(port);
   }
 
   async #head(project: { readonly path: string; readonly root: string }): Promise<string | null> {

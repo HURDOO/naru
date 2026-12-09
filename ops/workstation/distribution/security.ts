@@ -63,6 +63,7 @@ export function inspectTargetEnvironment(
   readonly shell: ExecutableInspection;
   readonly codex: ExecutableInspection;
   readonly claude?: ExecutableInspection;
+  readonly antigravity?: ExecutableInspection;
   readonly projectRoots: readonly string[];
 } {
   const currentUid = process.getuid?.();
@@ -82,10 +83,21 @@ export function inspectTargetEnvironment(
   const codex = inspectExecutable(intent.codexExecutable);
   const claude =
     intent.claudeExecutable === undefined ? undefined : inspectExecutable(intent.claudeExecutable);
+  const antigravity =
+    intent.antigravityExecutable === undefined
+      ? undefined
+      : inspectExecutable(intent.antigravityExecutable);
   const projectRoots = intent.allowedProjectRoots.map((path) =>
     assertCanonicalDirectory(path, intent.targetUid, false),
   );
-  return { node, shell, codex, ...(claude === undefined ? {} : { claude }), projectRoots };
+  return {
+    node,
+    shell,
+    codex,
+    ...(claude === undefined ? {} : { claude }),
+    ...(antigravity === undefined ? {} : { antigravity }),
+    projectRoots,
+  };
 }
 
 export function inspectPackagedNodeRuntime(

@@ -157,6 +157,8 @@ const READ_TOOLS = new Set([
   "list_drafts",
   "list_previews",
   "list_conversations",
+  "read_room",
+  "get_changes",
 ]);
 
 /** Calls a Naru tool and records it in the history like a real MCP call. */
@@ -558,6 +560,18 @@ async function plan(options, goal, origin, projectId) {
       origin_user_instruction_id: origin.id,
     });
   }
+  if (goal.includes("REVIEW")) {
+    // AP-D085: a reviewer given its work by name, with no task of its own, as real teams do. It
+    // says nothing in the job while it works; its place there still shows what it does.
+    const checker = await spawn("reviewer");
+    await act(options, "delegate", {
+      scope_kind: "agent",
+      project_id: projectId,
+      agent_session_id: checker?.id,
+      verbatim: "세션 API를 리뷰해 줘. WORK LIVE",
+      origin_user_instruction_id: origin.id,
+    });
+  }
   if (goal.includes("MISDELEGATE")) {
     // The mistake seen on a real team: a review sent as a task-scoped delegate reaches the
     // assignee, not the reviewer. Naru now refuses it instead of dropping the reviewer.
@@ -623,6 +637,278 @@ async function work(options, goal) {
   }
 }
 
+// Rooms (AP-D087~D091) ---------------------------------------------------------------------------
+// In a room the worker talks with the person directly. The person's first words choose a scene:
+//   CALL: calls a worker of another connected project in and tells it its part
+//   TERM: a terminal asking for a password, handed over with terminal-control
+//   ROLLBACK: a person-only step (security-or-external) with a done option and a dashboard link
+//   DOC: a task and worktree, a plan in docs/plans shared with the room, and a decision on it
+//   MERGE: a task and worktree, a commit, and a merge ask (AP-D090)
+// Words for an agent are answered once; an agent's "확인했어요" ends an exchange.
+
+/** The words a wakeup carries for this agent, one block each. */
+function wordBlocks(text) {
+  const at = text.indexOf("Words for you");
+  if (at < 0) return [];
+  return text
+    .slice(at)
+    .split("\n\n")
+    .slice(1)
+    .map((block) => {
+      const match = /^(.+?) → (.+?) in ([^\n]*):\n([\s\S]*)$/u.exec(block.trim());
+      return match === null
+        ? null
+        : { from: match[1], to: match[2], where: match[3], said: match[4] };
+    })
+    .filter((block) => block !== null);
+}
+
+function git(cwd, args) {
+  return execFileSync("git", ["-C", cwd, ...args], {
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "sandbox",
+      GIT_AUTHOR_EMAIL: "sandbox@example.test",
+      GIT_COMMITTER_NAME: "sandbox",
+      GIT_COMMITTER_EMAIL: "sandbox@example.test",
+    },
+  }).toString();
+}
+
+/** A task with a worktree for the room, and a file written and committed there. */
+async function roomWork(options, room, file, content) {
+  const task = await act(options, "create_task", {
+    project_id: room.room.projectId,
+    title: withoutKeywords(room.goal).slice(0, 40) || "방의 일",
+    purpose: "방에서 이야기한 대로",
+    completion_criteria: ["사람이 미리보기로 확인"],
+    origin_instruction_id: room.room.id,
+  });
+  if (task?.id === undefined) return null;
+  const place = await act(options, "create_worktree", { task_id: task.id, slug: "room-work" });
+  if (place?.path === undefined) return { task, place: null };
+  mkdirSync(join(place.path, file.split("/").slice(0, -1).join("/")), { recursive: true });
+  writeFileSync(join(place.path, file), content);
+  tool("Write", { file_path: file, content }, `File created successfully at: ${file}`);
+  try {
+    git(place.path, ["add", file]);
+    git(place.path, ["commit", "-q", "-m", `room: ${file}`]);
+  } catch {
+    // A sandbox without git identity still shows the change uncommitted.
+  }
+  return { task, place };
+}
+
+async function openedRoom(options, room) {
+  const goal = room.goal;
+  const title = withoutKeywords(goal).split(/[.\n]/u)[0]?.slice(0, 24) || "새 일";
+  await act(options, "name_room", { title });
+  think("사람이 방을 열었다. 이해한 것을 바로 말하고, 필요한 작업자를 이 방에 부른다.");
+  await act(options, "say", {
+    to: ["person"],
+    text: [
+      `받았어요. ${withoutKeywords(goal)}`,
+      "",
+      "- 먼저 이해한 것을 말씀드리고 바로 시작할게요.",
+      "- 다른 프로젝트 몫이 있으면 그 작업자를 이 방에 부를게요.",
+    ].join("\n"),
+  });
+  if (goal.includes("CALL")) {
+    const projects = (await act(options, "list_projects", {})) ?? [];
+    const other = (Array.isArray(projects) ? projects : []).find(
+      (project) => project.projectId !== room.room.projectId,
+    );
+    if (other !== undefined) {
+      const called = await act(options, "call_worker", {
+        project_id: other.projectId,
+        role: "worker",
+        role_line: "Pi에 coturn 올리기",
+        why: "Pi 설정은 그 프로젝트 몫이에요",
+      });
+      if (called?.nameWord) {
+        await act(options, "say", {
+          to: [called.nameWord],
+          text: `${called.nameWord}, Pi에 coturn을 올려 주세요. 주소는 turn.example.test, 인증서는 nginx 것을 같이 써요. 설정은 제가 바꿀게요.`,
+        });
+      }
+    }
+  }
+  if (goal.includes("TERM")) {
+    const started = await act(options, "start_process", {
+      purpose: "Pi에 적용",
+      command:
+        "bash -c 'printf \"BECOME password: \"; read -rs secret; echo; echo 적용했습니다; sleep 600'; exit",
+      ports: [],
+      keep: "keep",
+    });
+    await act(options, "request_human_handoff", {
+      kind: "terminal-control",
+      project_id: room.room.projectId,
+      reason: "적용 직전이에요. ansible이 sudo 비밀번호를 물어서 터미널이 멈춰 있어요.",
+      blocking_task_ids: [],
+      independent_work_to_continue: [],
+      options: [],
+      recommendation: "[터미널 열기]로 비밀번호를 넣고 놓아 주세요",
+      risks: [],
+      prepared_environment: ["터미널이 비밀번호를 기다림"],
+      resume_condition: "놓으면 적용을 마치고 알려 드려요",
+      ...(started?.id === undefined
+        ? {}
+        : { attachments: [{ kind: "process", processId: started.id, label: "적용 터미널" }] }),
+    });
+  }
+  if (goal.includes("ROLLBACK")) {
+    await act(options, "request_human_handoff", {
+      kind: "security-or-external",
+      project_id: room.room.projectId,
+      reason:
+        "급해요. 새 버전(99db80e)이 정적 파일을 받으면 500을 내서 사이트 전체가 502예요. 지금 대시보드에서 이전 버전으로 롤백해 주세요. 원인은 그동안 찾을게요.",
+      blocking_task_ids: [],
+      independent_work_to_continue: ["원인 찾기"],
+      options: [{ label: "롤백했어요", description: "대시보드에서 이전 버전으로 돌렸어요" }],
+      recommendation: "롤백했어요",
+      risks: [],
+      prepared_environment: [],
+      resume_condition: "롤백했다고 알려 주시면 원인을 이어서 찾아요",
+      attachments: [
+        { kind: "url", url: "https://dashboard.example.test/deploys", label: "대시보드 열기" },
+      ],
+    });
+  }
+  if (goal.includes("DOC")) {
+    const work = await roomWork(
+      options,
+      room,
+      "docs/plans/file-preview.md",
+      [
+        "# 받는 쪽 파일 미리보기",
+        "",
+        "## 목표",
+        "",
+        "받는 사람이 내려받기 전에 무엇인지 알아보게 한다.",
+        "",
+        "## 정한 것",
+        "",
+        "- 이미지와 PDF 첫 장만 썸네일로 보인다.",
+        "- 썸네일은 서버에서 만들고, 원본은 그대로 둔다.",
+        "",
+        "## 안 하는 것",
+        "",
+        "- 동영상 미리보기",
+        "",
+        "## 나눈 부분 · 모두 이 방에서 해요",
+        "",
+        "1. 이미지 썸네일 (바로)",
+        "2. 받는 화면 미리보기 (1 다음)",
+        "3. PDF 첫 장 썸네일 (작업자 하나 더)",
+      ].join("\n"),
+    );
+    if (work?.place) {
+      await act(options, "share_document", {
+        path: "docs/plans/file-preview.md",
+        title: "파일 미리보기 계획",
+        work_project_id: work.place.projectId,
+      });
+    }
+    await act(options, "name_room", { stage: "doc" });
+    await act(options, "request_human_handoff", {
+      kind: "product-decision",
+      project_id: room.room.projectId,
+      reason: "계획을 문서로 정리했어요. 이대로 시작할까요?",
+      blocking_task_ids: [],
+      independent_work_to_continue: [],
+      options: [
+        { label: "이대로 시작", description: "①부터 만들어요" },
+        { label: "문서만 남기고 멈추기", description: "문서만 남겨요" },
+      ],
+      recommendation: "이대로 시작",
+      risks: [],
+      prepared_environment: [],
+      resume_condition: "고르시면 이어서 해요",
+    });
+  }
+  if (goal.includes("MERGE")) {
+    const work = await roomWork(
+      options,
+      room,
+      "src/cookies.ts",
+      "export const COOKIE_MAX_AGE_DAYS = 30;\n",
+    );
+    if (work?.task?.id !== undefined) {
+      await act(options, "name_room", { stage: "build" });
+      await act(options, "say", {
+        to: ["person"],
+        text: "다 했어요. 쿠키 만료를 30일로 바꿨고, 테스트를 돌려 확인했어요. 합쳐도 될지 물을게요.",
+      });
+      await act(options, "request_merge", {
+        task_id: work.task.id,
+        note: "쿠키 만료 30일 · src/cookies.ts",
+      });
+    }
+  }
+}
+
+/** AP-D087: a room's worker answers the words for it, in the room. */
+async function inRoom(options, text) {
+  const room = await act(options, "read_room", {});
+  if (room?.room === undefined) {
+    answer("방을 읽지 못했어요.");
+    return;
+  }
+  if (text.includes("The person opened room") && !handled.has(`room:${room.room.id}`)) {
+    handled.add(`room:${room.room.id}`);
+    await openedRoom(options, room);
+    return;
+  }
+  for (const block of wordBlocks(text)) {
+    if (block.from === "The person") {
+      await act(options, "say", {
+        to: ["person"],
+        text: `알겠어요. “${block.said.split("\n")[0].slice(0, 60)}” 대로 할게요.`,
+      });
+    } else if (!block.said.includes("확인했어요")) {
+      await act(options, "say", {
+        to: [block.from],
+        text: `확인했어요. ${block.said.includes("3478") ? "5349도 같이 열게요." : "제 몫부터 할게요. 포트는 3478이면 되죠?"}`,
+      });
+    }
+  }
+  answer("방에서 답했어요.");
+}
+
+/** AP-D087: the orchestrator answers the person in its place and gives its OK to merges. */
+async function watching(options, text) {
+  for (const block of wordBlocks(text)) {
+    if (block.from !== "The person" || !block.where.includes("place")) continue;
+    const talk = [
+      ...text.matchAll(/job\.message subject=\S+ actor=human room=null talk=([0-9a-f-]{36})/gu),
+    ].at(-1)?.[1];
+    const plan = /계획|넣고 싶|새 기능/u.test(block.said);
+    await act(options, "say", {
+      to: ["person"],
+      text: plan
+        ? "새 일로 열게요. 계획부터 그 방의 작업자와 바로 세우시면 돼요. 방금 하신 말이 그대로 첫 말이 돼요.\n\n지금 도는 일과 겹치는 게 보이면 제가 그 방에 알려 드릴게요."
+        : "지금 도는 일은 방마다 줄기에 있어요. 겹치는 건 아직 없어요.",
+      ...(plan && talk !== undefined ? { opens_room_from: talk } : {}),
+    });
+  }
+  const asks = [...text.matchAll(/room "[^"]*" \(job ([0-9a-f-]{36})\):\nAsks to merge/gu)].map(
+    (match) => match[1],
+  );
+  for (const roomId of new Set(asks)) {
+    const room = await act(options, "read_room", { room_id: roomId });
+    for (const request of room?.mergeRequests ?? []) {
+      if (request.lead !== null) continue;
+      await act(options, "answer_merge", {
+        request_id: request.id,
+        ok: true,
+        note: "다른 방과 겹치지 않아요. 합쳐도 돼요.",
+      });
+    }
+  }
+  answer("지켜보고 있어요.");
+}
+
 export function query({ prompt, options }) {
   const role = roleOf(options);
   if (options.resume !== undefined) {
@@ -634,6 +920,13 @@ export function query({ prompt, options }) {
     for await (const message of prompt) {
       const text = message.message.content;
       remember({ type: "user", message: { role: "user", content: text } });
+      if (text.includes("Words for you")) {
+        if (role === "project-orchestrator") await watching(options, text);
+        else await inRoom(options, text);
+        await sleep(400);
+        yield { type: "result", subtype: "success", is_error: false };
+        continue;
+      }
       let goal = text;
       let origin;
       let latest;

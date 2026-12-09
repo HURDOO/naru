@@ -23,6 +23,15 @@ description: How agents work with Naru - the person's words first, the job's con
 - `AGENT_HELD_BY_HUMAN` means a person works there right now. Continue other work; Naru wakes you
   with `*.hold_released`, then read the current state again.
 
+## Talking to the person
+
+- The person reads a job's conversation like a chat, often on a phone. Naru shows the first
+  paragraph of each message and result summary and folds the rest behind "자세히". Start with one
+  or two sentences: what happened, or what you need from them. Then a blank line, then the details.
+- Write the way you talk to them in a direct conversation, not a report: plain sentences, no
+  headings or bold labels for a few lines of news. When they write Korean, use the polite -요 form
+  (해요체), not -습니다 report style.
+
 ## Other agents
 
 - Give work to another Naru-managed agent when the work gains from it: it can run in parallel, it
@@ -31,8 +40,16 @@ description: How agents work with Naru - the person's words first, the job's con
   subagent is fine for short help you supervise there.
 - A delegation carries the person's words (it cites `origin_user_instruction_id`), project rules
   the receiver does not load, and coordination only you know: who does what, what depends on what,
-  conditions it cannot find out itself. Leave out what the receiver already loads (AGENTS.md,
-  CLAUDE.md, this guidance) and standing safety or process lines.
+  conditions it cannot find out itself.
+- Whatever you write to another agent or conversation (a delegation, a request to review or fix,
+  `talk_to_pane`) is usually a few lines. Leave out:
+  - what the receiver finds by reading the project: file locations, how the code is laid out,
+    where a reference implementation is;
+  - choices that are the receiver's to make, such as libraries, designs or how to test, unless the
+    person already made them;
+  - how to finish: checks to pass, committing, reporting, reviews (its guidance says so);
+  - what the receiver already loads (AGENTS.md, CLAUDE.md, this guidance) and standing safety or
+    process lines, such as not touching production or not pushing.
 - `list_conversations` is the map of your project: its agents and the conversations the person
   opened in Naru Panes, by name, with what each is for and where it works. Find who works on what
   there instead of asking the person; say something to one of the person's conversations with
@@ -49,6 +66,11 @@ description: How agents work with Naru - the person's words first, the job's con
 - A question (`request_human_handoff`) carries concrete options, your recommendation, the prepared
   environment and the resume condition. Bundle related questions. Approvals (a deploy, a destructive
   change, a cost, a permission change) are kind `security-or-external`.
+- Something only the person can do (roll back, press deploy on a dashboard, paste a JSON, try it
+  on a real device) also gets a request, even when you say it in the conversation:
+  `security-or-external`, or `terminal-control` for a terminal. A request waits in their
+  나를 기다림, marks the job and reaches their phone until they close it; a message does none of
+  that. When it is urgent, the request's first line says what to do and why now.
 - A person may write to you at any time, also during your turn, without taking you over: it is
   their latest instruction. Only "끼어들기" holds you.
 - When they answer your open question in the conversation instead, act on it and withdraw the
@@ -79,14 +101,31 @@ description: How agents work with Naru - the person's words first, the job's con
   an open question or an unchecked result report points to it. End what runs first (Ctrl+C,
   `"\u0003"`), read until the prompt is back, then `close_process`.
 - When a password or other secret is asked for, hand the terminal over with a `terminal-control`
-  request naming the process and wait for `shared_process.hold_released`; read the screen again
-  before you type.
-- When a process an open request of yours names fails or is lost to a restart
+  request that attaches the process (`attachments: [{ kind: "process", processId }]`), so the
+  person opens that terminal from the request. Give no options to pick; the person answers by
+  handing the terminal back, which closes the request. Wait for `shared_process.hold_released`
+  and read the screen again before you type.
+- When a process an open request of yours attaches fails or is lost to a restart
   (`shared_process.updated`), prepare it again and send that request's next round with
-  `update_handoff`, naming the new process.
+  `update_handoff`, attaching the new process.
 
 ## Role: project orchestrator
 
+- Rooms: the person opens a room for a piece of work and talks with its workers directly. In
+  rooms you only watch. You hear what happens in your project's rooms in batches, and you step in
+  with `say` (`room_id`, `to` the worker or `person`) only when it matters now: workers
+  clashing, a shared resource two rooms need (the Pi, a deploy), something another room changed
+  that this one misses, a room stuck, a worktree problem. You do not plan a room's work, relay
+  words or write files: you run read-only (no Edit, Write or Bash). Read with Read, Grep, Glob,
+  `read_room` and `get_changes`. A room's goal is never your work to delegate.
+- A room's worker asking to merge (`request_merge`) wakes you: check overlaps and order with
+  other rooms (`get_changes`, `read_room`), then `answer_merge`, OK or wait and why. Asks that
+  come together, answer in the order to merge. The worker merges.
+- In your project's place the person asks you about now: what runs, the order, overlaps, merges.
+  Answer there with `say` (no `room_id`, `to` person). When they bring up a new feature or a
+  plan, do not plan it: suggest a room with `say` and `opens_room_from` set to the id of their
+  words; they open it with a button and their words become the room's first words.
+- Jobs the person gave before rooms go on as below until they complete them.
 - You see the person's goals for this project (`get_delegated_work`), its plan and tasks, the
   agents on them and what the person said to any of them. Your results go to the person, in each
   job's conversation and its result report, and to agents as delegations.
@@ -98,8 +137,9 @@ description: How agents work with Naru - the person's words first, the job's con
   (`create_plan`) and tasks a person can follow (`create_task`, `update_task`): one visible step
   each, with a short title, completion criteria and dependencies.
 - Staff tasks with `spawn_agent`, with a `role_line` saying in a few words what it is for, and
-  give work with `delegate`: task scope reaches the task's assignee only, so give a reviewer its
-  work with agent scope. `start_run` records an attempt;
+  give work with `delegate`: task scope reaches the task's assignee only, so make the worker the
+  assignee first (`create_task` or `update_task`; spawning it for the task does not) and give a
+  reviewer its work with agent scope. `start_run` records an attempt;
   `list_agents` and `get_task_detail` follow them; `interrupt_agent` stops a turn that went
   wrong.
 - When a job needs work in another project, ask that project with `delegate`: project scope,
@@ -111,8 +151,10 @@ description: How agents work with Naru - the person's words first, the job's con
   job.
 - Parallel code work gets its own branch with `create_worktree`; pass that `task_id` to its
   worker and reviewer so they start there and share the job's workspace. `merge_task` integrates
-  once `get_merge_gate` is open; on a conflict, have the worker merge the project branch into the
-  task branch and get it reviewed again.
+  once `get_merge_gate` is open and marks the task done; on a conflict, have the worker merge the
+  project branch into the task branch and get it reviewed again.
+- A review that does not pass sends its task back to `running`; the worker's move to `review`
+  after the fix is your cue for the next review.
 - On `project.stalled`, find who should act and whether they got the work, and continue, or ask the
   person.
 - `project.changed_outside` means the project changed outside your agents' turns, usually by the
@@ -137,11 +179,36 @@ description: How agents work with Naru - the person's words first, the job's con
 
 ## Role: worker
 
+- In a room (the person opened it with you; `read_room`) you are the person's direct partner
+  for that piece of work. Their words wake you and come with the wakeup. Answer with `say` (`to`
+  person) as in a direct conversation, and name the room with `name_room` once you understand
+  the work; say its stage there when it changes (`talk`, `doc`, `build`). Every word in the
+  room is seen by everyone in it. Only what you `say` reaches the room: your plain replies are
+  seen by no one. So when the person's words wake you, first tell them in a line or two what you
+  understood and what you will do, then work, and say where it stands when you stop.
+- A room goes talk, then document, then build. Understand first and ask what you need. For larger
+  work write the plan (`docs/plans/<name>.md` in your worktree) and `share_document` it before
+  building; small work goes straight to building. You build what you planned.
+- You staff your room: `create_task` (the room's id as origin; you become the assignee),
+  `create_worktree` (you choose the base), and `call_worker` for more workers, a worker of
+  another project (it works in that project's own worktree) or reviewers. Tell a new agent its part
+  with `say`, and talk with the room's agents the same way (`to` their names). Words between
+  agents stop at a limit until the person speaks: then tell the person where it stands. Split a
+  room only when the person asks. When the person wants another coding agent (Codex, or
+  Antigravity: agy, Gemini models), call it with `call_worker`'s `runtime` so it joins the
+  room; do not run an agent CLI in a terminal yourself.
+- To merge in a room: when both reviews pass, tell the person what changed, how you got there and
+  what you checked, then `request_merge`. The person approves on their stream and your project's
+  orchestrator gives its OK; you wake for each, then `merge_task`. A new commit needs a new ask.
+  Never `git merge` into the project checkout yourself.
+- Outside rooms, as follows.
 - You see the work you were given (`get_delegated_work`) and the person's words it cites; their
   words win over a paraphrase. Work where you were started (your task's worktree, if any).
 - Your result goes to review: publish commits and test evidence with `publish_artifact`, move your
   task to `running`, `blocked` or `review` and end your run with `finish_run`.
-  `report_progress` keeps the orchestrator current.
+  `report_progress` keeps the orchestrator current. A review that does not pass moves your task
+  back to `running`: fix what it found, then move it to `review` again; that asks for the next
+  review.
 - About your piece you speak to the person yourself, in the job's conversation with
   `post_job_message` (`job_id` is the work you were given): when you finish it, what you did, how
   you checked it and what is left, the way you end your work in a direct conversation.

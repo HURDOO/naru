@@ -219,6 +219,30 @@ export class ManagedAgentSupervisor implements RuntimeChannelHandlers, Orchestra
     return this.#core.getAgentSession(SYSTEM, agent.id);
   }
 
+  /** Calls an agent into a room (AP-D089): record it and its membership, then start it once. */
+  async callIntoRoom(
+    context: CommandContext,
+    input: Parameters<AgentPlatformCore["callRoomAgent"]>[1],
+  ): Promise<AgentSession> {
+    const replayed = this.#core.commandRecorded(context.actor, context.idempotencyKey);
+    const agent = this.#core.callRoomAgent(context, input);
+    if (!replayed) {
+      await this.launch(agent.id);
+      // Every project with someone in the room has its orchestrator watching (AP-D087).
+      if (
+        agent.projectId !== null &&
+        this.#core.leadProjectOrchestrator(agent.projectId) === null
+      ) {
+        await this.#startProjectOrchestrator({
+          projectId: agent.projectId,
+          // An orchestrator is Claude or Codex (AP-D094).
+          runtime: input.runtime === "codex" ? "codex" : "claude",
+        });
+      }
+    }
+    return this.#core.getAgentSession(SYSTEM, agent.id);
+  }
+
   async launch(
     agentSessionId: string,
     options: { readonly hostProjectId?: string } = {},
@@ -480,7 +504,9 @@ export class ManagedAgentSupervisor implements RuntimeChannelHandlers, Orchestra
         new SupervisorError("WRITER_REQUIRED", "A person owns this conversation."),
       );
     }
-    this.sendTurn(batch.orchestrator.id, wakeupText(batch), writer, generation);
+    // Words in a room for this agent come with the wakeup, verbatim (AP-D088).
+    const words = this.#core.roomWakeLines(SYSTEM, batch.orchestrator.id, batch.events);
+    this.sendTurn(batch.orchestrator.id, wakeupText(batch, words), writer, generation);
     return Promise.resolve();
   }
 
@@ -948,7 +974,12 @@ export class ManagedAgentSupervisor implements RuntimeChannelHandlers, Orchestra
     } catch {
       agent = null;
     }
-    if ((agent?.runtime !== "claude" && agent?.runtime !== "codex") || agent.paneId === null) {
+    if (
+      (agent?.runtime !== "claude" &&
+        agent?.runtime !== "codex" &&
+        agent?.runtime !== "antigravity") ||
+      agent.paneId === null
+    ) {
       throw new SupervisorError("RUNTIME_NOT_CONNECTED", "No runtime is managed for this agent.");
     }
     return this.#runtime(agentSessionId, agent.runtimeSessionRef);
@@ -963,8 +994,11 @@ export class ManagedAgentSupervisor implements RuntimeChannelHandlers, Orchestra
   }
 }
 
-/** The wakeup turn carries event references only; the orchestrator reads content through tools. */
-export function wakeupText(batch: WakeupBatch): string {
+/**
+ * The wakeup turn carries event references; the agent reads content through tools. Words in a room
+ * addressed to the agent come along verbatim (AP-D088), so it can answer without a read first.
+ */
+export function wakeupText(batch: WakeupBatch, words: readonly string[] = []): string {
   const lines = batch.events.map((event: AgentEvent) => {
     const data = Object.entries(event.data)
       .map(([key, value]) => `${key}=${String(value)}`)
@@ -981,6 +1015,13 @@ export function wakeupText(batch: WakeupBatch): string {
         ]
       : []),
     ...lines,
+    ...(words.length === 0
+      ? []
+      : [
+          "",
+          "Words for you (answer in the room with `say`; `read_room` shows the rest):",
+          ...words.map((word) => `\n${word}`),
+        ]),
   ].join("\n");
 }
 

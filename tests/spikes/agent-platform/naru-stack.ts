@@ -24,6 +24,7 @@ import { startDurableSessionHost } from "../../../apps/durable-session-host/src/
 import { silentHostLogger } from "../../../apps/durable-session-host/src/logging.js";
 import { createHostFixture } from "../../../apps/durable-session-host/test/support.js";
 import { hashPassword } from "../../../apps/server/src/password.js";
+import { fakeAgyScript } from "../../../apps/server/test/fake-agy.js";
 import { fakeCodexScript } from "../../../apps/server/test/fake-codex.js";
 
 export const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -47,6 +48,8 @@ export interface RealRuntimes {
   readonly claudePath: string;
   /** The user's Codex CLI; without it Codex agents run the fake Codex. */
   readonly codexPath?: string;
+  /** The user's Antigravity CLI (`agy`); without it Antigravity agents run the fake agy. */
+  readonly antigravityPath?: string;
   readonly home: string;
   readonly user: string;
 }
@@ -104,12 +107,27 @@ process.on("SIGTERM", () => process.exit(0));
   }
   const codexLog = join(fixture.root, "fake-codex.log");
   writeFileSync(codexLog, "", { mode: 0o600 });
+  const agy = real?.antigravityPath ?? join(fixture.root, "agy");
+  if (real?.antigravityPath === undefined) {
+    writeFileSync(agy, fakeAgyScript(node), { mode: 0o700 });
+    chmodSync(agy, 0o700);
+  }
+  const agyLog = join(fixture.root, "fake-agy.log");
+  const agyState = join(fixture.root, "fake-agy-state");
+  writeFileSync(agyLog, "", { mode: 0o600 });
+  mkdirSync(agyState, { recursive: true, mode: 0o700 });
 
   const integrationSocket = join(fixture.root, "ci.sock");
   const realDirectories =
     real === undefined
       ? ""
-      : `${[...new Set([dirname(claude), ...(real.codexPath === undefined ? [] : [dirname(codex)])])].join(":")}:`;
+      : `${[
+          ...new Set([
+            dirname(claude),
+            ...(real.codexPath === undefined ? [] : [dirname(codex)]),
+            ...(real.antigravityPath === undefined ? [] : [dirname(agy)]),
+          ]),
+        ].join(":")}:`;
   const executablePath = `${realDirectories}${dirname(node)}:/usr/bin:/bin`;
   // Real Claude reads the user's login from the keychain, which needs the user's identity.
   const identity: Record<string, string> =
@@ -145,6 +163,13 @@ process.on("SIGTERM", () => process.exit(0));
           envPolicyId: "safe-env",
           resourcePolicyId: "fixture-resource",
         },
+        {
+          profileId: "antigravity",
+          executable: node,
+          args: launcher("antigravity-integration-launcher"),
+          envPolicyId: "safe-env",
+          resourcePolicyId: "fixture-resource",
+        },
       ],
       environmentPolicies: [
         {
@@ -154,6 +179,8 @@ process.on("SIGTERM", () => process.exit(0));
             PATH: executablePath,
             ...identity,
             FAKE_CODEX_LOG: codexLog,
+            FAKE_AGY_LOG: agyLog,
+            FAKE_AGY_STATE: agyState,
             NARU_CODEX_INTEGRATION_SOCKET: integrationSocket,
             NARU_CLAUDE_HOOK_RUNNER: node,
             NARU_CLAUDE_HOOK_ENTRY: join(
@@ -186,6 +213,13 @@ process.on("SIGTERM", () => process.exit(0));
           profileIds: ["codex-main"],
           configKeys: ["policyRef", "bindingId"],
         },
+        {
+          policyRef: "naru-antigravity-v0",
+          appId: "fixture-app",
+          integrationKind: "antigravity",
+          profileIds: ["antigravity"],
+          configKeys: ["policyRef", "bindingId"],
+        },
       ],
     }),
     { logger: silentHostLogger, hostEnvironment: {} },
@@ -213,11 +247,17 @@ process.on("SIGTERM", () => process.exit(0));
       NARU_DURABLE_SESSION_APP_ID: "fixture-app",
       NARU_DURABLE_SESSION_SUBJECT: "fixture-owner",
       NARU_DURABLE_SESSION_IDEMPOTENCY_TTL_MS: "30000",
-      NARU_DURABLE_SESSION_PROFILE_IDS: JSON.stringify(["shell", "claude-code", "codex-main"]),
+      NARU_DURABLE_SESSION_PROFILE_IDS: JSON.stringify([
+        "shell",
+        "claude-code",
+        "codex-main",
+        "antigravity",
+      ]),
       NARU_DURABLE_SESSION_ROOTS: JSON.stringify({ projects: projectRoot }),
       NARU_CODEX_INTEGRATION_SOCKET_PATH: integrationSocket,
       NARU_CLAUDE_PATH: claude,
       NARU_CODEX_PATH: codex,
+      NARU_ANTIGRAVITY_PATH: agy,
       NARU_CLAUDE_AGENT_SDK_PATH: sdkEntry,
       NARU_AGENT_PLATFORM: "1",
       ...(options.stallMinutes === undefined

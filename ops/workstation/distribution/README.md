@@ -48,7 +48,9 @@ workstation intent --json \
 
 `--claude`는 선택 사항이다. Claude Code를 설정할 때는 `claude` symlink가 아니라
 `realpath "$(command -v claude)"`로 확인한 canonical executable을 사용한다. CLI 업데이트로
-실행 파일 경로가 바뀌면 새 intent와 reconfigure가 필요하다.
+실행 파일 경로가 바뀌면 새 intent와 reconfigure가 필요하다. Antigravity CLI도 같은 방식으로
+`--antigravity <canonical-agy>`를 선택적으로 지정하며, 지정한 경우에만 `antigravity` Host profile과
+integration policy가 생성되고 선택된 Host release에 Antigravity launcher와 hook이 있어야 한다.
 
 `plan --operation apply`/`apply`, `status`, `doctor`, `reconfigure`과 `rollback`을 사용한다.
 `apply`는 fresh installation의 명시적 alias이며 기존 `install` command를 제거하지 않는다.

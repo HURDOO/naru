@@ -66,4 +66,22 @@ export const RUNTIME_CAPABILITIES: Readonly<Record<AgentRuntime, RuntimeCapabili
     ],
     evidence: ["docs/agent-platform-v0/validation/opencode.md"],
   },
+  antigravity: {
+    runtime: "antigravity",
+    versions: { "antigravity-cli": "1.5.27" },
+    structuredChat: true,
+    realTui: false,
+    liveTuiAttach: false,
+    safeGuiTuiTransition: false,
+    nativeSubagentTrace: "none",
+    nativeCrossSessionMessaging: false,
+    externalApprovalControl: true,
+    canBridgeToDurableSession: false,
+    limits: [
+      "방의 작업자·리뷰어로만 띄운다. 총괄은 Claude나 Codex다(AP-D094).",
+      "ACP(`agy acp`)로만 몬다. TUI로 열기는 아직 없다.",
+      "대화 이력은 runner가 연 뒤 본 것만 보인다(이어 갈 때 다시 받는다).",
+    ],
+    evidence: ["docs/agent-platform-v0/validation/antigravity.md"],
+  },
 };

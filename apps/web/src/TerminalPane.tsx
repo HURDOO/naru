@@ -86,11 +86,17 @@ interface TerminalPaneProps {
    * to the next one when the Pane runs again, without a reload.
    */
   followRuntime?: boolean;
+  /**
+   * An agent runs this Pane and the person has not taken it over. Its control comes only with
+   * 끼어들기 in the Pane's header, which holds it in Naru too (AP-D005, AP-D086), so the Pane
+   * offers no control takeover of its own.
+   */
+  agentControlled?: boolean;
   onActivate: () => void;
   onFocus?: () => void;
   onRestart: () => Promise<void>;
   onStartNewSession: () => Promise<void>;
-  /** Refresh the Pane after a Claude runtime ends so the stored conversation is known. */
+  /** Refresh the Pane after a Claude or Antigravity runtime ends so its conversation is known. */
   onAgentExited?: () => void;
   onClose: () => Promise<boolean>;
 }
@@ -169,6 +175,7 @@ export function TerminalPane({
   cover = null,
   banner = null,
   followRuntime = false,
+  agentControlled = false,
   onActivate,
   onFocus,
   onRestart,
@@ -467,7 +474,7 @@ export function TerminalPane({
     ) {
       setClipboardNotice({
         kind: "error",
-        message: `현재 화면은 이 ${pane.kind === "codex" ? "Codex" : pane.kind === "claude" ? "Claude Code" : "Terminal"} Pane을 제어할 수 없습니다.`,
+        message: `현재 화면은 이 ${paneKindLabel(pane.kind, "Terminal")} Pane을 제어할 수 없습니다.`,
       });
       return;
     }
@@ -1731,15 +1738,36 @@ export function TerminalPane({
   const codexSessionResumable = pane.codexSessionResumable;
   const canResumeCodex = pane.kind === "codex" && codexSessionId !== null && codexSessionResumable;
   const canResumeClaude = pane.kind === "claude" && (pane.claudeSessionId ?? null) !== null;
-  const canStartNewSession = canResumeCodex || canResumeClaude;
+  const canResumeAntigravity =
+    pane.kind === "antigravity" && (pane.antigravitySessionId ?? null) !== null;
+  const canResumeHookedAgent = canResumeClaude || canResumeAntigravity;
+  const canStartNewSession = canResumeCodex || canResumeHookedAgent;
 
   const covered = cover !== null && cover !== undefined && cover !== false;
+
+  // 끼어들기 brings the Pane's control to this device (AP-D086). Once it is here, the cursor goes
+  // into the terminal so the person types right away; giving it back cancels a pending move.
+  const agentControlledRef = useRef(agentControlled);
+  const focusOnControlRef = useRef(false);
+  useEffect(() => {
+    if (agentControlledRef.current && !agentControlled) focusOnControlRef.current = true;
+    if (agentControlled) focusOnControlRef.current = false;
+    agentControlledRef.current = agentControlled;
+    if (!focusOnControlRef.current || !controlsPane || covered) return;
+    focusOnControlRef.current = false;
+    terminalRef.current?.focus();
+  }, [agentControlled, controlsPane, covered]);
+
   const previousRuntimeStatusRef = useRef(runtimeStatus);
   useEffect(() => {
     const previous = previousRuntimeStatusRef.current;
     previousRuntimeStatusRef.current = runtimeStatus;
     // Only a live runtime ending can have reported a newer conversation since the last load.
-    if (pane.kind === "claude" && previous === "running" && runtimeStatus === "exited") {
+    if (
+      (pane.kind === "claude" || pane.kind === "antigravity") &&
+      previous === "running" &&
+      runtimeStatus === "exited"
+    ) {
       onAgentExited?.();
     }
   }, [onAgentExited, pane.kind, runtimeStatus]);
@@ -1749,7 +1777,7 @@ export function TerminalPane({
       className={`${pane.kind}-pane pane-surface ${active ? "is-active" : ""}`}
       id={panelId}
       role={tabPanel ? "tabpanel" : "region"}
-      aria-label={`${pane.title} ${pane.kind === "codex" ? "Codex" : pane.kind === "claude" ? "Claude Code" : "터미널"}`}
+      aria-label={`${pane.title} ${paneKindLabel(pane.kind, "터미널")}`}
       tabIndex={-1}
       data-pane-id={pane.id}
       data-pane-kind={pane.kind}
@@ -1779,11 +1807,19 @@ export function TerminalPane({
                 ? "codex-glyph"
                 : pane.kind === "claude"
                   ? "claude-glyph"
-                  : "terminal-glyph"
+                  : pane.kind === "antigravity"
+                    ? "antigravity-glyph"
+                    : "terminal-glyph"
             }
             aria-hidden="true"
           >
-            {pane.kind === "codex" ? "✦" : pane.kind === "claude" ? "◆" : ">_"}
+            {pane.kind === "codex"
+              ? "✦"
+              : pane.kind === "claude"
+                ? "◆"
+                : pane.kind === "antigravity"
+                  ? "▲"
+                  : ">_"}
           </span>
           <div>
             <strong>{pane.title}</strong>
@@ -1803,12 +1839,17 @@ export function TerminalPane({
               {statusLabel(runtimeStatus)}
             </span>
           )}
-          {!covered && !controlsPane && runtimeStatus === "running" && (
-            <span className="terminal-control-state" role="status" aria-live="polite">
-              {connectionStatus.surfaceRole === "observer" ? "보기 전용" : "외부 제어 중"}
-            </span>
-          )}
+          {/* An agent's Pane says who runs it in its header, next to 끼어들기. */}
           {!covered &&
+            !controlsPane &&
+            runtimeStatus === "running" &&
+            (connectionStatus.surfaceRole === "observer" || !agentControlled) && (
+              <span className="terminal-control-state" role="status" aria-live="polite">
+                {connectionStatus.surfaceRole === "observer" ? "보기 전용" : "외부 제어 중"}
+              </span>
+            )}
+          {!covered &&
+            !agentControlled &&
             mutationAllowed &&
             paneControl?.role === "observer" &&
             runtimeStatus === "running" && (
@@ -2110,7 +2151,7 @@ export function TerminalPane({
               runtimeStatus,
               codexSessionId,
               codexSessionResumable,
-              canResumeClaude,
+              canResumeHookedAgent,
             )}
           </span>
           <div className="overlay-actions">
@@ -2132,7 +2173,11 @@ export function TerminalPane({
                       ? "Claude 작업 재개"
                       : pane.kind === "claude"
                         ? "Claude Code 다시 시작"
-                        : "터미널 다시 시작"}
+                        : canResumeAntigravity
+                          ? "Antigravity 작업 재개"
+                          : pane.kind === "antigravity"
+                            ? "Antigravity 다시 시작"
+                            : "터미널 다시 시작"}
             </button>
             {canStartNewSession && (
               <button
@@ -2141,7 +2186,11 @@ export function TerminalPane({
                 onClick={() => void startNewSession()}
                 disabled={!mutationAllowed || busy}
               >
-                {pane.kind === "claude" ? "새 Claude 시작" : "새 Codex 시작"}
+                {pane.kind === "claude"
+                  ? "새 Claude 시작"
+                  : pane.kind === "antigravity"
+                    ? "새 Antigravity 시작"
+                    : "새 Codex 시작"}
               </button>
             )}
           </div>
@@ -2357,7 +2406,7 @@ function MobileKeyButton({
 function runtimeLabel(pane: Pane, runtimeId: string | null): string {
   const profile = profileLabel(pane.launchProfile);
   if (!runtimeId) return profile;
-  return pane.kind === "codex" || pane.kind === "claude"
+  return pane.kind === "codex" || pane.kind === "claude" || pane.kind === "antigravity"
     ? `${profile} · runtime ${runtimeId.slice(0, 8)}`
     : `runtime ${runtimeId.slice(0, 8)}`;
 }
@@ -2366,6 +2415,7 @@ function profileLabel(profile: string): string {
   if (profile === "codex-main") return "기본 모델 · xhigh";
   if (profile === "codex-quick") return "luna · medium";
   if (profile === "claude-code") return "Claude Code";
+  if (profile === "antigravity") return "Antigravity";
   if (profile === "shell") return "shell";
   return profile;
 }
@@ -2376,13 +2426,30 @@ function overlayTitle(pane: Pane, status: PaneStatus): string {
       ? "Codex를 시작하지 못했습니다"
       : pane.kind === "claude"
         ? "Claude Code를 시작하지 못했습니다"
-        : "터미널을 시작하지 못했습니다";
+        : pane.kind === "antigravity"
+          ? "Antigravity를 시작하지 못했습니다"
+          : "터미널을 시작하지 못했습니다";
   }
   return pane.kind === "codex"
     ? "Codex가 중지되었습니다"
     : pane.kind === "claude"
       ? "Claude Code가 중지되었습니다"
-      : "터미널이 중지되었습니다";
+      : pane.kind === "antigravity"
+        ? "Antigravity가 중지되었습니다"
+        : "터미널이 중지되었습니다";
+}
+
+function paneKindLabel(kind: Pane["kind"], terminalLabel: string): string {
+  switch (kind) {
+    case "codex":
+      return "Codex";
+    case "claude":
+      return "Claude Code";
+    case "antigravity":
+      return "Antigravity";
+    default:
+      return terminalLabel;
+  }
 }
 
 function overlayMessage(
@@ -2390,16 +2457,26 @@ function overlayMessage(
   status: PaneStatus,
   codexSessionId: string | null,
   codexSessionResumable: boolean,
-  claudeSessionResumable: boolean,
+  agentSessionResumable: boolean,
 ): ReactNode {
   if (status === "error" && pane.lastErrorCode) return launchErrorMessage(pane.lastErrorCode);
-  if (pane.kind === "claude" && claudeSessionResumable) {
+  if (pane.kind === "claude" && agentSessionResumable) {
     return "마지막 Claude 대화를 이어서 열 수 있습니다. 대화를 찾지 못하면 새 Claude 시작을 눌러 주세요.";
   }
   if (pane.kind === "claude") {
     return (
       <>
         다시 시작한 뒤 Claude Code에서 <code>/resume</code>으로 이전 대화를 선택할 수 있습니다.
+      </>
+    );
+  }
+  if (pane.kind === "antigravity" && agentSessionResumable) {
+    return "마지막 Antigravity 대화를 이어서 열 수 있습니다. 대화를 찾지 못하면 새 Antigravity 시작을 눌러 주세요.";
+  }
+  if (pane.kind === "antigravity") {
+    return (
+      <>
+        다시 시작한 뒤 Antigravity에서 <code>/resume</code>으로 이전 대화를 선택할 수 있습니다.
       </>
     );
   }
@@ -2429,6 +2506,8 @@ function launchErrorMessage(code: ErrorCode): ReactNode {
   switch (code) {
     case "CLAUDE_EXECUTABLE_MISSING":
       return "Mac mini에서 Claude Code CLI 설치 경로를 확인해 주세요.";
+    case "ANTIGRAVITY_EXECUTABLE_MISSING":
+      return "Mac mini에서 Antigravity CLI(agy) 설치 경로를 확인해 주세요.";
     case "CLAUDE_AUTH_REQUIRED":
       return (
         <>

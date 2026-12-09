@@ -2,6 +2,109 @@ import type { DatabaseMigration } from "../database.js";
 import { pickAgentNameWord } from "./agent-names.js";
 
 /**
+ * v38 (AP-D095): when each agent took the person's words in. A busy agent takes them only with its
+ * next turn (AP-D011), so the room shows them as waiting until then and places them where they
+ * were taken. A row per recipient is written with the words (`delivered_at` empty) and filled when
+ * a turn carrying them is accepted. New table only; earlier words have no rows and stay as shown.
+ */
+export const AGENT_TALK_RECEIPTS_MIGRATION: DatabaseMigration = {
+  version: 38,
+  migrate(database) {
+    database.exec(`
+      CREATE TABLE agent_talk_receipts (
+        talk_id TEXT NOT NULL REFERENCES agent_talk(id) ON DELETE CASCADE,
+        agent_session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+        delivered_at TEXT,
+        PRIMARY KEY (talk_id, agent_session_id)
+      );
+      CREATE INDEX agent_talk_receipts_agent ON agent_talk_receipts(agent_session_id, delivered_at);
+    `);
+  },
+};
+
+/**
+ * v35 (AP-D087~D091): rooms. A job the person opened with a button (`agent_rooms`), who is in it
+ * (`agent_room_members`), every word in rooms and project places verbatim with whom it is for
+ * (`agent_talk`), the documents workers shared there and the merges they asked for. New tables
+ * only; no existing value changes, and jobs opened before stay as they are.
+ */
+export const AGENT_ROOMS_MIGRATION: DatabaseMigration = {
+  version: 35,
+  migrate(database) {
+    database.exec(`
+      CREATE TABLE agent_rooms (
+        goal_instruction_id TEXT PRIMARY KEY REFERENCES agent_instructions(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL,
+        title TEXT,
+        stage TEXT CHECK (stage IN ('talk', 'doc', 'build')),
+        worker_limit INTEGER NOT NULL CHECK (worker_limit > 0),
+        limit_ask_json TEXT,
+        stopped_at TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX agent_rooms_project ON agent_rooms(project_id, created_at);
+
+      CREATE TABLE agent_room_members (
+        goal_instruction_id TEXT NOT NULL
+          REFERENCES agent_rooms(goal_instruction_id) ON DELETE CASCADE,
+        agent_session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+        called_by TEXT,
+        joined_at TEXT NOT NULL,
+        PRIMARY KEY (goal_instruction_id, agent_session_id)
+      );
+      CREATE INDEX agent_room_members_agent ON agent_room_members(agent_session_id);
+
+      CREATE TABLE agent_talk (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        goal_instruction_id TEXT REFERENCES agent_rooms(goal_instruction_id) ON DELETE CASCADE,
+        author_agent_session_id TEXT REFERENCES agent_sessions(id) ON DELETE SET NULL,
+        to_json TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('say', 'watch', 'joined', 'note')),
+        text TEXT NOT NULL,
+        opens_from TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX agent_talk_room ON agent_talk(goal_instruction_id, created_at);
+      CREATE INDEX agent_talk_project ON agent_talk(project_id, created_at);
+
+      CREATE TABLE agent_room_documents (
+        id TEXT PRIMARY KEY,
+        goal_instruction_id TEXT NOT NULL
+          REFERENCES agent_rooms(goal_instruction_id) ON DELETE CASCADE,
+        work_project_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        title TEXT NOT NULL,
+        by_agent_session_id TEXT REFERENCES agent_sessions(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (goal_instruction_id, work_project_id, path)
+      );
+
+      CREATE TABLE agent_merge_requests (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL REFERENCES agent_tasks(id) ON DELETE CASCADE,
+        goal_instruction_id TEXT NOT NULL
+          REFERENCES agent_rooms(goal_instruction_id) ON DELETE CASCADE,
+        requested_by TEXT NOT NULL,
+        head_commit TEXT NOT NULL,
+        note TEXT NOT NULL,
+        person TEXT CHECK (person IN ('approved', 'declined')),
+        person_at TEXT,
+        lead TEXT CHECK (lead IN ('ok', 'wait')),
+        lead_by TEXT,
+        lead_note TEXT,
+        lead_at TEXT,
+        status TEXT NOT NULL CHECK (status IN ('open', 'merged', 'closed')),
+        created_at TEXT NOT NULL,
+        closed_at TEXT
+      );
+      CREATE INDEX agent_merge_requests_task ON agent_merge_requests(task_id, created_at);
+    `);
+  },
+};
+
+/**
  * v34 (AP-D080): the conversation map. A conversation the person opened in a Pane gets a name
  * word (unique with the agents' words), and what other conversations said to it waits over that
  * Pane; a managed agent's role line. New tables and a nullable column; no existing value changes.

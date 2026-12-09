@@ -63,7 +63,8 @@ export const PANE_TOOLS: readonly PaneTool[] = [
     "Say something to a conversation in Naru by its name (the word, e.g. lotus, or project-word): " +
       "a Naru-managed agent, as the person's own words, verbatim; or another conversation the " +
       `person opened in a Naru Pane. To an agent: ${WAITS} To another Pane: it waits over that ` +
-      "Pane until the person puts it in; its agent may answer you by your name.",
+      "Pane until the person puts it in; its agent may answer you by your name. Write it the way " +
+      "the person would say it, usually a few lines, without what the receiver can read itself.",
     z.strictObject({
       agent: Text(80).describe("The conversation's name word or full name (list_conversations)."),
       text: Text(NARU_AGENT_LIMITS.instructionCharacters).describe(

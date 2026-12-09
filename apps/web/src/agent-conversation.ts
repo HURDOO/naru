@@ -24,6 +24,8 @@ export interface ToolCall {
   readonly kind: ToolKind;
   /** What it acted on: a path, a command, a query or the tool's name. */
   readonly title: string;
+  /** What the agent said the call is for (Claude's Bash `description`), read before the title. */
+  readonly note?: string;
   readonly added: number | null;
   readonly removed: number | null;
   output: string | null;
@@ -44,6 +46,7 @@ export type ConversationBlock =
       readonly answered: Answered | null;
     }
   | { readonly kind: "answer"; readonly key: string; text: string }
+  | SaidBlock
   | { readonly kind: "tools"; readonly key: string; readonly calls: ToolCall[] }
   | { readonly kind: "thinking"; readonly key: string; text: string }
   | {
@@ -77,6 +80,25 @@ export interface AskBlock {
   failed: boolean;
   /** The person's answer follows in this conversation (AP-D035). */
   answered: boolean;
+}
+
+/**
+ * What the agent said to the person in a job's conversation (`post_job_message`): its own words,
+ * read as words, not folded among its tool calls (AP-D085).
+ */
+export interface SaidBlock {
+  readonly kind: "said";
+  readonly key: string;
+  readonly text: string;
+  /** The call failed, so the job's conversation does not have it. */
+  failed: boolean;
+}
+
+/** The words of a `post_job_message` call, or null for any other call. */
+function naruSaid(name: string, input: Record<string, unknown>, key: string): SaidBlock | null {
+  if (name !== "mcp__naru__post_job_message") return null;
+  const text = typeof input.text === "string" ? input.text.trim() : "";
+  return text === "" ? null : { kind: "said", key, text, failed: false };
 }
 
 /** Naru tools that put a question to the person, and the handoff kind each implies. */
@@ -137,6 +159,7 @@ class Builder {
   readonly #used = new Set<string>();
   readonly #calls = new Map<string, ToolCall>();
   readonly #asks = new Map<string, AskBlock>();
+  readonly #said = new Map<string, SaidBlock>();
   readonly #keys = new Set<string>();
   /** The message or turn being read, and how many keys it gave so far. */
   #source = "";
@@ -183,6 +206,12 @@ class Builder {
         if (asked !== null) {
           if (typeof part.id === "string") this.#asks.set(part.id, asked);
           this.blocks.push(asked);
+          continue;
+        }
+        const said = naruSaid(part.name, asRecord(part.input) ?? {}, this.#key("said"));
+        if (said !== null) {
+          if (typeof part.id === "string") this.#said.set(part.id, said);
+          this.blocks.push(said);
           continue;
         }
         const call = claudeToolCall(
@@ -261,6 +290,15 @@ class Builder {
               resultText(result?.content) || JSON.stringify(result?.structuredContent ?? null),
             );
             this.blocks.push(asked);
+            break;
+          }
+          const said =
+            server === "naru"
+              ? naruSaid(`mcp__naru__${tool}`, asRecord(item.arguments) ?? {}, this.#key("said"))
+              : null;
+          if (said !== null) {
+            said.failed = item.status === "failed" || item.error != null;
+            this.blocks.push(said);
             break;
           }
           this.#tool({
@@ -409,8 +447,11 @@ class Builder {
             : { kind: "unknown" },
       text,
       at: instruction.createdAt,
+      // An agent's delegation shows the person's words it serves. The person's own next words in
+      // a job point at the job's first words too, but they are not something passed along with
+      // them (AP-D085).
       origin:
-        instruction.originUserInstructionId === null
+        instruction.originUserInstructionId === null || author.kind === "human"
           ? null
           : (this.#context.origins.find(
               (item) => item.id === instruction.originUserInstructionId,
@@ -469,6 +510,9 @@ class Builder {
   }
 
   #thinking(text: string): void {
+    // A model that keeps its thinking to itself leaves an empty block (only a signature): there is
+    // nothing to show, and a row for it would split the calls around it into groups of one.
+    if (text.trim() === "") return;
     const last = this.blocks.at(-1);
     if (last?.kind === "thinking") {
       if (text !== "") last.text = last.text === "" ? text : `${last.text}\n\n${text}`;
@@ -489,6 +533,11 @@ class Builder {
     if (asked !== undefined) {
       if (part.is_error === true) asked.failed = true;
       asked.handoffId = handoffIdIn(resultText(part.content));
+      return;
+    }
+    const said = this.#said.get(part.tool_use_id);
+    if (said !== undefined) {
+      if (part.is_error === true) said.failed = true;
       return;
     }
     const call = this.#calls.get(part.tool_use_id);
@@ -578,8 +627,15 @@ function claudeToolCall(id: string, name: string, input: Record<string, unknown>
         removed: counted.removed,
       };
     }
-    case "Bash":
-      return { ...base, kind: "command", title: text("command") ?? name };
+    case "Bash": {
+      const note = text("description");
+      return {
+        ...base,
+        kind: "command",
+        title: text("command") ?? name,
+        ...(note === null ? {} : { note }),
+      };
+    }
     case "WebFetch":
     case "WebSearch":
       return { ...base, kind: "web", title: text("url") ?? text("query") ?? name };
@@ -698,6 +754,16 @@ const NARU_TOOL_LABELS: Readonly<Record<string, string>> = {
   read_process_screen: "프로세스 화면 읽음",
   stop_process: "프로세스 정지",
   close_process: "프로세스 닫음",
+  delegate: "일 맡김",
+  post_job_message: "일의 대화에 말함",
+  report_job_result: "결과 보고",
+  start_preview: "미리보기 띄움",
+  list_previews: "미리보기 확인",
+  stack_draft: "판 쌓음",
+  list_drafts: "판 확인",
+  list_conversations: "대화 지도 읽음",
+  talk_to_pane: "다른 대화에 말함",
+  set_my_role: "역할 적음",
 };
 
 function naruToolLabel(tool: string): string {

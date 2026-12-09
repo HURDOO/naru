@@ -77,6 +77,7 @@ describe("T14 distribution identity and configuration", () => {
     );
     expect(generated.gateway.appRegistrations).toHaveLength(1);
   });
+
   it("turns the Agent Platform on only when the intent names the user's Claude Agent SDK", () => {
     const fixture = createDistributionFixture();
     const artifact = verifyDistributionArtifact(fixture.artifactRoot);
@@ -126,6 +127,77 @@ describe("T14 distribution identity and configuration", () => {
       }),
     ).toThrow();
   });
+
+  it("adds an Antigravity Host profile only when the intent names an executable", () => {
+    const fixture = createDistributionFixture();
+    const artifact = verifyDistributionArtifact(fixture.artifactRoot);
+    const baseIntent = parseInstallationIntent(fixture.intent);
+    expect(baseIntent).not.toHaveProperty("antigravityExecutable");
+    const baseLayout = createInstanceLayout(baseIntent, artifact.summary);
+    const base = createInstanceConfiguration(baseIntent, artifact.summary, baseLayout);
+    const baseHost = DurableSessionHostConfigSchema.parse(base.host);
+    expect(base.naruEnvironment).not.toHaveProperty("NARU_ANTIGRAVITY_PATH");
+    expect(base.naruEnvironment.NARU_DURABLE_SESSION_PROFILE_IDS).not.toContain("antigravity");
+    expect(baseHost.profiles.map((profile) => profile.profileId)).not.toContain("antigravity");
+    expect(baseHost.integrationPolicies.map((policy) => policy.policyRef)).toEqual([
+      "naru-codex-v0",
+    ]);
+    expect(baseHost.environmentPolicies[0]?.values).not.toHaveProperty(
+      "NARU_ANTIGRAVITY_HOOK_ENTRY",
+    );
+    expect(baseHost.environmentPolicies[0]?.values).not.toHaveProperty("NARU_PTY_HOSTED");
+
+    const antigravityExecutable = `${fixture.root}/agy-bin/agy`;
+    const intent = parseInstallationIntent({ ...fixture.intent, antigravityExecutable });
+    expect(intent.antigravityExecutable).toBe(antigravityExecutable);
+    expect(parseInstallationIntent(JSON.parse(JSON.stringify(intent)))).toEqual(intent);
+    expect(() =>
+      parseInstallationIntent({ ...fixture.intent, antigravityExecutable: "relative/agy" }),
+    ).toThrow(/Antigravity executable/);
+    const layout = createInstanceLayout(intent, artifact.summary);
+    expect(layout.entrypoints.antigravityIntegrationLauncher).toBe(
+      `${layout.releaseRoot}/components/naru/dist/antigravity-integration-launcher.js`,
+    );
+    expect(layout.entrypoints.antigravityIntegrationHook).toBe(
+      `${layout.releaseRoot}/components/naru/dist/antigravity-hook-cli.js`,
+    );
+    const generated = createInstanceConfiguration(intent, artifact.summary, layout);
+    const parsedHost = DurableSessionHostConfigSchema.parse(generated.host);
+    expect(generated.naruEnvironment.NARU_DURABLE_SESSION_PROFILE_IDS).toContain("antigravity");
+    expect(generated.naruEnvironment.NARU_DURABLE_SESSION_PROFILE_IDS).not.toContain("claude-code");
+    expect(generated.naruEnvironment.NARU_ANTIGRAVITY_PATH).toBe(antigravityExecutable);
+    expect(generated.naruEnvironment).not.toHaveProperty("NARU_CLAUDE_PATH");
+    expect(parsedHost.profiles).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          profileId: "antigravity",
+          executable: layout.runtime.nodeExecutable,
+          args: [layout.entrypoints.antigravityIntegrationLauncher],
+        }),
+      ]),
+    );
+    expect(parsedHost.integrationPolicies).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          policyRef: "naru-antigravity-v0",
+          integrationKind: "antigravity",
+          profileIds: ["antigravity"],
+          configKeys: ["policyRef", "bindingId"],
+        }),
+      ]),
+    );
+    const environment = parsedHost.environmentPolicies[0]?.values;
+    expect(environment).toMatchObject({
+      NARU_PTY_HOSTED: "1",
+      NARU_ANTIGRAVITY_HOOK_RUNNER: layout.runtime.nodeExecutable,
+      NARU_ANTIGRAVITY_HOOK_ENTRY: layout.entrypoints.antigravityIntegrationHook,
+    });
+    expect(environment).not.toHaveProperty("NARU_CLAUDE_HOOK_ENTRY");
+    expect(environment?.PATH?.split(":")).toContain(`${fixture.root}/agy-bin`);
+    expect(parsedHost.resourcePolicies[0]?.allowedExecutables).toContain(antigravityExecutable);
+    expect(baseHost.resourcePolicies[0]?.allowedExecutables).not.toContain(antigravityExecutable);
+  });
+
   it("binds an isolated Claude app to another Gateway while retaining its own Host", () => {
     const fixture = createDistributionFixture();
     const binding = {
@@ -545,8 +617,11 @@ describe("T14 distribution identity and configuration", () => {
       ...base,
       externalGateway: { ...binding, previewPorts: [47011, 47012] },
     });
-    const layout = createInstanceLayout(intent, artifact.summary);
-    const generated = createInstanceConfiguration(intent, artifact.summary, layout);
+    const generated = createInstanceConfiguration(
+      intent,
+      artifact.summary,
+      createInstanceLayout(intent, artifact.summary),
+    );
     const hostname = new URL(intent.canonicalBrowserOrigin).hostname;
     expect(generated.naruEnvironment.NARU_PREVIEW_ORIGINS).toBe(
       `https://${hostname}:47011,https://${hostname}:47012`,

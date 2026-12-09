@@ -45,6 +45,7 @@ export const ErrorCodeSchema = z.enum([
   "CODEX_CONFIG_INVALID",
   "CLAUDE_EXECUTABLE_MISSING",
   "CLAUDE_AUTH_REQUIRED",
+  "ANTIGRAVITY_EXECUTABLE_MISSING",
   "LEASE_REQUIRED",
   "LEASE_REPLACED",
   "WS_BACKPRESSURE",
@@ -380,6 +381,7 @@ export const PaneKindSchema = z.enum([
   "terminal",
   "codex",
   "claude",
+  "antigravity",
   "files",
   "docs",
   "tasks",
@@ -609,8 +611,10 @@ export type PushProjectSummary = z.infer<typeof PushProjectSummarySchema>;
 export const CodexLaunchProfileSchema = z.enum(["codex-main", "codex-quick"]);
 export type CodexLaunchProfile = z.infer<typeof CodexLaunchProfileSchema>;
 export const ClaudeLaunchProfileSchema = z.literal("claude-code");
+export const AntigravityLaunchProfileSchema = z.literal("antigravity");
 export const CodexSessionIdSchema = z.string().uuid();
 export const ClaudeSessionIdSchema = z.string().uuid();
+export const AntigravitySessionIdSchema = z.string().uuid();
 
 export const DocumentRelativePathSchema = z
   .string()
@@ -640,6 +644,8 @@ export const PaneSchema = z.object({
   codexSessionResumable: z.boolean(),
   /** Latest Claude Code conversation for `claude --resume`; absent from older servers. */
   claudeSessionId: ClaudeSessionIdSchema.nullable().optional(),
+  /** Latest Antigravity conversation for `agy --conversation`; absent from older servers. */
+  antigravitySessionId: AntigravitySessionIdSchema.nullable().optional(),
   /** The name the person gave this Pane (AP-D029); absent from older servers. */
   customTitle: z.string().min(1).max(120).nullable().optional(),
   lastErrorCode: ErrorCodeSchema.nullable(),
@@ -807,6 +813,11 @@ export const CreatePaneRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("claude"),
     launchProfile: ClaudeLaunchProfileSchema.optional(),
+    ...CreatePaneRequestBase,
+  }),
+  z.strictObject({
+    kind: z.literal("antigravity"),
+    launchProfile: AntigravityLaunchProfileSchema.optional(),
     ...CreatePaneRequestBase,
   }),
   z.strictObject({
@@ -1073,6 +1084,11 @@ export const CreateWorkspaceViewPaneRequestSchema = z.discriminatedUnion("kind",
   z.strictObject({
     kind: z.literal("claude"),
     launchProfile: ClaudeLaunchProfileSchema.optional(),
+    ...CreateWorkspaceViewPaneRequestBase,
+  }),
+  z.strictObject({
+    kind: z.literal("antigravity"),
+    launchProfile: AntigravityLaunchProfileSchema.optional(),
     ...CreateWorkspaceViewPaneRequestBase,
   }),
   z.strictObject({

@@ -7,6 +7,7 @@ import {
   reviewKindLabel,
   reviewVerdictLabel,
   runStatusLabel,
+  runtimeName,
   taskStatusLabel,
 } from "./agent-labels";
 import {
@@ -305,7 +306,7 @@ function TaskDrawer({
             <span>
               <strong>{app.identity(assignee).name}</strong>
               <span className="ag-muted">
-                {assignee.runtime === "codex" ? "Codex" : "Claude"} · {ago(task.updatedAt, app.now)}
+                {runtimeName(assignee.runtime)} · {ago(task.updatedAt, app.now)}
                 전 갱신
               </span>
             </span>

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { ClaudeActivityEventSchema, type ClaudeActivityEvent } from "./claude-activity-events.js";
+import { ANTIGRAVITY_HOOK_ENVIRONMENT_KEYS } from "./antigravity-hook.js";
 import { CLAUDE_ACTIVITY_HOOK_ENVIRONMENT_KEYS } from "./claude-activity-hook-client.js";
 import {
   CodexHookEventSchema,
@@ -73,6 +74,12 @@ export interface CodexSessionHookBridge {
     cwd: string;
     onEvent: (event: ClaudeActivityEvent) => void;
   }): CodexSessionHookRegistration;
+  registerAntigravity?(options: {
+    paneId: string;
+    runtimeId: string;
+    cwd: string;
+    onEvent: (event: ClaudeActivityEvent) => void;
+  }): CodexSessionHookRegistration;
   close(): Promise<void>;
 }
 
@@ -92,6 +99,15 @@ interface ClaudeRegistrationRecord {
   readonly onEvent: (event: ClaudeActivityEvent) => void;
 }
 
+interface AgentHookEnvironmentKeys {
+  readonly entry: string;
+  readonly paneId: string;
+  readonly runner: string;
+  readonly runtimeId: string;
+  readonly socket: string;
+  readonly token: string;
+}
+
 interface SocketIdentity {
   readonly device: number;
   readonly inode: number;
@@ -102,6 +118,7 @@ export interface CodexSessionHookServerOptions {
   readonly runner: string;
   readonly entrypoint: string;
   readonly claudeEntrypoint?: string;
+  readonly antigravityEntrypoint?: string;
 }
 
 /**
@@ -114,6 +131,7 @@ export class CodexSessionHookServer implements CodexSessionHookBridge {
   readonly #runner: string;
   readonly #entrypoint: string;
   readonly #claudeEntrypoint: string | undefined;
+  readonly #antigravityEntrypoint: string | undefined;
   readonly #registrations = new Map<string, RegistrationRecord>();
   readonly #claudeRegistrations = new Map<string, ClaudeRegistrationRecord>();
   readonly #connections = new Set<Socket>();
@@ -131,6 +149,7 @@ export class CodexSessionHookServer implements CodexSessionHookBridge {
     this.#runner = options.runner;
     this.#entrypoint = options.entrypoint;
     this.#claudeEntrypoint = options.claudeEntrypoint;
+    this.#antigravityEntrypoint = options.antigravityEntrypoint;
     if (Buffer.byteLength(this.#socketPath) > SOCKET_PATH_MAX_BYTES) {
       throw new Error("Naru data directory is too long for the Codex hook socket.");
     }
@@ -204,8 +223,45 @@ export class CodexSessionHookServer implements CodexSessionHookBridge {
     cwd: string;
     onEvent: (event: ClaudeActivityEvent) => void;
   }): CodexSessionHookRegistration {
-    if (this.#server === null || this.#claudeEntrypoint === undefined) {
+    if (this.#claudeEntrypoint === undefined) {
       throw new Error("Claude activity hook server is not configured.");
+    }
+    return this.#registerAgentActivity(
+      options,
+      CLAUDE_ACTIVITY_HOOK_ENVIRONMENT_KEYS,
+      this.#claudeEntrypoint,
+    );
+  }
+
+  /** Antigravity reuses the agent activity wire message with its own environment names. */
+  registerAntigravity(options: {
+    paneId: string;
+    runtimeId: string;
+    cwd: string;
+    onEvent: (event: ClaudeActivityEvent) => void;
+  }): CodexSessionHookRegistration {
+    if (this.#antigravityEntrypoint === undefined) {
+      throw new Error("Antigravity activity hook server is not configured.");
+    }
+    return this.#registerAgentActivity(
+      options,
+      ANTIGRAVITY_HOOK_ENVIRONMENT_KEYS,
+      this.#antigravityEntrypoint,
+    );
+  }
+
+  #registerAgentActivity(
+    options: {
+      paneId: string;
+      runtimeId: string;
+      cwd: string;
+      onEvent: (event: ClaudeActivityEvent) => void;
+    },
+    keys: AgentHookEnvironmentKeys,
+    entrypoint: string,
+  ): CodexSessionHookRegistration {
+    if (this.#server === null) {
+      throw new Error("Agent activity hook server is not running.");
     }
     if (this.#registrations.has(options.paneId) || this.#claudeRegistrations.has(options.paneId)) {
       throw new Error("A hook capability already exists for this Pane.");
@@ -218,12 +274,12 @@ export class CodexSessionHookServer implements CodexSessionHookBridge {
     let disposed = false;
     return {
       environment: {
-        [CLAUDE_ACTIVITY_HOOK_ENVIRONMENT_KEYS.entry]: this.#claudeEntrypoint,
-        [CLAUDE_ACTIVITY_HOOK_ENVIRONMENT_KEYS.paneId]: record.paneId,
-        [CLAUDE_ACTIVITY_HOOK_ENVIRONMENT_KEYS.runner]: this.#runner,
-        [CLAUDE_ACTIVITY_HOOK_ENVIRONMENT_KEYS.runtimeId]: record.runtimeId,
-        [CLAUDE_ACTIVITY_HOOK_ENVIRONMENT_KEYS.socket]: this.#socketPath,
-        [CLAUDE_ACTIVITY_HOOK_ENVIRONMENT_KEYS.token]: record.token,
+        [keys.entry]: entrypoint,
+        [keys.paneId]: record.paneId,
+        [keys.runner]: this.#runner,
+        [keys.runtimeId]: record.runtimeId,
+        [keys.socket]: this.#socketPath,
+        [keys.token]: record.token,
       },
       dispose: () => {
         if (disposed) return;

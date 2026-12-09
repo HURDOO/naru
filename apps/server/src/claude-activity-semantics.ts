@@ -2,9 +2,16 @@ import type { PaneActivityState } from "@naru/contracts";
 import type { NaruRepository, PaneActivityChange } from "./database.js";
 import type { ClaudeActivityEvent } from "./claude-activity-events.js";
 
-/** A Claude hook is observation only; the repository's current runtime remains authoritative. */
+export type HookedAgentPaneKind = "claude" | "antigravity";
+
+/**
+ * A Claude or Antigravity hook is observation only; the repository's current runtime remains
+ * authoritative. Antigravity does not replay SessionStart on `--conversation` or an in-TUI
+ * resume, so its Pane follows the conversation named by any accepted event (D026).
+ */
 export class ClaudeActivitySemantics {
   readonly #repository: NaruRepository;
+  readonly #paneKind: HookedAgentPaneKind;
   readonly #paneId: string;
   readonly #runtimeId: string;
   readonly #emitActivity: (change: PaneActivityChange) => void;
@@ -19,8 +26,10 @@ export class ClaudeActivitySemantics {
     runtimeId: string;
     emitActivity: (change: PaneActivityChange) => void;
     recoverActiveTurn?: boolean;
+    paneKind?: HookedAgentPaneKind;
   }) {
     this.#repository = options.repository;
+    this.#paneKind = options.paneKind ?? "claude";
     this.#paneId = options.paneId;
     this.#runtimeId = options.runtimeId;
     this.#emitActivity = options.emitActivity;
@@ -48,6 +57,17 @@ export class ClaudeActivitySemantics {
       this.#recoverActiveTurn = false;
       this.#rememberSession();
     }
+    if (
+      this.#paneKind === "antigravity" &&
+      event.type !== "session-end" &&
+      event.sessionId !== this.#sessionId
+    ) {
+      // A resumed or switched conversation: later turns and restarts follow it.
+      this.#sessionId = event.sessionId;
+      this.#recoverActiveTurn = false;
+      this.#activeTurn = false;
+      this.#rememberSession();
+    }
     if (event.sessionId !== this.#sessionId) return;
     switch (event.type) {
       case "turn-start":
@@ -69,6 +89,11 @@ export class ClaudeActivitySemantics {
         if (!this.#activeTurn) return;
         this.#activeTurn = false;
         this.#transition("failed");
+        return;
+      case "turn-canceled":
+        if (!this.#activeTurn) return;
+        this.#activeTurn = false;
+        this.#transition("canceled");
         return;
       case "session-end":
         this.#activeTurn = false;
@@ -97,6 +122,14 @@ export class ClaudeActivitySemantics {
   // Startup, resume and /clear each report the conversation a later restart should reopen.
   #rememberSession(): void {
     if (this.#sessionId === null) return;
+    if (this.#paneKind === "antigravity") {
+      this.#repository.setAntigravitySessionForRuntime(
+        this.#paneId,
+        this.#runtimeId,
+        this.#sessionId,
+      );
+      return;
+    }
     this.#repository.setClaudeSessionForRuntime(this.#paneId, this.#runtimeId, this.#sessionId);
   }
 
@@ -106,7 +139,7 @@ export class ClaudeActivitySemantics {
 
   #transition(state: PaneActivityState): void {
     const pane = this.#repository.getPaneContext(this.#paneId)?.pane;
-    if (pane?.kind !== "claude") return;
+    if (pane?.kind !== this.#paneKind) return;
     const change = this.#repository.setPaneActivityForRuntime(this.#paneId, this.#runtimeId, state);
     if (change !== null) this.#emitActivity(change);
   }

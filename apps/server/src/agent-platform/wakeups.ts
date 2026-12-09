@@ -36,6 +36,12 @@ export interface WakeupOptions {
   readonly maxBatchEvents?: number;
   readonly minIntervalMs?: number;
   readonly maxTurnsPerHour?: number;
+  /**
+   * An orchestrator watching rooms (AP-D091): a batch with only rooms' goings-on waits this long
+   * after its last turn, and such turns stay under `maxWatchTurnsPerHour`.
+   */
+  readonly watchIntervalMs?: number;
+  readonly maxWatchTurnsPerHour?: number;
   readonly turnTimeoutMs?: number;
   readonly now?: () => number;
   readonly setTimer?: (callback: () => void, delayMs: number) => { cancel(): void };
@@ -53,6 +59,8 @@ export class OrchestratorWakeups {
   readonly #maxBatchEvents: number;
   readonly #minIntervalMs: number;
   readonly #maxTurnsPerHour: number;
+  readonly #watchIntervalMs: number;
+  readonly #maxWatchTurnsPerHour: number;
   readonly #turnTimeoutMs: number;
   readonly #now: () => number;
   readonly #setTimer: NonNullable<WakeupOptions["setTimer"]>;
@@ -61,7 +69,11 @@ export class OrchestratorWakeups {
     {
       inFlight: { toSeq: number; since: number } | null;
       deliveries: number[];
+      /** Turns spent on rooms' goings-on alone (AP-D091). */
+      watchDeliveries: number[];
       timer: { cancel(): void } | null;
+      /** The timer waits out a watch-only batch; anything new looks again at once. */
+      watchWait: boolean;
       dirty: boolean;
     }
   >();
@@ -73,6 +85,8 @@ export class OrchestratorWakeups {
     this.#maxBatchEvents = options.maxBatchEvents ?? 50;
     this.#minIntervalMs = options.minIntervalMs ?? 5_000;
     this.#maxTurnsPerHour = options.maxTurnsPerHour ?? 60;
+    this.#watchIntervalMs = options.watchIntervalMs ?? 90_000;
+    this.#maxWatchTurnsPerHour = options.maxWatchTurnsPerHour ?? 12;
     this.#turnTimeoutMs = options.turnTimeoutMs ?? 30 * 60_000;
     this.#now = options.now ?? Date.now;
     this.#setTimer =
@@ -93,7 +107,9 @@ export class OrchestratorWakeups {
     this.#orchestrators.set(agentSessionId, {
       inFlight: null,
       deliveries: [],
+      watchDeliveries: [],
       timer: null,
+      watchWait: false,
       dirty: true,
     });
     this.#kick(agentSessionId);
@@ -137,7 +153,13 @@ export class OrchestratorWakeups {
     const entry = this.#orchestrators.get(agentSessionId);
     if (entry === undefined) return;
     entry.dirty = true;
-    if (entry.timer !== null) return;
+    if (entry.timer !== null) {
+      // Waiting out rooms' goings-on: something new may need the orchestrator now.
+      if (!entry.watchWait) return;
+      entry.timer.cancel();
+      entry.timer = null;
+      entry.watchWait = false;
+    }
     void this.#tryDeliver(agentSessionId);
   }
 
@@ -183,7 +205,11 @@ export class OrchestratorWakeups {
         limit: this.#maxBatchEvents,
       },
     );
-    const events = scanned.filter((event) => relevantTo(session, event, this.#core));
+    const marked = scanned.map((event) => ({
+      event,
+      urgency: urgencyFor(session, event, this.#core),
+    }));
+    const events = marked.filter((item) => item.urgency !== null).map((item) => item.event);
     const toSeq = scanned.at(-1)?.seq ?? afterSeq;
     if (events.length === 0) {
       // Only self-caused or irrelevant events: skip them without spending a turn.
@@ -193,6 +219,22 @@ export class OrchestratorWakeups {
         await this.#tryDeliver(agentSessionId);
       }
       return;
+    }
+    // An orchestrator hears rooms' goings-on in batches (AP-D091); what is for it comes at once.
+    const watchOnly = marked.every((item) => item.urgency !== "now");
+    if (watchOnly) {
+      const until = this.#watchUntil(entry.watchDeliveries);
+      if (until > now) {
+        entry.dirty = true;
+        entry.watchWait = true;
+        entry.timer = this.#setTimer(() => {
+          entry.timer = null;
+          entry.watchWait = false;
+          void this.#tryDeliver(agentSessionId);
+        }, until - now);
+        return;
+      }
+      entry.watchDeliveries = [...entry.watchDeliveries.filter((at) => now - at < 3_600_000), now];
     }
     entry.inFlight = { toSeq, since: now };
     entry.deliveries = [...entry.deliveries.filter((at) => now - at < 3_600_000), now];
@@ -227,7 +269,15 @@ export class OrchestratorWakeups {
     const instructionIds = of("instruction.created");
     // The person's answers to its own requests (AP-D074).
     const handoffIds = of("handoff.resolved");
+    // Words in rooms and places this turn carries: the person's stop waiting for it (AP-D095).
+    const talkIds = events
+      .filter((event) => event.type === "job.message")
+      .map((event) => event.data.talk)
+      .filter((talk): talk is string => typeof talk === "string");
     try {
+      if (talkIds.length > 0) {
+        this.#core.recordTalkDeliveries({ kind: "system" }, { agentSessionId, talkIds });
+      }
       if (instructionIds.length > 0) {
         this.#core.recordInstructionDeliveries(
           { kind: "system" },
@@ -240,6 +290,18 @@ export class OrchestratorWakeups {
     } catch {
       // A receipt is what the person reads; failing to note one must not resend the turn.
     }
+  }
+
+  /** When a watch-only batch may wake the orchestrator: its interval and hourly cap (AP-D091). */
+  #watchUntil(watchDeliveries: readonly number[]): number {
+    const now = this.#now();
+    const recent = watchDeliveries.filter((at) => now - at < 3_600_000);
+    const last = recent.at(-1);
+    let until = last === undefined ? 0 : last + this.#watchIntervalMs;
+    if (recent.length >= this.#maxWatchTurnsPerHour) {
+      until = Math.max(until, recent[0]! + 3_600_000);
+    }
+    return until;
   }
 
   #throttledUntil(deliveries: readonly number[]): number {
@@ -314,6 +376,26 @@ function retired(core: AgentPlatformCore, agentSessionId: string): boolean {
  * what is addressed to it and the project orchestrators it looks after; a working agent only what
  * is addressed to it.
  */
+type Urgency = "now" | "watch" | null;
+
+/**
+ * How an event wakes an agent: now, in an orchestrator's batch of rooms' goings-on (AP-D091), or
+ * not at all. In a room the project orchestrator only watches (AP-D087): what happens there waits
+ * for its batch, while words for it, a merge ask and the person's words in its place come at once.
+ */
+function urgencyFor(
+  orchestrator: AgentSession,
+  event: AgentEvent,
+  core: AgentPlatformCore,
+): Urgency {
+  if (!relevantTo(orchestrator, event, core)) return null;
+  if (orchestrator.role !== "project-orchestrator") return "now";
+  if (event.type === "job.message")
+    return core.eventConcernsAgent(event, orchestrator.id) ? "now" : "watch";
+  if (core.eventConcernsAgent(event, orchestrator.id)) return "now";
+  return core.eventRoom(event) === null ? "now" : "watch";
+}
+
 function relevantTo(
   orchestrator: AgentSession,
   event: AgentEvent,
@@ -347,8 +429,11 @@ function relevantTo(
     // hears only what is addressed to it; the project's events go to its lead.
     if (!leads(core, orchestrator)) return core.eventConcernsAgent(event, orchestrator.id);
     // Instructions to it or its project; words to another agent are that agent's (it reads them).
+    // A room opening is something it watches (AP-D087).
     if (event.type === "instruction.created")
-      return core.eventConcernsAgent(event, orchestrator.id);
+      return core.eventConcernsAgent(event, orchestrator.id) || core.eventRoom(event) !== null;
+    // Words in rooms it watches and in its place (AP-D088); jobs' old conversations stay quiet.
+    if (event.type === "job.message") return typeof event.data.talk === "string";
     if (INFORMATIONAL_EVENTS.has(event.type)) return false;
     // Naru starts its own processes (previews) again itself; giving up wakes as preview.failed.
     if (event.type === "shared_process.updated")

@@ -1,0 +1,718 @@
+import { afterEach, describe, expect, it } from "vitest";
+import type {
+  Actor,
+  AgentEvent,
+  AgentSession,
+  HandoffPayload,
+} from "@naru/contracts/naru-agent/v1";
+import { ROOM_LIMITS } from "@naru/contracts/naru-agent/v1/room";
+import { AgentPlatformCore, AgentPlatformError } from "../src/agent-platform/core.js";
+import { AGENT_TOOLS } from "../src/agent-platform/tools.js";
+import { OrchestratorWakeups, type WakeupBatch } from "../src/agent-platform/wakeups.js";
+import { roleSettings } from "../src/agent-runtime/claude/agent-panes.js";
+import { roleCodexArguments, roleMcpServer } from "../src/agent-runtime/codex/agent-panes.js";
+import { parseNumstat } from "../src/agent-runtime/workspace.js";
+import { wakeupText } from "../src/agent-runtime/supervisor.js";
+import { NaruRepository } from "../src/database.js";
+
+/**
+ * Rooms (AP-D087~D091), written from what happened on 2026-12-08 (AP-T36 step 2): each case names
+ * the day's incident it guards against.
+ */
+
+const HUMAN: Actor = { kind: "human" };
+const SYSTEM: Actor = { kind: "system" };
+const as = (agentSessionId: string): Actor => ({ kind: "agent", agentSessionId });
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+});
+
+/** transfer and production, each with its orchestrator (cabin's and castle's roles). */
+function fixture() {
+  const repository = new NaruRepository(":memory:");
+  cleanups.push(() => repository.close());
+  const transfer = repository.createProject("/tmp/naru-rooms-transfer", "transfer");
+  const production = repository.createProject("/tmp/naru-rooms-production", "production");
+  let tick = Date.parse("2026-12-08T04:00:00.000Z");
+  const core = new AgentPlatformCore(repository.agentPlatform, {
+    now: () => new Date((tick += 1_000)),
+  });
+  let ordinal = 0;
+  const key = () => `73000000-0000-4000-8000-${String(++ordinal).padStart(12, "0")}`;
+  const ctx = (actor: Actor) => ({ actor, idempotencyKey: key() });
+  const idle = (id: string) =>
+    core.updateAgentRuntimeState(SYSTEM, { agentSessionId: id, status: "idle" });
+  const register = (projectId: string, role: AgentSession["role"]) => {
+    const id = core.registerAgentSession(ctx(HUMAN), {
+      projectId,
+      role,
+      runtime: "claude",
+      native: false,
+      observation: "transcript",
+      conversationWriter: "orchestrator",
+    }).id;
+    idle(id);
+    return id;
+  };
+  const cabin = register(transfer.id, "project-orchestrator");
+  const castle = register(production.id, "project-orchestrator");
+  /** The person opens a room with a button: their words and the project's first worker. */
+  const open = (verbatim: string, projectId = transfer.id) => {
+    const room = core.openRoom(ctx(HUMAN), { projectId, verbatim });
+    const worker = core.callRoomAgent(ctx(HUMAN), {
+      roomId: room.id,
+      projectId,
+      role: "worker",
+      runtime: "claude",
+    });
+    idle(worker.id);
+    return { room, worker: worker.id };
+  };
+  const events: AgentEvent[] = [];
+  core.subscribe((event) => events.push(event));
+  const tool = (name: string) => AGENT_TOOLS.find((candidate) => candidate.name === name)!;
+  return {
+    repository,
+    core,
+    transfer,
+    production,
+    ctx,
+    idle,
+    register,
+    cabin,
+    castle,
+    open,
+    events,
+    tool,
+  };
+}
+
+function expectCode(action: () => unknown, code: string): void {
+  try {
+    action();
+  } catch (error) {
+    expect(error).toBeInstanceOf(AgentPlatformError);
+    expect((error as AgentPlatformError).code).toBe(code);
+    return;
+  }
+  throw new Error(`expected ${code}`);
+}
+
+function payload(overrides: Partial<HandoffPayload> = {}): HandoffPayload {
+  return {
+    reason: "대시보드에서 이전 버전으로 롤백해 주세요",
+    blockingTaskIds: [],
+    independentWorkToContinue: [],
+    options: [],
+    recommendation: "롤백 뒤 원인을 찾을게요",
+    risks: [],
+    preparedEnvironment: [],
+    resumeCondition: "롤백했다고 알려 주시면 이어 갈게요",
+    ...overrides,
+  };
+}
+
+const lastOf = (events: readonly AgentEvent[], type: AgentEvent["type"]) =>
+  events.filter((event) => event.type === type).at(-1)!;
+
+describe("a room the person opens (AP-D087)", () => {
+  it("gives the person's first words to the room's worker, not the orchestrator", () => {
+    const f = fixture();
+    const { room, worker } = f.open("Pi에 TURN 서버 붙여 줘. 폰끼리 P2P가 자꾸 끊겨.");
+    const goalEvent = f.events.find(
+      (event) => event.type === "instruction.created" && event.subjectId === room.id,
+    )!;
+    expect(f.core.eventConcernsAgent(goalEvent, worker)).toBe(true);
+    expect(f.core.eventConcernsAgent(goalEvent, f.cabin)).toBe(false);
+    expect(f.core.getDelegatedWork(as(worker)).instructions.map((each) => each.id)).toContain(
+      room.id,
+    );
+    expect(f.core.getDelegatedWork(as(f.cabin)).instructions.map((each) => each.id)).not.toContain(
+      room.id,
+    );
+    const lines = f.core.roomWakeLines(SYSTEM, worker, [goalEvent]);
+    expect(lines.join("\n")).toContain("Pi에 TURN 서버 붙여 줘");
+    expect(f.core.isRoom(room.id)).toBe(true);
+  });
+
+  it("lets the person talk to another project's worker in the room directly (12-08: words to production went through cabin)", () => {
+    const f = fixture();
+    const { room, worker: birch } = f.open("coturn 붙이기");
+    const flint = f.core.callRoomAgent(f.ctx(as(birch)), {
+      projectId: f.production.id,
+      role: "worker",
+      runtime: "claude",
+      roleLine: "Pi에 coturn 올리기",
+    });
+    f.idle(flint.id);
+    expect(flint.projectId).toBe(f.production.id);
+    const flintName = f.core.getAgentSession(SYSTEM, flint.id).nameWord!;
+    const talk = f.core.say(f.ctx(HUMAN), {
+      roomId: room.id,
+      to: [flintName],
+      text: "flint, 5349도 열어 줘",
+    });
+    expect(talk.to).toEqual([flint.id]);
+    // The production copy of the event wakes flint; neither orchestrator is woken by it.
+    const event = f.events.filter(
+      (each) => each.type === "job.message" && each.correlationId === talk.id,
+    );
+    const inProduction = event.find((each) => each.projectId === f.production.id)!;
+    expect(inProduction).toBeDefined();
+    expect(f.core.eventConcernsAgent(inProduction, flint.id)).toBe(true);
+    expect(f.core.eventConcernsAgent(inProduction, f.castle)).toBe(false);
+    expect(f.core.eventConcernsAgent(inProduction, f.cabin)).toBe(false);
+    expect(f.core.roomWakeLines(SYSTEM, flint.id, [inProduction]).join("\n")).toContain(
+      "5349도 열어 줘",
+    );
+    // Both orchestrators watch the room.
+    const view = f.core.getRoomView(HUMAN, room.id);
+    expect([...view.watcherAgentSessionIds].sort()).toEqual([f.cabin, f.castle].sort());
+    // flint makes its piece in its own project, serving the room, as its own task.
+    const task = f.core.createTask(f.ctx(as(flint.id)), {
+      projectId: f.production.id,
+      title: "coturn ansible",
+      purpose: "Pi에 coturn",
+      completionCriteria: [],
+      originInstructionId: room.id,
+    });
+    expect(task.assigneeAgentSessionId).toBe(flint.id);
+    expect(f.core.getRoomView(HUMAN, room.id).tasks.map((each) => each.task.id)).toContain(task.id);
+  });
+
+  it("sends a card's answer only to that room's worker (12-08: words for PWA went to coturn)", () => {
+    const f = fixture();
+    const pwa = f.open("PWA 배포");
+    const coturn = f.open("coturn 붙이기");
+    const maple = f.core.getAgentSession(SYSTEM, pwa.worker).nameWord!;
+    const talk = f.core.say(f.ctx(HUMAN), {
+      roomId: pwa.room.id,
+      to: [maple],
+      text: "롤백 눌렀어",
+    });
+    const event = lastOf(f.events, "job.message");
+    expect(event.correlationId).toBe(talk.id);
+    expect(f.core.eventConcernsAgent(event, pwa.worker)).toBe(true);
+    expect(f.core.eventConcernsAgent(event, coturn.worker)).toBe(false);
+    // Naming someone outside the room is refused, never sent somewhere the person did not see.
+    const birch = f.core.getAgentSession(SYSTEM, coturn.worker).nameWord!;
+    expectCode(
+      () => f.core.say(f.ctx(HUMAN), { roomId: pwa.room.id, to: [birch], text: "배포 json 줘" }),
+      "AGENT_INVALID_REFERENCE",
+    );
+  });
+
+  it("shows a person-only request in its room (12-08: the rollback ask was only in the job's words)", () => {
+    const f = fixture();
+    const { room, worker } = f.open("PWA 배포");
+    const handoff = f.core.requestHandoff(f.ctx(as(worker)), {
+      projectId: f.transfer.id,
+      kind: "security-or-external",
+      payload: payload(),
+    });
+    expect(handoff.jobGoalId).toBe(room.id);
+    expect(f.core.getRoomView(HUMAN, room.id).handoffs.map((each) => each.id)).toContain(
+      handoff.id,
+    );
+  });
+
+  it("keeps old jobs as they were: their words go to the orchestrator", () => {
+    const f = fixture();
+    const goal = f.core.createHumanInstruction(f.ctx(HUMAN), {
+      scope: { kind: "project", projectId: f.transfer.id },
+      verbatim: "옛 방식의 일",
+    });
+    const event = f.events.find(
+      (each) => each.type === "instruction.created" && each.subjectId === goal.id,
+    )!;
+    expect(f.core.eventConcernsAgent(event, f.cabin)).toBe(true);
+    expect(f.core.isRoom(goal.id)).toBe(false);
+  });
+});
+
+describe("words in a room (AP-D088, AP-D091)", () => {
+  it("lets workers talk with each other, seen by the person, up to a limit", () => {
+    const f = fixture();
+    const { room, worker: birch } = f.open("coturn 붙이기");
+    const flint = f.core.callRoomAgent(f.ctx(as(birch)), {
+      projectId: f.production.id,
+      role: "worker",
+      runtime: "claude",
+    }).id;
+    f.idle(flint);
+    const flintName = f.core.getAgentSession(SYSTEM, flint).nameWord!;
+    const birchName = f.core.getAgentSession(SYSTEM, birch).nameWord!;
+    for (let turn = 0; turn < ROOM_LIMITS.exchanges; turn += 1) {
+      const [from, to] = turn % 2 === 0 ? [birch, flintName] : [flint, birchName];
+      f.core.say(f.ctx(as(from)), { roomId: room.id, to: [to], text: `주고받기 ${turn}` });
+    }
+    expect(f.core.getRoomView(HUMAN, room.id).exchanges).toBe(ROOM_LIMITS.exchanges);
+    expectCode(
+      () => f.core.say(f.ctx(as(birch)), { roomId: room.id, to: [flintName], text: "하나 더" }),
+      "AGENT_INVALID_STATE",
+    );
+    // Telling the person is never stopped; the person speaking starts the count again.
+    f.core.say(f.ctx(as(birch)), { roomId: room.id, to: ["person"], text: "여기까지 왔어요" });
+    f.core.say(f.ctx(HUMAN), { roomId: room.id, to: ["all"], text: "계속해" });
+    expect(f.core.getRoomView(HUMAN, room.id).exchanges).toBe(0);
+    f.core.say(f.ctx(as(birch)), { roomId: room.id, to: [flintName], text: "다시" });
+    // `all` wakes everyone in the room but the speaker.
+    const all = f.core.getRoomView(HUMAN, room.id).talk.find((each) => each.text === "계속해")!;
+    const event = f.events.find(
+      (each) => each.correlationId === all.id && each.projectId === f.transfer.id,
+    )!;
+    expect(f.core.eventConcernsAgent(event, birch)).toBe(true);
+    expect(f.core.eventConcernsAgent(event, f.cabin)).toBe(false);
+  });
+
+  it("shows the orchestrator's words in a room as stepping in, and its answers in the place", () => {
+    const f = fixture();
+    const { room, worker } = f.open("coturn 붙이기");
+    const name = f.core.getAgentSession(SYSTEM, worker).nameWord!;
+    const watch = f.core.say(f.ctx(as(f.cabin)), {
+      roomId: room.id,
+      to: [name],
+      text: "transfer는 어제 TURN을 5349로 바꿨어요",
+    });
+    expect(watch.kind).toBe("watch");
+    expect(
+      f.core.getProjectPlace(HUMAN, f.transfer.id).interventions.map((each) => each.id),
+    ).toContain(watch.id);
+    // The person asks the orchestrator about now; it wakes at once and answers in the place.
+    const asked = f.core.say(f.ctx(HUMAN), {
+      roomId: null,
+      projectId: f.transfer.id,
+      to: ["lead"],
+      text: "다음 주에 파일 미리보기 넣고 싶어",
+    });
+    expect(asked.to).toEqual([f.cabin]);
+    const event = lastOf(f.events, "job.message");
+    expect(f.core.eventConcernsAgent(event, f.cabin)).toBe(true);
+    const answer = f.tool("say").run(f.core, as(f.cabin), {
+      to: ["person"],
+      text: "새 일로 열게요.",
+      opens_room_from: asked.id,
+    }) as { opensFrom: string | null; roomId: string | null };
+    expect(answer.roomId).toBeNull();
+    expect(answer.opensFrom).toBe(asked.id);
+    // [새 일로 열기] carries the person's words over unchanged.
+    const opened = f.core.openRoom(f.ctx(HUMAN), {
+      projectId: f.transfer.id,
+      verbatim: "ignored",
+      fromTalkId: asked.id,
+    });
+    expect(f.core.getRoomView(HUMAN, opened.id).goal.verbatim).toBe(
+      "다음 주에 파일 미리보기 넣고 싶어",
+    );
+  });
+
+  it("keeps the orchestrator out of rooms' work (12-08: castle wrote ansible itself)", () => {
+    const f = fixture();
+    const { room } = f.open("coturn 붙이기");
+    // It does not join rooms or share documents in them.
+    expectCode(
+      () =>
+        f.core.shareRoomDocument(f.ctx(as(f.cabin)), {
+          roomId: room.id,
+          path: "docs/plans/x.md",
+          title: "x",
+        }),
+      "AGENT_SCOPE_DENIED",
+    );
+    // It runs read-only: Claude denies its write tools, Codex is read-only and never asks.
+    const settings = roleSettings("project-orchestrator", { hooks: {} }) as {
+      permissions: { deny: string[] };
+    };
+    expect(settings.permissions.deny).toEqual(
+      expect.arrayContaining(["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"]),
+    );
+    expect(roleSettings("worker", { hooks: {} })).toEqual({ hooks: {} });
+    const args = roleCodexArguments("project-orchestrator", [
+      "--sandbox",
+      "workspace-write",
+      "--ask-for-approval",
+      "on-request",
+    ]);
+    expect(args).toEqual(["--sandbox", "read-only", "--ask-for-approval", "never"]);
+    expect(roleCodexArguments("worker", ["--sandbox", "workspace-write"])).toEqual([
+      "--sandbox",
+      "workspace-write",
+    ]);
+    // Never asking would refuse every Naru tool call (real Codex, 2026-12-09): Naru's are approved.
+    const server = { command: "node", args: ["mcp.js"] };
+    expect(roleMcpServer("project-orchestrator", server)).toEqual({
+      ...server,
+      default_tools_approval_mode: "approve",
+    });
+    expect(roleMcpServer("worker", server)).toEqual(server);
+  });
+
+  it("refuses the old job tool in a room and points to `say`", () => {
+    const f = fixture();
+    const { room, worker } = f.open("coturn 붙이기");
+    expectCode(
+      () => f.core.postJobMessage(f.ctx(as(worker)), { goalId: room.id, text: "다 했어요" }),
+      "AGENT_INVALID_STATE",
+    );
+  });
+});
+
+describe("workers in a room (AP-D089, AP-D091)", () => {
+  it("lets a room's worker call workers up to the limit, then asks the person", () => {
+    const f = fixture();
+    const { room, worker } = f.open("파일 미리보기");
+    for (let count = 1; count < ROOM_LIMITS.workers; count += 1) {
+      f.idle(
+        f.core.callRoomAgent(f.ctx(as(worker)), {
+          projectId: f.transfer.id,
+          role: "worker",
+          runtime: "claude",
+        }).id,
+      );
+    }
+    // A reviewer does not count.
+    f.core.callRoomAgent(f.ctx(as(worker)), {
+      projectId: f.transfer.id,
+      role: "reviewer",
+      runtime: "claude",
+    });
+    expectCode(
+      () =>
+        f.core.callRoomAgent(f.ctx(as(worker)), {
+          projectId: f.transfer.id,
+          role: "worker",
+          runtime: "claude",
+          why: "PDF 썸네일을 따로 맡길게요",
+        }),
+      "AGENT_INVALID_STATE",
+    );
+    const asked = f.core.getRoomView(HUMAN, room.id).room.limitAsk;
+    expect(asked?.by).toBe(worker);
+    expect(asked?.why).toBe("PDF 썸네일을 따로 맡길게요");
+    const answer = f.core.answerWorkerLimit(f.ctx(HUMAN), { roomId: room.id, allow: true });
+    expect(answer.workerLimit).toBe(ROOM_LIMITS.workers + 1);
+    expect(answer.limitAsk).toBeNull();
+    const woke = lastOf(f.events, "job.message");
+    expect(f.core.eventConcernsAgent(woke, worker)).toBe(true);
+    f.core.callRoomAgent(f.ctx(as(worker)), {
+      projectId: f.transfer.id,
+      role: "worker",
+      runtime: "claude",
+    });
+  });
+
+  it("gives a room's worker what only orchestrators had, and only in its room", () => {
+    const f = fixture();
+    const { room, worker } = f.open("쿠키 정리");
+    const task = f.core.createTask(f.ctx(as(worker)), {
+      projectId: f.transfer.id,
+      title: "쿠키 정리",
+      purpose: "",
+      completionCriteria: [],
+      originInstructionId: room.id,
+    });
+    expect(task.assigneeAgentSessionId).toBe(worker);
+    expect(f.core.authorizeWorktree(as(worker), task.id).id).toBe(task.id);
+    // A worker outside rooms still cannot.
+    const plain = f.register(f.transfer.id, "worker");
+    expectCode(() => f.core.authorizeWorktree(as(plain), task.id), "AGENT_ROLE_DENIED");
+  });
+});
+
+describe("merging a room's task (AP-D090)", () => {
+  function merging() {
+    const f = fixture();
+    const { room, worker } = f.open("쿠키 정리");
+    const task = f.core.createTask(f.ctx(as(worker)), {
+      projectId: f.transfer.id,
+      title: "쿠키 정리",
+      purpose: "",
+      completionCriteria: [],
+      originInstructionId: room.id,
+    });
+    f.core.recordWorktree(f.ctx(as(worker)), {
+      taskId: task.id,
+      worktreeProjectId: f.repository.createProject(
+        "/tmp/naru-rooms-transfer-cookie",
+        "transfer · cookie",
+      ).id,
+      branch: "naru/cookie-1234abcd",
+    });
+    const reviewer = f.core.callRoomAgent(f.ctx(as(worker)), {
+      projectId: f.transfer.id,
+      role: "reviewer",
+      runtime: "claude",
+      taskId: task.id,
+    }).id;
+    f.idle(reviewer);
+    for (const kind of ["correctness", "intent"] as const) {
+      f.core.submitReview(f.ctx(as(reviewer)), {
+        taskId: task.id,
+        kind,
+        verdict: "pass",
+        findings: "ok",
+      });
+    }
+    return { ...f, room, worker, task };
+  }
+
+  it("needs the person's approval and the orchestrator's OK for the commit asked", () => {
+    const f = merging();
+    expect(f.core.mergeGate(HUMAN, f.task.id).reasons).toEqual(["no-merge-request"]);
+    const request = f.core.requestMerge(f.ctx(as(f.worker)), {
+      taskId: f.task.id,
+      note: "쿠키 만료 30일",
+      headCommit: "abc1234def5678",
+    });
+    expect(f.core.mergeGate(HUMAN, f.task.id).reasons).toEqual([
+      "missing-person-approval",
+      "missing-lead-ok",
+    ]);
+    // The ask wakes the orchestrator at once.
+    expect(f.core.eventConcernsAgent(lastOf(f.events, "job.message"), f.cabin)).toBe(true);
+    f.core.answerMerge(f.ctx(HUMAN), { requestId: request.id, as: "person", approve: true });
+    expect(f.core.eventConcernsAgent(lastOf(f.events, "job.message"), f.worker)).toBe(true);
+    // Another project's orchestrator cannot answer; this project's does, with the tool.
+    expectCode(
+      () =>
+        f.core.answerMerge(f.ctx(as(f.castle)), {
+          requestId: request.id,
+          as: "lead",
+          approve: true,
+        }),
+      "AGENT_ROLE_DENIED",
+    );
+    f.tool("answer_merge").run(f.core, as(f.cabin), { request_id: request.id, ok: true });
+    expect(f.core.mergeGate(HUMAN, f.task.id)).toEqual({ open: true, reasons: [] });
+    expect(f.core.authorizeMerge(as(f.worker), f.task.id).branch).toBe("naru/cookie-1234abcd");
+    // Only the approved commit merges; a new commit needs a new ask.
+    expectCode(() => f.core.assertMergeHead(f.task.id, "fff0000"), "AGENT_INVALID_STATE");
+    f.core.assertMergeHead(f.task.id, "abc1234def5678");
+    f.core.recordMerge(f.ctx(as(f.worker)), {
+      taskId: f.task.id,
+      commit: "0123456789ab",
+      summary: "merged",
+    });
+    const view = f.core.getRoomView(HUMAN, f.room.id);
+    expect(view.mergeRequests.at(-1)?.status).toBe("merged");
+    expect(view.tasks[0]?.task.status).toBe("done");
+  });
+
+  it("lets the person answer for an orchestrator that is down, and a decline keeps it closed", () => {
+    const f = merging();
+    const request = f.core.requestMerge(f.ctx(as(f.worker)), {
+      taskId: f.task.id,
+      note: "쿠키",
+      headCommit: "abc1234",
+    });
+    f.core.answerMerge(f.ctx(HUMAN), { requestId: request.id, as: "lead", approve: true });
+    f.core.answerMerge(f.ctx(HUMAN), { requestId: request.id, as: "person", approve: false });
+    expect(f.core.mergeGate(HUMAN, f.task.id).reasons).toEqual(["person-declined"]);
+    // Asking again replaces the ask.
+    f.core.requestMerge(f.ctx(as(f.worker)), {
+      taskId: f.task.id,
+      note: "고쳤어요",
+      headCommit: "beef123",
+    });
+    expect(f.core.mergeGate(HUMAN, f.task.id).reasons).toEqual([
+      "missing-person-approval",
+      "missing-lead-ok",
+    ]);
+  });
+});
+
+describe("stopping (AP-D091)", () => {
+  it("stops a whole room, and the person's next words lift it", () => {
+    const f = fixture();
+    const { room, worker } = f.open("coturn 붙이기");
+    const flint = f.core.callRoomAgent(f.ctx(as(worker)), {
+      projectId: f.production.id,
+      role: "worker",
+      runtime: "claude",
+    }).id;
+    f.idle(flint);
+    const result = f.core.stopRoom(f.ctx(HUMAN), { roomId: room.id });
+    expect([...result.agentSessionIds].sort()).toEqual([worker, flint].sort());
+    expect(f.core.getRoomView(HUMAN, room.id).room.stoppedAt).not.toBeNull();
+    const name = f.core.getAgentSession(SYSTEM, worker).nameWord!;
+    f.core.say(f.ctx(HUMAN), { roomId: room.id, to: [name], text: "다시 해 보자" });
+    expect(f.core.getRoomView(HUMAN, room.id).room.stoppedAt).toBeNull();
+  });
+
+  it("stops a whole project, its orchestrator too", () => {
+    const f = fixture();
+    const { worker } = f.open("coturn 붙이기");
+    const result = f.core.stopProject(f.ctx(HUMAN), { projectId: f.transfer.id });
+    expect([...result.agentSessionIds].sort()).toEqual([f.cabin, worker].sort());
+  });
+});
+
+describe("the orchestrator's wakeups (AP-D091)", () => {
+  it("hears rooms' goings-on in batches and what is for it at once", async () => {
+    const f = fixture();
+    const clock = { value: 10_000_000 };
+    const timers: (() => void)[] = [];
+    const batches: WakeupBatch[] = [];
+    const wakeups = new OrchestratorWakeups(
+      f.core,
+      {
+        deliver: (batch) => {
+          batches.push(batch);
+          return Promise.resolve();
+        },
+      },
+      {
+        now: () => clock.value,
+        watchIntervalMs: 90_000,
+        setTimer: (callback) => {
+          timers.push(callback);
+          return { cancel: () => undefined };
+        },
+      },
+    );
+    cleanups.push(() => wakeups.close());
+    const settle = async () => {
+      for (let round = 0; round < 5; round += 1) {
+        await flush();
+        clock.value += 10_000;
+        wakeups.turnCompleted(f.cabin);
+      }
+      await flush();
+    };
+    wakeups.register(f.cabin);
+    await settle();
+    const start = batches.length;
+
+    // A room opening is watched; the first such batch goes.
+    const { room, worker } = f.open("쿠키 정리");
+    await flush();
+    expect(batches.length).toBe(start + 1);
+    expect(batches.at(-1)!.events.map((event) => event.type)).toEqual(["instruction.created"]);
+    clock.value += 10_000;
+    wakeups.turnCompleted(f.cabin);
+    await flush();
+
+    // Within 90 seconds of that turn, the room's goings-on wait for a timer.
+    f.core.say(f.ctx(as(worker)), { roomId: room.id, to: ["person"], text: "계획이에요" });
+    await flush();
+    expect(batches.length).toBe(start + 1);
+    expect(timers.length).toBeGreaterThan(0);
+
+    // Words for it come at once, with what waited.
+    const name = f.core.getAgentSession(SYSTEM, f.cabin).nameWord!;
+    f.core.say(f.ctx(as(worker)), { roomId: room.id, to: [name], text: "합쳐도 될까요?" });
+    await flush();
+    expect(batches.length).toBe(start + 2);
+    const last = batches.at(-1)!;
+    // The worker joining, its words to the person, and its words to the orchestrator.
+    expect(last.events.filter((event) => event.type === "job.message")).toHaveLength(3);
+    const text = wakeupText(last, f.core.roomWakeLines(SYSTEM, f.cabin, last.events));
+    expect(text).toContain("합쳐도 될까요?");
+    expect(text).not.toContain("계획이에요");
+
+    // After the interval, watched words go on their own.
+    clock.value += 10_000;
+    wakeups.turnCompleted(f.cabin);
+    await flush();
+    f.core.say(f.ctx(as(worker)), { roomId: room.id, to: ["person"], text: "만들었어요" });
+    await flush();
+    expect(batches.length).toBe(start + 2);
+    clock.value += 90_000;
+    for (const timer of timers.splice(0)) timer();
+    await flush();
+    expect(batches.length).toBe(start + 3);
+  });
+});
+
+describe("a room's changes", () => {
+  it("reads git's numstat, binary files without counts", () => {
+    expect(parseNumstat("6\t2\tconfig/turn.ts\n-\t-\tlogo.png\n\n")).toEqual([
+      { path: "config/turn.ts", added: 6, removed: 2 },
+      { path: "logo.png", added: null, removed: null },
+    ]);
+  });
+});
+
+describe("the person's words wait for a busy worker (AP-D095)", () => {
+  // 2026-12-09: pearl was 6 minutes into a turn when the person asked about Go연세; its next line
+  // was still the earlier work, read as an off-topic answer. The words waited, unseen.
+  it("shows them waiting until a turn carries them, after what the worker said meanwhile", async () => {
+    const f = fixture();
+    const { room, worker } = f.open("원곡 조사 더 해봐");
+    let busy = true;
+    const timers: (() => void)[] = [];
+    const delivered: WakeupBatch[] = [];
+    const wakeups = new OrchestratorWakeups(
+      f.core,
+      {
+        deliver: (batch) => {
+          delivered.push(batch);
+          return Promise.resolve();
+        },
+        ready: () => !busy,
+      },
+      {
+        setTimer: (callback) => {
+          timers.push(callback);
+          return { cancel: () => undefined };
+        },
+      },
+    );
+    cleanups.push(() => wakeups.close());
+    wakeups.register(worker);
+    await flush();
+
+    const asked = f.core.say(f.ctx(HUMAN), {
+      roomId: room.id,
+      to: [worker],
+      text: "Go연세랑도 연결되겠다",
+    });
+    const meanwhile = f.core.say(f.ctx(as(worker)), {
+      roomId: room.id,
+      to: ["person"],
+      text: "음원을 대조하는 중이에요",
+    });
+    const waiting = f.core.getRoomView(HUMAN, room.id).talk;
+    expect(waiting.find((talk) => talk.id === asked.id)?.receipts).toEqual([
+      { agentSessionId: worker, deliveredAt: null },
+    ]);
+    // An agent's words carry no receipts.
+    expect(waiting.find((talk) => talk.id === meanwhile.id)?.receipts).toBeUndefined();
+    expect(delivered).toEqual([]);
+
+    // The running turn ends; the next one carries the person's words.
+    busy = false;
+    for (const run of timers.splice(0)) run();
+    await flush();
+    expect(delivered.length).toBeGreaterThan(0);
+    const taken = f.core.getRoomView(HUMAN, room.id).talk.find((talk) => talk.id === asked.id)
+      ?.receipts?.[0];
+    expect(taken?.agentSessionId).toBe(worker);
+    expect(taken?.deliveredAt).not.toBeNull();
+    expect(taken!.deliveredAt! > meanwhile.createdAt).toBe(true);
+
+    // Words for everyone wait for each member; the place's words for its orchestrator.
+    const all = f.core.say(f.ctx(HUMAN), { roomId: room.id, to: ["all"], text: "다들 잠깐" });
+    expect(
+      f.core.getRoomView(HUMAN, room.id).talk.find((talk) => talk.id === all.id)?.receipts,
+    ).toEqual([{ agentSessionId: worker, deliveredAt: null }]);
+    const place = f.core.say(f.ctx(HUMAN), {
+      roomId: null,
+      projectId: f.transfer.id,
+      to: ["lead"],
+      text: "지금 어디까지 왔어?",
+    });
+    expect(
+      f.core.getProjectPlace(HUMAN, f.transfer.id).talk.find((talk) => talk.id === place.id)
+        ?.receipts,
+    ).toEqual([{ agentSessionId: f.cabin, deliveredAt: null }]);
+  });
+});
+
+async function flush(): Promise<void> {
+  for (let index = 0; index < 5; index += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}

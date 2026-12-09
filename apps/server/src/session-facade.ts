@@ -79,6 +79,7 @@ export interface NaruSessionFacade {
   restart(paneId: string): SessionOperation;
   startNewCodex(paneId: string): SessionOperation;
   startNewClaude(paneId: string): SessionOperation;
+  startNewAntigravity(paneId: string): SessionOperation;
   stop(paneId: string): SessionOperation;
   /** Stop the runtime and forget its durable identity before the Pane row is deleted. */
   remove(paneId: string): SessionOperation;

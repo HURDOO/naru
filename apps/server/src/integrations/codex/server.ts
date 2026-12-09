@@ -44,6 +44,7 @@ export class CodexIntegrationServer {
     private readonly options: {
       readonly socketPath?: string;
       readonly claudeIntegration?: NaruClaudeIntegrationPort;
+      readonly antigravityIntegration?: NaruClaudeIntegrationPort;
     } = {},
   ) {
     if (options.socketPath !== undefined) {
@@ -181,6 +182,35 @@ export class CodexIntegrationServer {
           parsed.data.event,
         ) === true
           ? { version: 1, ok: true, type: "claude-hook" }
+          : { version: 1, ok: false, code: "DENIED" };
+      }
+      if (parsed.data.type === "antigravity-launch") {
+        if (this.options.antigravityIntegration === undefined) {
+          return { version: 1, ok: false, code: "UNAVAILABLE" };
+        }
+        const plan = this.options.antigravityIntegration.launch(parsed.data.bootstrap);
+        // A managed Antigravity agent's runner channel (AP-D094), as for Claude's runner.
+        const environment =
+          plan.environment === undefined
+            ? undefined
+            : LaunchEnvironmentSchema.parse(plan.environment);
+        return {
+          version: 1,
+          ok: true,
+          type: "antigravity-launch",
+          plan: {
+            executable: plan.executable,
+            args: [...plan.args],
+            ...(environment === undefined ? {} : { environment }),
+          },
+        };
+      }
+      if (parsed.data.type === "antigravity-hook") {
+        return this.options.antigravityIntegration?.acceptHook(
+          parsed.data.bootstrap,
+          parsed.data.event,
+        ) === true
+          ? { version: 1, ok: true, type: "antigravity-hook" }
           : { version: 1, ok: false, code: "DENIED" };
       }
       if (parsed.data.type === "launch") {

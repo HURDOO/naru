@@ -28,6 +28,16 @@ import {
   type Workspace,
 } from "@naru/contracts";
 import type { AgentHistoryWindow } from "@naru/contracts/naru-agent/v1/history";
+import type {
+  MergeRequest,
+  ProjectPlaceView,
+  RoomChangesView,
+  RoomDocument,
+  RoomView,
+  StopResult,
+  Talk,
+} from "@naru/contracts/naru-agent/v1/room";
+import type { OpenPreviewResult } from "@naru/contracts/previews/v1";
 import {
   GatewayPreviewTicketResponseV1Schema,
   WORKSTATION_GATEWAY_PREVIEW_ENTER_PATH,
@@ -164,6 +174,11 @@ export interface JobConversation {
   readonly requests?: readonly Instruction[];
   /** Other projects' orchestrators that joined the job; naming one reaches it (AP-D077). */
   readonly joinedAgentSessionIds?: readonly string[];
+  /**
+   * The agents its work went to (AP-D085): assignees, agents started for its tasks, those given
+   * work in it by name and its reviewers. Absent before.
+   */
+  readonly memberAgentSessionIds?: readonly string[];
   /** Who the person's words go to now: the project's orchestrator. */
   readonly recipientAgentSessionIds: readonly string[];
   /** The agents named above, including cleaned-up ones. */
@@ -696,14 +711,26 @@ export class NaruApi {
     return this.#request<Pane>(`/api/panes/${paneId}/new-claude`, { method: "POST" }, true, true);
   }
 
+  startNewAntigravity(paneId: string): Promise<Pane> {
+    return this.#request<Pane>(
+      `/api/panes/${paneId}/new-antigravity`,
+      { method: "POST" },
+      true,
+      true,
+    );
+  }
+
   /** Whether this Naru can show a server on its computer inside the page (AP-D054). */
   browserPreviewAvailable(): boolean {
     return this.#browserPreview;
   }
 
-  /** Leases a preview slot for an address; calling it again for the same address renews it. */
-  openPreview(url: string): Promise<OpenPreviewResponse> {
-    return this.#request<OpenPreviewResponse>(
+  /**
+   * Leases a preview slot for an address; calling it again for the same address renews it. It
+   * also says when the server refuses every frame (AP-D085).
+   */
+  openPreview(url: string): Promise<OpenPreviewResult> {
+    return this.#request<OpenPreviewResult>(
       "/api/previews",
       { method: "POST", body: JSON.stringify({ url }) },
       true,
@@ -797,10 +824,14 @@ export class NaruApi {
     return this.#request<JobConversation>(`/api/agent/jobs/${goalId}/conversation`);
   }
 
-  /** The person writes in an open job's conversation; no new round starts (AP-D069). */
-  replyInJob(goalId: string, verbatim: string): Promise<Instruction> {
+  /**
+   * The person writes in an open job's conversation; no new round starts (AP-D069). `to` names
+   * the project whose 총괄 gets it: the job's own or another it asked (AP-D085).
+   */
+  replyInJob(goalId: string, verbatim: string, to?: string): Promise<Instruction> {
     return this.#agentWrite(`/api/agent/jobs/${goalId}/reply`, {
       verbatim,
+      ...(to === undefined ? {} : { to }),
       idempotencyKey: key(),
     });
   }
@@ -1098,6 +1129,97 @@ export class NaruApi {
 
   stopProcess(processId: string): Promise<SharedProcess> {
     return this.#agentWrite(`/api/agent/processes/${processId}/stop`, {});
+  }
+
+  // Rooms (AP-D087~D092) ------------------------------------------------------------------------
+
+  /** Open rooms and those completed in the last day, each with its last words. */
+  rooms(): Promise<{ rooms: RoomView[] }> {
+    return this.#request(`/api/agent/rooms`);
+  }
+
+  room(roomId: string): Promise<RoomView> {
+    return this.#request(`/api/agent/rooms/${roomId}`);
+  }
+
+  /**
+   * The person opens a room: their words and the project's worker (AP-D087), on the coding agent
+   * they pick or else the project's own (AP-D094).
+   */
+  openRoom(
+    projectId: string,
+    verbatim: string,
+    fromTalkId?: string,
+    runtime?: "claude" | "codex" | "antigravity",
+  ): Promise<RoomView> {
+    return this.#agentWrite(`/api/agent/rooms`, {
+      projectId,
+      verbatim,
+      ...(fromTalkId === undefined ? {} : { fromTalkId }),
+      ...(runtime === undefined ? {} : { runtime }),
+      idempotencyKey: key(),
+    });
+  }
+
+  /** Words in a room for whom the person chose (AP-D088). */
+  sayInRoom(roomId: string, to: readonly string[], text: string): Promise<Talk> {
+    return this.#agentWrite(`/api/agent/rooms/${roomId}/say`, {
+      to,
+      text,
+      idempotencyKey: key(),
+    });
+  }
+
+  projectPlace(projectId: string): Promise<ProjectPlaceView> {
+    return this.#request(`/api/agent/projects/${projectId}/place`);
+  }
+
+  /** The person asks a project's orchestrator about now (AP-D087). */
+  sayInPlace(projectId: string, text: string): Promise<Talk> {
+    return this.#agentWrite(`/api/agent/projects/${projectId}/say`, {
+      text,
+      idempotencyKey: key(),
+    });
+  }
+
+  stopRoom(roomId: string): Promise<StopResult> {
+    return this.#agentWrite(`/api/agent/rooms/${roomId}/stop`, { idempotencyKey: key() });
+  }
+
+  stopProject(projectId: string): Promise<StopResult> {
+    return this.#agentWrite(`/api/agent/projects/${projectId}/stop`, { idempotencyKey: key() });
+  }
+
+  /** The person's approval of a merge ask, or their answer for the orchestrator (AP-D090). */
+  answerMerge(requestId: string, as: "person" | "lead", approve: boolean): Promise<MergeRequest> {
+    return this.#agentWrite(`/api/agent/merge-requests/${requestId}/answer`, {
+      as,
+      approve,
+      idempotencyKey: key(),
+    });
+  }
+
+  answerWorkerLimit(roomId: string, allow: boolean): Promise<unknown> {
+    return this.#agentWrite(`/api/agent/rooms/${roomId}/worker-limit`, {
+      allow,
+      idempotencyKey: key(),
+    });
+  }
+
+  roomChanges(roomId: string): Promise<RoomChangesView> {
+    return this.#request(`/api/agent/rooms/${roomId}/changes`);
+  }
+
+  roomDiff(roomId: string, taskId: string, path: string): Promise<{ diff: string }> {
+    const query = new URLSearchParams({ taskId, path });
+    return this.#request(`/api/agent/rooms/${roomId}/diff?${query.toString()}`);
+  }
+
+  roomDocument(
+    roomId: string,
+    documentId: string,
+  ): Promise<{ document: RoomDocument; text: string }> {
+    return this.#request(`/api/agent/rooms/${roomId}/documents/${documentId}`);
   }
 
   #agentWrite<T>(path: string, body: unknown): Promise<T> {

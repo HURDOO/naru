@@ -26,7 +26,17 @@ describe("browser Pane migration (v27, AP-D054)", () => {
       runDatabaseMigrations(database);
       runDatabaseMigrations(database);
 
-      expect(database.prepare("SELECT * FROM panes ORDER BY id").all()).toEqual(panesBefore);
+      // Later migrations keep the rows; v36 only adds an empty Antigravity column.
+      expect(
+        database
+          .prepare("SELECT * FROM panes ORDER BY id")
+          .all()
+          .map((row) => {
+            const { antigravity_session_id: antigravity, ...rest } = row as Record<string, unknown>;
+            expect(antigravity).toBeNull();
+            return rest;
+          }),
+      ).toEqual(panesBefore);
       expect(database.prepare("SELECT * FROM pane_session_links").all()).toEqual(linksBefore);
       expect(linksBefore).toHaveLength(1);
       expect(

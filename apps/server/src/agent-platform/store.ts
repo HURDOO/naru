@@ -31,13 +31,17 @@ import {
 } from "@naru/contracts/naru-agent/v1";
 import { z } from "zod";
 import { pickAgentNameWord } from "./agent-names.js";
+import { AgentRoomStore } from "./room-store.js";
 
 /** SQL mapping for the v20 Agent Platform tables. Policy lives in AgentPlatformCore. */
 export class AgentPlatformStore {
   readonly #database: Database.Database;
+  /** Rooms (v35, AP-D087): the same database, so their writes join the same transactions. */
+  readonly rooms: AgentRoomStore;
 
   constructor(database: Database.Database) {
     this.#database = database;
+    this.rooms = new AgentRoomStore(database);
   }
 
   transaction<T>(work: () => T): T {
@@ -159,7 +163,13 @@ export class AgentPlatformStore {
                OR (i.scope_kind = 'task' AND i.task_id IN (
                  SELECT id FROM agent_tasks WHERE assignee_agent_session_id = @agentSessionId
                ))
-               OR (i.scope_kind = 'project' AND i.project_id = @projectId)
+               -- A room's goal is its workers', not the project orchestrator's (AP-D088).
+               OR (i.scope_kind = 'project' AND i.project_id = @projectId
+                 AND i.id NOT IN (SELECT goal_instruction_id FROM agent_rooms))
+               OR i.id IN (
+                 SELECT goal_instruction_id FROM agent_room_members
+                 WHERE agent_session_id = @agentSessionId
+               )
              )
              AND NOT EXISTS (
                SELECT 1 FROM agent_instructions AS later WHERE later.supersedes_id = i.id
@@ -1782,8 +1792,8 @@ export class AgentPlatformStore {
            work_project_id, project_id, port, command, path, process_id, commit_sha, started_at,
            stopped_at, updated_at
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (work_project_id) DO UPDATE SET command = excluded.command,
-           path = excluded.path, process_id = excluded.process_id,
+         ON CONFLICT (work_project_id) DO UPDATE SET port = excluded.port,
+           command = excluded.command, path = excluded.path, process_id = excluded.process_id,
            commit_sha = excluded.commit_sha, started_at = excluded.started_at,
            stopped_at = excluded.stopped_at, updated_at = excluded.updated_at`,
       )
@@ -2007,6 +2017,8 @@ export class AgentPlatformStore {
         `SELECT DISTINCT i.project_id FROM agent_instructions AS i
          WHERE i.author_kind = 'human' AND i.scope_kind = 'project' AND i.forgotten_at IS NULL
            AND i.created_at >= ?
+           -- A room's goal is its workers' to read, not an orchestrator's (AP-D088).
+           AND i.id NOT IN (SELECT goal_instruction_id FROM agent_rooms)
            AND NOT EXISTS (
              SELECT 1 FROM agent_instruction_receipts AS receipt
              JOIN agent_sessions AS reader ON reader.id = receipt.agent_session_id

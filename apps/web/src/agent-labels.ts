@@ -14,9 +14,21 @@ import type {
 /** Korean labels and tones for Agent Platform records (AP-T17). Unknown values stay generic. */
 
 export function agentTitle(agent: AgentSession): string {
-  const runtime =
-    agent.runtime === "codex" ? "Codex" : agent.runtime === "claude" ? "Claude" : "OpenCode";
-  return `${roleName(agent.role)} · ${runtime}`;
+  return `${roleName(agent.role)} · ${runtimeName(agent.runtime)}`;
+}
+
+/** The coding agent a session runs on, as the person knows it. */
+export function runtimeName(runtime: AgentSession["runtime"]): string {
+  switch (runtime) {
+    case "codex":
+      return "Codex";
+    case "claude":
+      return "Claude";
+    case "antigravity":
+      return "Antigravity";
+    case "opencode":
+      return "OpenCode";
+  }
 }
 
 export function roleName(role: AgentSession["role"]): string {
