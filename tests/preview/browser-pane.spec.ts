@@ -165,6 +165,43 @@ test("the address bar opens another server, keeps it, and refuses what is not lo
   await expect(previewFrame(page).locator("#label")).toBeVisible();
 });
 
+test("a tab keeps writing after another tab of the same browser opens Naru", async ({
+  page,
+  request,
+}) => {
+  const info = await harness(request);
+  await signIn(page, info);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${info.origin}/`);
+  await expect(previewFrame(page).locator("#label")).toBeVisible();
+
+  // Loading Naru reads the Gateway session, and that read rotates the session's one CSRF token.
+  const other = await page.context().newPage();
+  await other.goto(`${info.origin}/`);
+  await expect(previewFrame(other).locator("#label")).toBeVisible();
+  await other.close();
+
+  const writes: { readonly path: string; readonly status: number }[] = [];
+  page.on("response", (response) => {
+    if (response.request().method() !== "POST") return;
+    writes.push({ path: new URL(response.url()).pathname, status: response.status() });
+  });
+  // Opening the preview again writes twice: Naru's preview slot, then the Gateway entry ticket.
+  await page.locator(".browser-pane").getByRole("button", { name: "Browser 새로 고침" }).click();
+  await expect
+    .poll(() => writes.filter((write) => write.path === "/_gateway/preview/tickets"))
+    .toEqual([{ path: "/_gateway/preview/tickets", status: 200 }]);
+  // The first write still carried the old token; the Gateway refused it before Naru saw it.
+  expect(writes.slice(0, 2)).toEqual([
+    { path: "/api/previews", status: 403 },
+    { path: "/api/previews", status: 200 },
+  ]);
+  await expect(previewFrame(page).locator("#label")).toBeVisible();
+  await expect(page.locator(".browser-pane").getByText("요청을 처리하지 못했습니다")).toHaveCount(
+    0,
+  );
+});
+
 test("a preview origin lets nobody in without a ticket", async ({ page, request }) => {
   const info = await harness(request);
   await signIn(page, info);

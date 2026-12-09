@@ -303,6 +303,7 @@ export class ApiFailure extends Error {
 
 export class NaruApi {
   #csrfToken: string | undefined;
+  #gatewayCsrfRefresh: Promise<void> | undefined;
   #authMode: SessionResponse["authMode"] | undefined;
   #projectRoots: readonly string[] = [];
   #terminalRestoreProtocol: TerminalRestoreProtocol | undefined;
@@ -352,7 +353,17 @@ export class NaruApi {
   async session(): Promise<SessionResponse> {
     const session = await this.#request<SessionResponse>("/api/session");
     this.setSession(session);
-    if (session.authMode === "gateway-managed") {
+    if (session.authMode === "gateway-managed") await this.#refreshGatewayCsrf();
+    return session;
+  }
+
+  /**
+   * Every `GET /_gateway/session` rotates the one CSRF token of the browser's Gateway session, so
+   * opening any Gateway app in another tab leaves this tab's token stale. Concurrent callers share
+   * one read; a second read would rotate the token the first one just handed out.
+   */
+  #refreshGatewayCsrf(): Promise<void> {
+    this.#gatewayCsrfRefresh ??= (async () => {
       const gatewaySession = await this.#request<{
         csrfToken: unknown;
         session?: { browserOrigin?: unknown };
@@ -373,8 +384,10 @@ export class NaruApi {
         );
       }
       this.#csrfToken = gatewaySession.csrfToken;
-    }
-    return session;
+    })().finally(() => {
+      this.#gatewayCsrfRefresh = undefined;
+    });
+    return this.#gatewayCsrfRefresh;
   }
 
   async login(password: string): Promise<SessionResponse> {
@@ -1105,15 +1118,17 @@ export class NaruApi {
     init: RequestInit = {},
     csrf = false,
     controlSurface = false,
+    csrfRetried = false,
   ): Promise<T> {
     const headers = new Headers(init.headers);
     headers.set("Accept", "application/json");
     if (init.body !== undefined) headers.set("Content-Type", "application/json");
+    const sentCsrf = csrf ? this.#csrfToken : undefined;
     if (csrf) {
-      if (!this.#csrfToken) throw new ApiFailure("로그인이 필요합니다.", "AUTH_REQUIRED", 401);
+      if (!sentCsrf) throw new ApiFailure("로그인이 필요합니다.", "AUTH_REQUIRED", 401);
       headers.set(
         this.#authMode === "gateway-managed" ? WORKSTATION_GATEWAY_CSRF_HEADER : "x-csrf-token",
-        this.#csrfToken,
+        sentCsrf,
       );
     }
     if (controlSurface) {
@@ -1150,6 +1165,18 @@ export class NaruApi {
           this.#notifyAuthenticationRequired();
         }
         throw failure;
+      }
+      if (
+        csrf &&
+        !csrfRetried &&
+        response.status === 403 &&
+        this.#authMode === "gateway-managed" &&
+        gatewayFailureCode(errorBody) === "CSRF_DENIED"
+      ) {
+        // Another tab opened a Gateway app and rotated the session's CSRF token. The Gateway
+        // refused this request before forwarding it, so one retry cannot repeat a write.
+        if (this.#csrfToken === sentCsrf) await this.#refreshGatewayCsrf();
+        return this.#request<T>(path, init, csrf, controlSurface, true);
       }
       const gatewayAuthentication = gatewayAuthenticationRequired(errorBody);
       if (response.status === 401 && gatewayAuthentication !== null) {
@@ -1188,4 +1215,9 @@ function gatewayAuthenticationRequired(value: unknown): { readonly requestId: st
   return parsed.success && parsed.data.error.code === "AUTHENTICATION_REQUIRED"
     ? { requestId: parsed.data.requestId }
     : null;
+}
+
+function gatewayFailureCode(value: unknown): string | null {
+  const parsed = GatewayBrowserFailureResponseV1Schema.safeParse(value);
+  return parsed.success ? parsed.data.error.code : null;
 }

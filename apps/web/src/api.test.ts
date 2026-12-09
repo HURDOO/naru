@@ -303,6 +303,133 @@ describe("NaruApi authentication expiry", () => {
   });
 });
 
+describe("NaruApi Gateway CSRF rotated by another tab", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("reads a fresh Gateway CSRF once and retries the refused write", async () => {
+    stubPwaOrigin(PUBLIC_PWA_BUILD_FIXTURE_ORIGIN, "/naru");
+    const gateway = fakeGateway();
+    const api = new NaruApi();
+    await api.session();
+    gateway.openedInAnotherTab();
+
+    await expect(api.refreshProjectGroups()).resolves.toEqual([]);
+
+    expect(gateway.calls()).toEqual([
+      "GET /naru/api/session",
+      "GET /_gateway/session",
+      "POST /naru/api/project-groups/refresh csrf=gateway-csrf-1",
+      "GET /_gateway/session",
+      "POST /naru/api/project-groups/refresh csrf=gateway-csrf-3",
+    ]);
+  });
+
+  it("shares one Gateway session read between writes refused together", async () => {
+    stubPwaOrigin(PUBLIC_PWA_BUILD_FIXTURE_ORIGIN, "/naru");
+    const gateway = fakeGateway();
+    const api = new NaruApi();
+    await api.session();
+    gateway.openedInAnotherTab();
+
+    await expect(
+      Promise.all([api.refreshProjectGroups(), api.refreshProjectGroups()]),
+    ).resolves.toEqual([[], []]);
+
+    const calls = gateway.calls();
+    expect(calls.filter((call) => call === "GET /_gateway/session")).toHaveLength(2);
+    expect(calls.slice(-2)).toEqual([
+      "POST /naru/api/project-groups/refresh csrf=gateway-csrf-3",
+      "POST /naru/api/project-groups/refresh csrf=gateway-csrf-3",
+    ]);
+  });
+
+  it("retries a refused write only once", async () => {
+    stubPwaOrigin(PUBLIC_PWA_BUILD_FIXTURE_ORIGIN, "/naru");
+    const gateway = fakeGateway({ refuseEveryWrite: true });
+    const api = new NaruApi();
+    await api.session();
+
+    await expect(api.refreshProjectGroups()).rejects.toMatchObject({ status: 403 });
+    expect(gateway.calls().filter((call) => call.startsWith("POST "))).toHaveLength(2);
+  });
+
+  it("does not retry other Gateway refusals", async () => {
+    stubPwaOrigin(PUBLIC_PWA_BUILD_FIXTURE_ORIGIN, "/naru");
+    const gateway = fakeGateway({ writeRefusal: "ORIGIN_DENIED" });
+    const api = new NaruApi();
+    await api.session();
+
+    await expect(api.refreshProjectGroups()).rejects.toMatchObject({ status: 403 });
+    expect(gateway.calls().slice(2)).toEqual([
+      "POST /naru/api/project-groups/refresh csrf=gateway-csrf-1",
+    ]);
+  });
+});
+
+/** One browser's Gateway session: each `GET /_gateway/session` rotates its single CSRF token. */
+function fakeGateway(
+  options: { readonly refuseEveryWrite?: boolean; readonly writeRefusal?: "ORIGIN_DENIED" } = {},
+) {
+  let issued = 0;
+  let current = "";
+  const rotate = (): string => {
+    issued += 1;
+    current = `gateway-csrf-${issued}`;
+    return current;
+  };
+  const fetchMock = vi.fn((path: string, init: RequestInit = {}): Promise<Response> => {
+    if (path === "/naru/api/session") {
+      return Promise.resolve(
+        jsonResponse(200, {
+          authenticated: true,
+          authMode: "gateway-managed",
+          projectRoots: ["/srv/workstation/projects"],
+          capabilities: { terminalRestore: "staged-v1" },
+        }),
+      );
+    }
+    if (path === "/_gateway/session") {
+      return Promise.resolve(
+        jsonResponse(200, {
+          version: 1,
+          ok: true,
+          csrfToken: rotate(),
+          session: { browserOrigin: PUBLIC_PWA_BUILD_FIXTURE_ORIGIN },
+        }),
+      );
+    }
+    const sent = new Headers(init.headers).get("x-workstation-gateway-csrf");
+    const refusal =
+      options.writeRefusal ??
+      (options.refuseEveryWrite === true || sent !== current ? "CSRF_DENIED" : undefined);
+    if (refusal !== undefined) {
+      return Promise.resolve(
+        jsonResponse(403, {
+          version: 1,
+          ok: false,
+          error: { code: refusal, message: "Gateway refused the request." },
+          requestId: "gateway-request",
+        }),
+      );
+    }
+    return Promise.resolve(jsonResponse(200, []));
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return {
+    openedInAnotherTab: (): void => {
+      rotate();
+    },
+    calls: (): string[] =>
+      fetchMock.mock.calls.map(([path, init]) => {
+        const method = init?.method ?? "GET";
+        const csrf = new Headers(init?.headers).get("x-workstation-gateway-csrf");
+        return csrf === null ? `${method} ${path}` : `${method} ${path} csrf=${csrf}`;
+      }),
+  };
+}
+
 function request(fetchMock: ReturnType<typeof vi.fn>, index: number) {
   const call = fetchMock.mock.calls[index];
   if (!call) throw new Error(`Missing fetch call ${index}.`);
