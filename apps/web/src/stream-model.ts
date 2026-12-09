@@ -254,6 +254,46 @@ export interface TalkHeader {
   readonly mine: boolean;
 }
 
+/** Where the person's words stand in the room's order (AP-D095). */
+export interface TalkPlacement {
+  /** The moment they count from: when an agent first took them in, else when said. */
+  readonly at: string;
+  /** Agents still to take them in; while none did, the words wait at the end. */
+  readonly waitingFor: readonly string[];
+  /** No agent has taken them in yet: shown waiting, after everything said meanwhile. */
+  readonly waiting: boolean;
+}
+
+/**
+ * A busy agent takes the person's words with its next turn (AP-D011). Until one does, they wait at
+ * the end of the room; then they stand where they were taken in, so what the agent said meanwhile
+ * comes before them. Words without receipts (agents', older ones) stand where they were said.
+ * Agents cleaned up since are not waited for.
+ */
+export function talkPlacement(
+  talk: Talk,
+  gone: (agentSessionId: string) => boolean,
+): TalkPlacement {
+  const receipts = (talk.receipts ?? []).filter((receipt) => !gone(receipt.agentSessionId));
+  const taken = receipts
+    .map((receipt) => receipt.deliveredAt)
+    .filter((at): at is string => at !== null)
+    .sort();
+  const waitingFor = receipts
+    .filter((receipt) => receipt.deliveredAt === null)
+    .map((receipt) => receipt.agentSessionId);
+  const waiting = taken.length === 0 && waitingFor.length > 0;
+  return { at: taken[0] ?? talk.createdAt, waitingFor, waiting };
+}
+
+/**
+ * The order key of a line (compared with `localeCompare`, which sorts punctuation before digits):
+ * waiting words after every timestamp, in the order they were said.
+ */
+export function placementKey(placement: TalkPlacement, createdAt: string): string {
+  return placement.waiting ? `9999-${createdAt}` : placement.at;
+}
+
 export function talkHeader(talk: Talk, nameOf: (agentSessionId: string) => string): TalkHeader {
   const mine = talk.authorAgentSessionId === null;
   const to = talk.to

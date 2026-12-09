@@ -157,6 +157,51 @@ export class AgentRoomStore {
       );
   }
 
+  /** The person's words wait for these agents until a turn carries them (v38, AP-D095). */
+  insertTalkReceipts(talkId: string, agentSessionIds: readonly string[]): void {
+    const insert = this.#database.prepare(
+      `INSERT OR IGNORE INTO agent_talk_receipts (talk_id, agent_session_id, delivered_at)
+       VALUES (?, ?, NULL)`,
+    );
+    for (const id of new Set(agentSessionIds)) insert.run(talkId, id);
+  }
+
+  /** An accepted turn carried these words to the agent; the first time counts. */
+  markTalkDelivered(agentSessionId: string, talkIds: readonly string[], at: string): void {
+    if (talkIds.length === 0) return;
+    this.#database
+      .prepare(
+        `UPDATE agent_talk_receipts SET delivered_at = ?
+         WHERE agent_session_id = ? AND delivered_at IS NULL
+           AND talk_id IN (SELECT value FROM json_each(?))`,
+      )
+      .run(at, agentSessionId, JSON.stringify(talkIds));
+  }
+
+  /** The receipts of these words, by words; words without rows are absent. */
+  talkReceipts(
+    talkIds: readonly string[],
+  ): Map<string, { agentSessionId: string; deliveredAt: string | null }[]> {
+    const receipts = new Map<string, { agentSessionId: string; deliveredAt: string | null }[]>();
+    if (talkIds.length === 0) return receipts;
+    const rows = this.#database
+      .prepare(
+        `SELECT talk_id, agent_session_id, delivered_at FROM agent_talk_receipts
+         WHERE talk_id IN (SELECT value FROM json_each(?)) ORDER BY rowid`,
+      )
+      .all(JSON.stringify(talkIds)) as {
+      talk_id: string;
+      agent_session_id: string;
+      delivered_at: string | null;
+    }[];
+    for (const row of rows) {
+      const list = receipts.get(row.talk_id) ?? [];
+      list.push({ agentSessionId: row.agent_session_id, deliveredAt: row.delivered_at });
+      receipts.set(row.talk_id, list);
+    }
+    return receipts;
+  }
+
   getTalk(id: string): Talk | null {
     const row = this.#database.prepare("SELECT * FROM agent_talk WHERE id = ?").get(id) as
       TalkRow | undefined;

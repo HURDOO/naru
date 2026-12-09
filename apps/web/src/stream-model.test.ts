@@ -6,10 +6,12 @@ import {
   foldedRooms,
   handTag,
   noteText,
+  placementKey,
   roomName,
   roomTurn,
   stageSteps,
   talkHeader,
+  talkPlacement,
 } from "./stream-model";
 
 const BIRCH = "00000000-0000-4000-8000-00000000000b";
@@ -245,5 +247,63 @@ describe("the stream (AP-D092)", () => {
     expect(defaultRecipient(room())).toBe(BIRCH);
     expect(defaultRecipient(room({ talk: [talk(FLINT, ["person"], "필요해요", 54)] }))).toBe(FLINT);
     expect(defaultRecipient(room({ talk: [talk(CABIN, ["person"], "끼어듦", 51)] }))).toBe(BIRCH);
+  });
+});
+
+describe("the person's words wait for a busy agent (AP-D095)", () => {
+  const order = (lines: readonly Talk[], gone: (id: string) => boolean = () => false) =>
+    [...lines]
+      .map((each) => ({ each, key: placementKey(talkPlacement(each, gone), each.createdAt) }))
+      .sort((left, right) => left.key.localeCompare(right.key))
+      .map((line) => line.each.text);
+
+  it("waits at the end until taken in, then stands after what was said meanwhile", () => {
+    const progress = talk(BIRCH, ["person"], "TROS는 Radio 개사곡이에요", 1);
+    const asked = talk(null, [BIRCH], "Go연세랑도 연결되겠다", 2);
+    const meanwhile = talk(BIRCH, ["person"], "음원을 대조하는 중이에요", 3);
+    const waiting: Talk = { ...asked, receipts: [{ agentSessionId: BIRCH, deliveredAt: null }] };
+    expect(talkPlacement(waiting, () => false)).toMatchObject({
+      waiting: true,
+      waitingFor: [BIRCH],
+    });
+    expect(order([progress, waiting, meanwhile])).toEqual([
+      "TROS는 Radio 개사곡이에요",
+      "음원을 대조하는 중이에요",
+      "Go연세랑도 연결되겠다",
+    ]);
+
+    const taken: Talk = { ...asked, receipts: [{ agentSessionId: BIRCH, deliveredAt: at(4) }] };
+    const answer = talk(BIRCH, ["person"], "GO 연세의 원곡은 진군가예요", 5);
+    expect(talkPlacement(taken, () => false)).toMatchObject({ waiting: false, at: at(4) });
+    expect(order([progress, taken, meanwhile, answer])).toEqual([
+      "TROS는 Radio 개사곡이에요",
+      "음원을 대조하는 중이에요",
+      "Go연세랑도 연결되겠다",
+      "GO 연세의 원곡은 진군가예요",
+    ]);
+  });
+
+  it("stands where said without receipts, and does not wait for a cleaned-up agent", () => {
+    const old = talk(null, [BIRCH], "예전 말", 2);
+    expect(talkPlacement(old, () => false)).toEqual({
+      at: old.createdAt,
+      waitingFor: [],
+      waiting: false,
+    });
+    const toGone: Talk = { ...old, receipts: [{ agentSessionId: FLINT, deliveredAt: null }] };
+    expect(talkPlacement(toGone, (id) => id === FLINT).waiting).toBe(false);
+    // Two waited for, one took it: it stands where that one took it, the other still listed.
+    const both: Talk = {
+      ...old,
+      receipts: [
+        { agentSessionId: BIRCH, deliveredAt: at(6) },
+        { agentSessionId: FLINT, deliveredAt: null },
+      ],
+    };
+    expect(talkPlacement(both, () => false)).toEqual({
+      at: at(6),
+      waitingFor: [FLINT],
+      waiting: false,
+    });
   });
 });

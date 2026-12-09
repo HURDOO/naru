@@ -2,6 +2,27 @@ import type { DatabaseMigration } from "../database.js";
 import { pickAgentNameWord } from "./agent-names.js";
 
 /**
+ * v38 (AP-D095): when each agent took the person's words in. A busy agent takes them only with its
+ * next turn (AP-D011), so the room shows them as waiting until then and places them where they
+ * were taken. A row per recipient is written with the words (`delivered_at` empty) and filled when
+ * a turn carrying them is accepted. New table only; earlier words have no rows and stay as shown.
+ */
+export const AGENT_TALK_RECEIPTS_MIGRATION: DatabaseMigration = {
+  version: 38,
+  migrate(database) {
+    database.exec(`
+      CREATE TABLE agent_talk_receipts (
+        talk_id TEXT NOT NULL REFERENCES agent_talk(id) ON DELETE CASCADE,
+        agent_session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+        delivered_at TEXT,
+        PRIMARY KEY (talk_id, agent_session_id)
+      );
+      CREATE INDEX agent_talk_receipts_agent ON agent_talk_receipts(agent_session_id, delivered_at);
+    `);
+  },
+};
+
+/**
  * v35 (AP-D087~D091): rooms. A job the person opened with a button (`agent_rooms`), who is in it
  * (`agent_room_members`), every word in rooms and project places verbatim with whom it is for
  * (`agent_talk`), the documents workers shared there and the merges they asked for. New tables

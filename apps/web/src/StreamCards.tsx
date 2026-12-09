@@ -4,6 +4,7 @@ import { ROOM_LIMITS, type RoomView } from "@naru/contracts/naru-agent/v1/room";
 import { useAgentApp } from "./agent-context";
 import { autosize, submitOnEnter } from "./agent-dom";
 import type { InboxItem } from "./agent-model";
+import { useDraft } from "./draft-storage";
 import { oneLine } from "./next-model";
 import { useStream } from "./stream-context";
 import {
@@ -567,7 +568,7 @@ function CardActions({
 }): React.JSX.Element {
   const app = useAgentApp();
   const stream = useStream();
-  const [text, setText] = useState("");
+  const [text, setText] = useDraft(`card:${view.room.id}`);
   const [replying, setReplying] = useState(mode === "page");
   const run = (label: string, action: () => Promise<unknown>) =>
     stream.guard(() => {
@@ -847,7 +848,7 @@ function DraftSheet({
     drafts.findIndex((draft) => draft.recommended),
   );
   const [index, setIndex] = useState(start);
-  const [text, setText] = useState("");
+  const [text, setText] = useDraft(`request:${handoff.id}`);
   const rail = useRef<HTMLDivElement | null>(null);
   const dialog = useRef<HTMLDialogElement | null>(null);
   const speaker = turn.speaker === null ? undefined : app.agentById(turn.speaker);
@@ -1016,7 +1017,7 @@ const ROOM_RUNTIMES = [
 function NewRoom({ mode }: { readonly mode: "page" | "column" | "phone" }): React.JSX.Element {
   const app = useAgentApp();
   const stream = useStream();
-  const [text, setText] = useState("");
+  const [text, setText] = useDraft("new-room");
   const [busy, setBusy] = useState(false);
   const [runtime, setRuntime] = useState<"" | (typeof ROOM_RUNTIMES)[number]["value"]>("");
   const area = useRef<HTMLTextAreaElement | null>(null);

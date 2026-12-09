@@ -5785,7 +5785,7 @@ export class AgentPlatformCore {
         .map((id) => this.#store.getAgentSession(id))
         .filter((agent): agent is AgentSession => agent !== null),
       watcherAgentSessionIds: watchers,
-      talk,
+      talk: this.#withReceipts(talk),
       earlier,
       tasks: tasks.map((task) => ({
         task,
@@ -5797,6 +5797,26 @@ export class AgentPlatformCore {
       handoffs: this.#store.listJobHandoffs(room.id),
       exchanges: this.#store.rooms.countExchanges(room.id),
     };
+  }
+
+  /** The person's words with when each agent took them in (AP-D095); for the person's views. */
+  #withReceipts(talk: readonly Talk[]): Talk[] {
+    const receipts = this.#store.rooms.talkReceipts(
+      talk.filter((each) => each.authorAgentSessionId === null).map((each) => each.id),
+    );
+    return talk.map((each) => {
+      const own = receipts.get(each.id);
+      return own === undefined ? each : { ...each, receipts: own };
+    });
+  }
+
+  /** An accepted turn carried the person's words to this agent (AP-D095). */
+  recordTalkDeliveries(
+    actor: Actor,
+    input: { readonly agentSessionId: string; readonly talkIds: readonly string[] },
+  ): void {
+    this.#requireSystem(actor);
+    this.#store.rooms.markTalkDelivered(input.agentSessionId, input.talkIds, this.#timestamp());
   }
 
   /** Open rooms (and those completed in the last day) for the stream, each with its last words. */
@@ -5825,7 +5845,7 @@ export class AgentPlatformCore {
     return {
       projectId,
       lead,
-      talk: this.#store.rooms.listPlaceTalk(projectId, 100),
+      talk: this.#withReceipts(this.#store.rooms.listPlaceTalk(projectId, 100)),
       rooms: rooms.map((room) => ({
         id: room.id,
         projectId: room.projectId,
@@ -6029,6 +6049,19 @@ export class AgentPlatformCore {
       createdAt: this.#timestamp(),
     };
     this.#store.rooms.insertTalk(talk);
+    // The person's words wait for each agent they are for until a turn carries them (AP-D095).
+    if (input.author === null && input.kind === "say") {
+      const named = input.to.includes(TALK_ALL)
+        ? input.room === null
+          ? []
+          : this.#store.rooms.listMembers(input.room.id).map((member) => member.agentSessionId)
+        : input.to.filter((id) => id !== TALK_PERSON);
+      const recipients = named.filter((id) => {
+        const recipient = this.#store.getAgentSession(id);
+        return recipient !== null && !recipient.retiredAt && !recipient.native;
+      });
+      this.#store.rooms.insertTalkReceipts(talk.id, recipients);
+    }
     // Agents read only their own project's events, so a room with another project's worker leaves
     // the event in both; each project's orchestrator watches its own copy.
     const projects = new Set([input.projectId]);

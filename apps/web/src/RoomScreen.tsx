@@ -7,6 +7,7 @@ import { autosize, submitOnEnter, useMedia } from "./agent-dom";
 import { ChatMarkdown } from "./agent-ui";
 import { DraftStrip } from "./DraftStrip";
 import { SafeMarkdown } from "./document-markdown";
+import { useDraft } from "./draft-storage";
 import { EndJob } from "./NextEnd";
 import { useNextScreen } from "./next-context";
 import { foldText, liveActivity, oneLine } from "./next-model";
@@ -19,8 +20,10 @@ import {
   noteText,
   projectTile,
   roomName,
+  placementKey,
   stageSteps,
   talkHeader,
+  talkPlacement,
   clock,
   workRows,
 } from "./stream-model";
@@ -391,7 +394,13 @@ function Stage({ view }: { readonly view: RoomView }): React.JSX.Element {
 }
 
 type Line =
-  | { readonly kind: "talk"; readonly at: string; readonly talk: Talk }
+  | {
+      readonly kind: "talk";
+      readonly at: string;
+      readonly talk: Talk;
+      /** The person's words no agent took in yet: whom they wait for (AP-D095). */
+      readonly waitingFor: readonly string[];
+    }
   | {
       readonly kind: "work";
       readonly at: string;
@@ -412,11 +421,17 @@ function RoomTalk({
   const stream = useStream();
   const nameOf = (id: string) => app.agentById(id)?.nameWord ?? "에이전트";
   const lines = useMemo<Line[]>(() => {
-    const talk: Line[] = view.talk.map((each) => ({
-      kind: "talk",
-      at: each.createdAt,
-      talk: each,
-    }));
+    // The person's words stand where an agent took them in; until then they wait at the end.
+    const gone = (id: string) => app.agentById(id)?.retiredAt != null;
+    const talk: Line[] = view.talk.map((each) => {
+      const placement = talkPlacement(each, gone);
+      return {
+        kind: "talk",
+        at: placementKey(placement, each.createdAt),
+        talk: each,
+        waitingFor: placement.waiting ? placement.waitingFor : [],
+      };
+    });
     const work: Line[] = workRows(
       view,
       app.events,
@@ -473,7 +488,13 @@ function RoomTalk({
               <span className="d-time">{clock(line.at)}</span>
             </div>
           ) : (
-            <TalkLine key={line.talk.id} talk={line.talk} view={view} nameOf={nameOf} />
+            <TalkLine
+              key={line.talk.id}
+              talk={line.talk}
+              view={view}
+              nameOf={nameOf}
+              waitingFor={line.waitingFor}
+            />
           ),
         )}
         {openRequests.map((handoff) => {
@@ -623,10 +644,12 @@ function TalkLine({
   talk,
   view,
   nameOf,
+  waitingFor = [],
 }: {
   readonly talk: Talk;
   readonly view: RoomView;
   readonly nameOf: (id: string) => string;
+  readonly waitingFor?: readonly string[];
 }): React.JSX.Element {
   const app = useAgentApp();
   const [open, setOpen] = useState(false);
@@ -666,6 +689,22 @@ function TalkLine({
   }
   const header = talkHeader(talk, nameOf);
   if (header.mine) {
+    if (waitingFor.length > 0) {
+      // Not taken in yet (AP-D095): a busy agent reads it when its running turn ends.
+      const names = waitingFor.map(nameOf).join(", ");
+      const busy = waitingFor.some((id) => app.agentById(id)?.status === "active");
+      return (
+        <div className="d-mine" data-waiting="true">
+          <div className="d-wait-stack">
+            <div className="d-bub">{talk.text}</div>
+            <span className="d-wait">
+              {busy ? `${names}에게는 하던 일을 마치면 전해져요` : `${names}에게 전하는 중이에요`} ·{" "}
+              {clock(talk.createdAt)}
+            </span>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="d-mine">
         <span className="d-time">
@@ -733,7 +772,7 @@ function RequestAnswer({
 }): React.JSX.Element {
   const app = useAgentApp();
   const stream = useStream();
-  const [text, setText] = useState("");
+  const [text, setText] = useDraft(`request:${handoffId}`);
   const answer = (decision: string, chosen: string | null) =>
     stream.guard(() => {
       void app
@@ -800,7 +839,7 @@ function RoomComposer({
     .filter((agent): agent is AgentSession => agent !== undefined && !agent.retiredAt);
   const [chosen, setChosen] = useState<string | null>(null);
   const to = chosen ?? defaultRecipient(view) ?? "all";
-  const [text, setText] = useState("");
+  const [text, setText] = useDraft(`room:${view.room.id}`);
   const [busy, setBusy] = useState(false);
   const area = useRef<HTMLTextAreaElement | null>(null);
   const toName = to === "all" ? "모두" : (app.agentById(to)?.nameWord ?? "작업자");

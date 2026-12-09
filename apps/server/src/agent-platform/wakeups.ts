@@ -269,7 +269,15 @@ export class OrchestratorWakeups {
     const instructionIds = of("instruction.created");
     // The person's answers to its own requests (AP-D074).
     const handoffIds = of("handoff.resolved");
+    // Words in rooms and places this turn carries: the person's stop waiting for it (AP-D095).
+    const talkIds = events
+      .filter((event) => event.type === "job.message")
+      .map((event) => event.data.talk)
+      .filter((talk): talk is string => typeof talk === "string");
     try {
+      if (talkIds.length > 0) {
+        this.#core.recordTalkDeliveries({ kind: "system" }, { agentSessionId, talkIds });
+      }
       if (instructionIds.length > 0) {
         this.#core.recordInstructionDeliveries(
           { kind: "system" },

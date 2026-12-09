@@ -56,6 +56,17 @@ export interface Talk {
   /** For an orchestrator's suggestion: the person's words a new room may start with. */
   readonly opensFrom: string | null;
   readonly createdAt: string;
+  /**
+   * The person's words, in the person's views only: when each agent they are for took them in. A
+   * busy agent takes them with its next turn (AP-D011), so until then they wait (`deliveredAt`
+   * null). Absent for agents' words and for words from before v38 (AP-D095).
+   */
+  readonly receipts?: readonly TalkReceipt[];
+}
+
+export interface TalkReceipt {
+  readonly agentSessionId: string;
+  readonly deliveredAt: string | null;
 }
 
 export const RoomStageSchema = z.enum(["talk", "doc", "build"]);

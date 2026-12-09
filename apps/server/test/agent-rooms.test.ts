@@ -635,6 +635,82 @@ describe("a room's changes", () => {
   });
 });
 
+describe("the person's words wait for a busy worker (AP-D095)", () => {
+  // 2026-12-09: pearl was 6 minutes into a turn when the person asked about Go연세; its next line
+  // was still the earlier work, read as an off-topic answer. The words waited, unseen.
+  it("shows them waiting until a turn carries them, after what the worker said meanwhile", async () => {
+    const f = fixture();
+    const { room, worker } = f.open("원곡 조사 더 해봐");
+    let busy = true;
+    const timers: (() => void)[] = [];
+    const delivered: WakeupBatch[] = [];
+    const wakeups = new OrchestratorWakeups(
+      f.core,
+      {
+        deliver: (batch) => {
+          delivered.push(batch);
+          return Promise.resolve();
+        },
+        ready: () => !busy,
+      },
+      {
+        setTimer: (callback) => {
+          timers.push(callback);
+          return { cancel: () => undefined };
+        },
+      },
+    );
+    cleanups.push(() => wakeups.close());
+    wakeups.register(worker);
+    await flush();
+
+    const asked = f.core.say(f.ctx(HUMAN), {
+      roomId: room.id,
+      to: [worker],
+      text: "Go연세랑도 연결되겠다",
+    });
+    const meanwhile = f.core.say(f.ctx(as(worker)), {
+      roomId: room.id,
+      to: ["person"],
+      text: "음원을 대조하는 중이에요",
+    });
+    const waiting = f.core.getRoomView(HUMAN, room.id).talk;
+    expect(waiting.find((talk) => talk.id === asked.id)?.receipts).toEqual([
+      { agentSessionId: worker, deliveredAt: null },
+    ]);
+    // An agent's words carry no receipts.
+    expect(waiting.find((talk) => talk.id === meanwhile.id)?.receipts).toBeUndefined();
+    expect(delivered).toEqual([]);
+
+    // The running turn ends; the next one carries the person's words.
+    busy = false;
+    for (const run of timers.splice(0)) run();
+    await flush();
+    expect(delivered.length).toBeGreaterThan(0);
+    const taken = f.core.getRoomView(HUMAN, room.id).talk.find((talk) => talk.id === asked.id)
+      ?.receipts?.[0];
+    expect(taken?.agentSessionId).toBe(worker);
+    expect(taken?.deliveredAt).not.toBeNull();
+    expect(taken!.deliveredAt! > meanwhile.createdAt).toBe(true);
+
+    // Words for everyone wait for each member; the place's words for its orchestrator.
+    const all = f.core.say(f.ctx(HUMAN), { roomId: room.id, to: ["all"], text: "다들 잠깐" });
+    expect(
+      f.core.getRoomView(HUMAN, room.id).talk.find((talk) => talk.id === all.id)?.receipts,
+    ).toEqual([{ agentSessionId: worker, deliveredAt: null }]);
+    const place = f.core.say(f.ctx(HUMAN), {
+      roomId: null,
+      projectId: f.transfer.id,
+      to: ["lead"],
+      text: "지금 어디까지 왔어?",
+    });
+    expect(
+      f.core.getProjectPlace(HUMAN, f.transfer.id).talk.find((talk) => talk.id === place.id)
+        ?.receipts,
+    ).toEqual([{ agentSessionId: f.cabin, deliveredAt: null }]);
+  });
+});
+
 async function flush(): Promise<void> {
   for (let index = 0; index < 5; index += 1) {
     await new Promise((resolve) => setImmediate(resolve));

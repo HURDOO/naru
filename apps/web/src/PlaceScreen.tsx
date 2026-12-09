@@ -3,8 +3,9 @@ import type { ProjectPlaceView, Talk } from "@naru/contracts/naru-agent/v1/room"
 import { useAgentApp } from "./agent-context";
 import { autosize, submitOnEnter } from "./agent-dom";
 import { ChatMarkdown } from "./agent-ui";
+import { useDraft } from "./draft-storage";
 import { useStream } from "./stream-context";
-import { clock, projectTile } from "./stream-model";
+import { clock, placementKey, projectTile, talkPlacement } from "./stream-model";
 import { EyeIcon } from "./RoomScreen";
 import { Face, SendButton } from "./StreamCards";
 
@@ -168,7 +169,27 @@ function PlaceTalk({
 }): React.JSX.Element {
   const app = useAgentApp();
   const stream = useStream();
-  const talk = useMemo(() => place?.talk ?? [], [place]);
+  // The person's words stand where the orchestrator took them in; until then at the end (AP-D095).
+  const placed = useMemo(() => {
+    const gone = (id: string) => app.agentById(id)?.retiredAt != null;
+    return (place?.talk ?? [])
+      .map((each) => ({ each, placement: talkPlacement(each, gone) }))
+      .sort((left, right) =>
+        placementKey(left.placement, left.each.createdAt).localeCompare(
+          placementKey(right.placement, right.each.createdAt),
+        ),
+      );
+  }, [app, place]);
+  const talk = useMemo(() => placed.map((line) => line.each), [placed]);
+  const waiting = useMemo(
+    () =>
+      new Map(
+        placed
+          .filter((line) => line.placement.waiting)
+          .map((line) => [line.each.id, line.placement.waitingFor] as const),
+      ),
+    [placed],
+  );
   const listRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const list = listRef.current;
@@ -200,6 +221,23 @@ function PlaceTalk({
         )}
         {talk.map((each) => {
           if (each.authorAgentSessionId === null) {
+            const waitingFor = waiting.get(each.id);
+            if (waitingFor !== undefined) {
+              const busy = waitingFor.some((id) => app.agentById(id)?.status === "active");
+              return (
+                <div key={each.id} className="d-mine" data-waiting="true">
+                  <div className="d-wait-stack">
+                    <div className="d-bub">{each.text}</div>
+                    <span className="d-wait">
+                      {busy
+                        ? `${leadName}에게는 하던 일을 마치면 전해져요`
+                        : `${leadName}에게 전하는 중이에요`}{" "}
+                      · {clock(each.createdAt)}
+                    </span>
+                  </div>
+                </div>
+              );
+            }
             return (
               <div key={each.id} className="d-mine">
                 <span className="d-time">{clock(each.createdAt)}</span>
@@ -259,7 +297,7 @@ function PlaceComposer({
 }): React.JSX.Element {
   const app = useAgentApp();
   const stream = useStream();
-  const [text, setText] = useState("");
+  const [text, setText] = useDraft(`place:${projectId}`);
   const [busy, setBusy] = useState(false);
   const area = useRef<HTMLTextAreaElement | null>(null);
   const send = (event: FormEvent) => {
