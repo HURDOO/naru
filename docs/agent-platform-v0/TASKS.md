@@ -777,6 +777,9 @@ Gateway 계약은 PI-D021(PI-11), 배포 계약은 WV0-D017이다. `docs/TASKS.m
   - 2026-12-09: 사용자 승인("배포 ㄱㄱ")으로 main을 합친 build `naru-v2-ui-0b99e8b`(Antigravity Pane, AP-D093)를
     올렸다. receipt 10(upgrade, Host·Gateway·Naru 재시작, DB v35→v36, 적용 직전 DB 백업)과 receipt 11(reconfigure,
     Antigravity 실행 파일 설정). 재시작 뒤 총괄 넷이 방 지침·읽기 전용으로 다시 떴다.
+  - 2026-12-10: 사용자 승인("ㄱㄱ")으로 받기 전의 말 표시와 입력 저장(AP-D095) build `naru-v2-ui-19538a8`을
+    올렸다(receipt 13, Naru만 재시작, DB v37→v38, 적용 직전 DB 백업). 회색으로 기다리는 말은 sandbox에서 받은 시각을
+    비워 봤고, 실제로 바쁜 작업자에게 보낸 말로는 아직 보지 않았다.
 - 선행: AP-T35 3단계까지. 열린 일은 지금 방식으로 끝낸다.
 - 완료 조건: 2단계의 인수 시험이 모두 통과하고(가짜 runtime, 그리고 실제 모델은 어느 쪽인지 표시), 시안 캔버스의
   화면과 실제 화면을 나란히 확인한다.
