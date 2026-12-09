@@ -795,7 +795,9 @@ Gateway 계약은 PI-D021(PI-11), 배포 계약은 WV0-D017이다. `docs/TASKS.m
     768·360px를 브라우저로 확인(창을 줄여도 폭이 바뀌지 않아 못 봤다. 코드상 좁은 칸에는 그리지 않는다).
 - [x] 4단계: 인수. 가짜 agy로 runner·supervisor 시험, 실제 agy로 `acceptance-rooms.ts`(작업자 Antigravity, 총괄 Claude).
   - 2026-12-09: 가짜 agy 3/3(D1, 승인 쓰기, D5), 실제 agy 5/5(3회차, 372초). 기록은 validation/antigravity.md.
-- [ ] 5단계: naru-v2-ui에 올린다(사용자 승인, Host 재시작, DB v36→v37).
+- [-] 5단계: naru-v2-ui에 올린다(사용자 승인, Host 재시작, DB v36→v37).
+  - 2026-12-09: 사용자 승인("ㄱㄱ")으로 build `naru-v2-ui-5a48770`을 올렸다(receipt 12, Host·Gateway·Naru 재시작,
+    DB v36→v37, 적용 직전 DB 백업, doctor 25/25). 남은 것: 사용자가 방에서 Antigravity 작업자로 실제 일을 해 보기.
 - 완료 조건: 방에서 Antigravity 작업자를 부르거나 방을 Antigravity로 열어, 그 작업자가 방에 말하고 파일을 고쳐 사람
   승인으로 합치고, 멈추고 이어 가는 것을 실제 agy로 확인한다. 모드가 `auto`(사용자 결정)라 파일 쓰기 승인은 묻지 않고,
   묻는 경우의 승인 흐름은 가짜 agy로 본다. 이어 가기는 ACP 확인(실제)과 runner 시험(가짜)으로 본다.
