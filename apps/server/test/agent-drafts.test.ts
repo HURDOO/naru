@@ -311,4 +311,62 @@ describe("versions and alternatives (AP-D079)", () => {
       ),
     ).rejects.toMatchObject({ code: "AGENT_NOT_FOUND" });
   });
+
+  it("takes an earlier alternative when the answer says the request's draft was seen", async () => {
+    const f = fixture({ camera: false });
+    const runtime = { drafts: f.drafts };
+    writeFileSync(join(f.path, "index.html"), "<ul>목록형</ul>\n");
+    const a = (await tool("stack_draft").run(
+      f.core,
+      agent(f.orchestrator),
+      { label: "A: 목록형" },
+      runtime,
+    )) as { draft_seq: number };
+    writeFileSync(join(f.path, "index.html"), "<div>카드형</div>\n");
+    const b = (await tool("stack_draft").run(
+      f.core,
+      agent(f.orchestrator),
+      { label: "B: 카드형" },
+      runtime,
+    )) as { draft_seq: number };
+    const asked = (await tool("request_human_handoff").run(
+      f.core,
+      agent(f.orchestrator),
+      {
+        ...request([
+          { label: "A", description: "목록형", draft_seq: a.draft_seq },
+          { label: "B", description: "카드형", draft_seq: b.draft_seq },
+        ]),
+        project_id: f.project.id,
+      },
+      runtime,
+    )) as { id: string; draftId: string; payload: { options: { draftId?: string }[] } };
+    const optionA = asked.payload.options[0]!.draftId!;
+
+    // The alternative's own draft is older than the request's: as "seen" it reads as stale.
+    let refused: unknown;
+    try {
+      f.core.resolveHandoff(f.ctx(HUMAN), {
+        handoffId: asked.id,
+        decision: "A",
+        chosenOption: "A",
+        seenDraftId: optionA,
+      });
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toMatchObject({ code: "AGENT_REVISION_STALE" });
+
+    // The screen sends the request's draft (what the person looked at): A goes through.
+    const answered = f.core.resolveHandoff(f.ctx(HUMAN), {
+      handoffId: asked.id,
+      decision: "A",
+      chosenOption: "A",
+      seenDraftId: asked.draftId,
+    });
+    expect(answered.resolution).toMatchObject({
+      chosenOption: "A",
+      seenDraftId: asked.draftId,
+    });
+  });
 });

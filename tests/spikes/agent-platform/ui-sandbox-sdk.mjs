@@ -644,6 +644,9 @@ async function work(options, goal) {
 //   ROLLBACK: a person-only step (security-or-external) with a done option and a dashboard link
 //   DOC: a task and worktree, a plan in docs/plans shared with the room, and a decision on it
 //   MERGE: a task and worktree, a commit, and a merge ask (AP-D090)
+//   ALTS: two alternatives stacked as drafts, then a decision with them as options (AP-D079)
+//   CHECK: a check whose words run past one paragraph, with a checklist, things to open, what
+//   was prepared and a risk (F3)
 // Words for an agent are answered once; an agent's "확인했어요" ends an exchange.
 
 /** The words a wakeup carries for this agent, one block each. */
@@ -825,6 +828,47 @@ async function openedRoom(options, room) {
       risks: [],
       prepared_environment: [],
       resume_condition: "고르시면 이어서 해요",
+    });
+  }
+  if (goal.includes("ALTS")) await alternatives(options, room.room.projectId);
+  if (goal.includes("CHECK")) {
+    // Naru refuses an attachment whose file is not there (T3), so the check writes it first.
+    const cwd = options?.cwd ?? process.cwd();
+    mkdirSync(join(cwd, "src", "auth"), { recursive: true });
+    writeFileSync(
+      join(cwd, "src", "auth", "cookie.ts"),
+      "export const COOKIE_MAX_AGE_DAYS = 30;\n",
+    );
+    const started = await act(options, "start_process", {
+      purpose: "로그인 미리보기",
+      command: "while true; do date; sleep 5; done",
+      ports: [],
+      keep: "keep",
+    });
+    await act(options, "request_human_handoff", {
+      kind: "manual-test",
+      project_id: room.room.projectId,
+      reason: [
+        "로그인 유지가 바뀌었어요. 폰에서 한 번 확인해 주세요.",
+        "",
+        "쿠키 만료를 30일로 바꿨고, '기억하기'를 끄면 브라우저를 닫을 때 세션이 끝나요.",
+        "옛 세션은 한 번 로그아웃돼요.",
+      ].join("\n"),
+      blocking_task_ids: [],
+      independent_work_to_continue: ["회원가입 문구 다듬기"],
+      options: [],
+      recommendation: "기억하기를 켠 채로 창을 닫았다 열어 보면 돼요",
+      risks: ["옛 세션은 한 번 로그아웃돼요"],
+      prepared_environment: ["테스트 계정 test@example.test", "미리보기를 새 쿠키로 다시 띄움"],
+      resume_condition: "확인하셨다고 하면 리뷰로 넘겨요",
+      checklist: ["기억하기를 켜고 로그인", "창을 닫았다 다시 열면 로그인이 남아 있다"],
+      attachments: [
+        { kind: "url", url: "http://login.example.test:43104/login", label: "로그인 미리보기" },
+        { kind: "file", path: "src/auth/cookie.ts", label: "쿠키 설정" },
+        ...(started?.id === undefined
+          ? []
+          : [{ kind: "process", processId: started.id, label: "미리보기 서버" }]),
+      ],
     });
   }
   if (goal.includes("MERGE")) {

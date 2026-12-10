@@ -7,6 +7,7 @@ import {
   handTag,
   noteText,
   placementKey,
+  requestDetails,
   roomName,
   roomTurn,
   stageSteps,
@@ -305,5 +306,76 @@ describe("the person's words wait for a busy agent (AP-D095)", () => {
       waitingFor: [FLINT],
       waiting: false,
     });
+  });
+});
+
+describe("a request's details (F3)", () => {
+  const ask = (payload: Partial<Handoff["payload"]>, round?: number): Handoff =>
+    ({
+      id: "h1",
+      kind: "manual-test",
+      status: "open",
+      requestedBy: { kind: "agent", agentSessionId: FLINT },
+      createdAt: at(10),
+      round,
+      payload: {
+        reason: "로그인 화면을 확인해 주세요.",
+        blockingTaskIds: [],
+        independentWorkToContinue: [],
+        options: [],
+        recommendation: "그대로 써요",
+        risks: [],
+        preparedEnvironment: [],
+        resumeCondition: "답을 받으면",
+        ...payload,
+      },
+    }) as unknown as Handoff;
+
+  it("opens what the agent wrote past the card's first paragraph, what to check and to open", () => {
+    const details = requestDetails(
+      ask(
+        {
+          reason:
+            "로그인 화면을 확인해 주세요.\n\n쿠키 만료를 30일로 바꿨고, 기억하기를 끄면 세션만 남아요.",
+          checklist: ["기억하기를 켜고 로그인", " ", "창을 닫았다 열기"],
+          attachments: [
+            { kind: "url", url: "http://lan.example.test:43104/login" },
+            { kind: "file", path: "src/auth/cookie.ts", label: "쿠키 설정" },
+          ],
+          preparedEnvironment: ["테스트 계정 test@example.test"],
+          risks: ["옛 세션은 한 번 로그아웃돼요"],
+          independentWorkToContinue: ["회원가입 문구"],
+        },
+        2,
+      ),
+    );
+    expect(details.full).toContain("쿠키 만료를 30일로");
+    expect(details.round).toBe(2);
+    expect(details.checklist).toEqual(["기억하기를 켜고 로그인", "창을 닫았다 열기"]);
+    expect(details.attachments.map((each) => each.kind)).toEqual(["url", "file"]);
+    expect(details.prepared).toEqual(["테스트 계정 test@example.test"]);
+    expect(details.risks).toEqual(["옛 세션은 한 번 로그아웃돼요"]);
+    expect(details.continuing).toEqual(["회원가입 문구"]);
+    expect(details.recommendation).toBe("그대로 써요");
+  });
+
+  it("leaves out the words the card already shows and a recommendation that only names an option", () => {
+    const details = requestDetails(
+      ask({
+        options: [
+          { label: "A", description: "목록형", draftId: "d1" },
+          { label: "B", description: "카드형" },
+        ],
+        recommendation: "A",
+      }),
+    );
+    expect(details.full).toBeNull();
+    expect(details.round).toBe(1);
+    expect(details.recommendation).toBeNull();
+    expect(details.options).toEqual([
+      { label: "A", description: "목록형", recommended: true },
+      { label: "B", description: "카드형", recommended: false },
+    ]);
+    expect(details.attachments).toEqual([]);
   });
 });

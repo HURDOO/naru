@@ -1,4 +1,9 @@
-import type { AgentEvent, AgentSession, Handoff } from "@naru/contracts/naru-agent/v1";
+import type {
+  AgentEvent,
+  AgentSession,
+  Handoff,
+  HandoffAttachment,
+} from "@naru/contracts/naru-agent/v1";
 import {
   ROOM_LIMITS,
   TALK_ALL,
@@ -9,7 +14,7 @@ import {
   type Talk,
 } from "@naru/contracts/naru-agent/v1/room";
 import type { AgentWorking } from "./api";
-import { liveActivity } from "./next-model";
+import { foldText, liveActivity } from "./next-model";
 
 /** "13:54", or "방금" within a minute. */
 export function clock(at: string): string {
@@ -102,6 +107,52 @@ export function handTag(handoff: Handoff): string | null {
     default:
       return null;
   }
+}
+
+/**
+ * What a request's "자세히" opens under its card (F3): the words past the first paragraph the card
+ * shows, the options with what each means, what to check and open, and what the agent prepared,
+ * risks and keeps doing meanwhile. Only what the agent wrote; empty parts are left out.
+ */
+export interface RequestDetails {
+  /** The whole request when the card shows only its first paragraph; else null. */
+  readonly full: string | null;
+  readonly round: number;
+  readonly options: readonly {
+    readonly label: string;
+    readonly description: string;
+    readonly recommended: boolean;
+  }[];
+  /** The recommendation when it says more than an option's name. */
+  readonly recommendation: string | null;
+  readonly checklist: readonly string[];
+  readonly attachments: readonly HandoffAttachment[];
+  readonly prepared: readonly string[];
+  readonly risks: readonly string[];
+  readonly continuing: readonly string[];
+}
+
+export function requestDetails(handoff: Handoff): RequestDetails {
+  const payload = handoff.payload;
+  const recommendation = payload.recommendation.trim();
+  const names = new Set(payload.options.map((option) => option.label.trim()));
+  const said = (list: readonly string[] | undefined) =>
+    (list ?? []).map((each) => each.trim()).filter((each) => each !== "");
+  return {
+    full: foldText(payload.reason).folded ? payload.reason : null,
+    round: handoff.round ?? 1,
+    options: payload.options.map((option) => ({
+      label: option.label,
+      description: option.description.trim(),
+      recommended: recommendation.includes(option.label),
+    })),
+    recommendation: recommendation === "" || names.has(recommendation) ? null : recommendation,
+    checklist: said(payload.checklist),
+    attachments: payload.attachments ?? [],
+    prepared: said(payload.preparedEnvironment),
+    risks: said(payload.risks),
+    continuing: said(payload.independentWorkToContinue),
+  };
 }
 
 /** The person's last words in a room, and the agents' last words to the person. */

@@ -638,6 +638,75 @@ a.d-chip[data-variant="primary"] {
 .d-card[data-hot="true"] {
   border-color: var(--d-accent);
 }
+/* A request's evidence behind "자세히" (F3), and a draft that moved on since it asked. */
+.d-req-more {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--d-line);
+  border-radius: 10px;
+  background: var(--d-col);
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--d-text-dim);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.d-req-version {
+  margin: 0;
+  color: var(--d-muted);
+}
+.d-req-version b {
+  color: var(--d-name);
+}
+.d-req-full {
+  color: var(--d-text-soft);
+}
+.d-req-part h4 {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--d-muted);
+}
+.d-req-part p,
+.d-req-part ul {
+  margin: 0;
+}
+.d-req-part ul {
+  padding-left: 18px;
+}
+.d-req-part li + li {
+  margin-top: 2px;
+}
+.d-req-part a {
+  color: var(--d-accent);
+}
+.d-moved {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--d-warm-line);
+  border-radius: 10px;
+  background: var(--d-warm-bg);
+  color: var(--d-warm);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.d-stream[data-mode="page"] .d-card .d-req-more,
+.d-stream[data-mode="page"] .d-card .d-moved {
+  margin-left: 40px;
+}
+.d-stack .d-req-more,
+.d-stack .d-moved {
+  margin-left: 4px;
+}
+/* In the room's channel the evidence reads at the width a message may take, not its own. */
+.d-stack .d-req-more {
+  align-self: stretch;
+}
+.d-moved a {
+  white-space: nowrap;
+}
 .d-card[data-current="true"] {
   background: var(--d-card-cur);
   border-color: #4a4d53;

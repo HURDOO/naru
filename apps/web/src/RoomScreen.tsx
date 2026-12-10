@@ -1,6 +1,6 @@
 import { type FormEvent, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { Pane } from "@naru/contracts";
-import type { AgentSession, SharedProcess } from "@naru/contracts/naru-agent/v1";
+import type { AgentSession, Handoff, SharedProcess } from "@naru/contracts/naru-agent/v1";
 import type { RoomChangesView, RoomView, Talk } from "@naru/contracts/naru-agent/v1/room";
 import { useAgentApp } from "./agent-context";
 import { autosize, submitOnEnter, useMedia } from "./agent-dom";
@@ -8,10 +8,12 @@ import { ChatMarkdown } from "./agent-ui";
 import { DraftStrip } from "./DraftStrip";
 import { SafeMarkdown } from "./document-markdown";
 import { useDraft } from "./draft-storage";
+import { seenDraftFor, useHandoffDrafts } from "./handoff-drafts";
 import { EndJob } from "./NextEnd";
 import { useNextScreen } from "./next-context";
 import { foldText, liveActivity, oneLine } from "./next-model";
 import { PreviewFrame } from "./PreviewFrame";
+import { MovedNotice, RequestDetails } from "./RequestDetails";
 import { useStream, type WorkTab } from "./stream-context";
 import {
   defaultRecipient,
@@ -497,46 +499,13 @@ function RoomTalk({
             />
           ),
         )}
-        {openRequests.map((handoff) => {
-          const requester =
-            handoff.requestedBy.kind === "agent"
-              ? app.agentById(handoff.requestedBy.agentSessionId)
-              : undefined;
-          const tag = handTag(handoff);
-          return (
-            <div key={handoff.id} className="d-them">
-              {requester !== undefined ? <Face agent={requester} /> : <span className="d-face" />}
-              <div className="d-stack">
-                <p className="d-name">
-                  <b>{requester?.nameWord ?? "에이전트"}</b> → <span className="d-me">나</span> ·
-                  요청 · {clock(handoff.createdAt)}
-                </p>
-                <div className="d-bub">
-                  <ChatMarkdown text={handoff.payload.reason} />
-                </div>
-                <div className="d-reqrow">
-                  {tag !== null && <span className="d-tag d-hand">{tag}</span>}
-                  {handoff.kind === "terminal-control" ? (
-                    <button
-                      className="d-chip"
-                      data-variant="primary"
-                      type="button"
-                      onClick={() => onOpenWork("terminal")}
-                    >
-                      터미널 열기
-                    </button>
-                  ) : (
-                    <RequestAnswer
-                      handoffId={handoff.id}
-                      options={handoff.payload.options.map((option) => option.label)}
-                      draftId={handoff.draftId ?? null}
-                    />
-                  )}
-                </div>
-              </div>
-            </div>
-          );
-        })}
+        {openRequests.map((handoff) => (
+          <RoomRequest
+            key={handoff.id}
+            handoff={handoff}
+            onTerminal={() => onOpenWork("terminal")}
+          />
+        ))}
         {openMerges.map((merge) => (
           <div key={merge.id} className="d-watch d-merge">
             <div className="d-stack">
@@ -761,24 +730,95 @@ function TalkLine({
   );
 }
 
-function RequestAnswer({
-  handoffId,
-  options,
-  draftId,
+/** An open request in the room's channel: its words, its evidence behind "자세히", the answer. */
+function RoomRequest({
+  handoff,
+  onTerminal,
 }: {
-  readonly handoffId: string;
-  readonly options: readonly string[];
-  readonly draftId: string | null;
+  readonly handoff: Handoff;
+  readonly onTerminal: () => void;
+}): React.JSX.Element {
+  const app = useAgentApp();
+  const { drafts, refresh } = useHandoffDrafts(handoff);
+  const [open, setOpen] = useState(false);
+  const requester =
+    handoff.requestedBy.kind === "agent"
+      ? app.agentById(handoff.requestedBy.agentSessionId)
+      : undefined;
+  const tag = handTag(handoff);
+  const id = `room-request-${handoff.id}`;
+  return (
+    <div className="d-them">
+      {requester !== undefined ? <Face agent={requester} /> : <span className="d-face" />}
+      <div className="d-stack">
+        <p className="d-name">
+          <b>{requester?.nameWord ?? "에이전트"}</b> → <span className="d-me">나</span> · 요청 ·{" "}
+          {clock(handoff.createdAt)}
+        </p>
+        <div className="d-bub">
+          <ChatMarkdown text={handoff.payload.reason} />
+          <button
+            className="d-link"
+            type="button"
+            aria-expanded={open}
+            aria-controls={open ? id : undefined}
+            onClick={() => setOpen((value) => !value)}
+          >
+            {open ? "접기" : "자세히"}
+          </button>
+        </div>
+        <MovedNotice drafts={drafts} />
+        {open && (
+          <RequestDetails
+            id={id}
+            handoff={handoff}
+            drafts={drafts}
+            withWords={false}
+            onTerminal={onTerminal}
+          />
+        )}
+        <div className="d-reqrow">
+          {tag !== null && <span className="d-tag d-hand">{tag}</span>}
+          {handoff.kind === "terminal-control" ? (
+            <button className="d-chip" data-variant="primary" type="button" onClick={onTerminal}>
+              터미널 열기
+            </button>
+          ) : (
+            <RequestAnswer
+              handoff={handoff}
+              seen={seenDraftFor(drafts, handoff)}
+              onRefused={refresh}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function RequestAnswer({
+  handoff,
+  seen,
+  onRefused,
+}: {
+  readonly handoff: Handoff;
+  /** The draft shown with the request, sent as what the person saw (AP-D079). */
+  readonly seen: string | null;
+  readonly onRefused: () => void;
 }): React.JSX.Element {
   const app = useAgentApp();
   const stream = useStream();
+  const handoffId = handoff.id;
+  const options = handoff.payload.options.map((option) => option.label);
   const [text, setText] = useDraft(`request:${handoffId}`);
   const answer = (decision: string, chosen: string | null) =>
     stream.guard(() => {
       void app
-        .act("답했어요", () => app.api.resolveHandoff(handoffId, decision, chosen, draftId))
+        .act("답했어요", () => app.api.resolveHandoff(handoffId, decision, chosen, seen))
         .then((done) => {
           if (done) setText("");
+          // A refused answer is usually a newer draft: read it again to show it.
+          else onRefused();
           stream.refreshRooms();
         });
     });
@@ -1031,6 +1071,7 @@ function RoomDocuments({ view }: { readonly view: RoomView }): React.JSX.Element
   const decision = view.handoffs.find(
     (handoff) => handoff.status === "open" && handoff.kind === "product-decision",
   );
+  const { drafts: decisionDrafts, refresh: refreshDecision } = useHandoffDrafts(decision ?? null);
   if (document === undefined) {
     return (
       <p className="d-work-empty">
@@ -1083,9 +1124,17 @@ function RoomDocuments({ view }: { readonly view: RoomView }): React.JSX.Element
                     () =>
                       void app
                         .act("답했어요", () =>
-                          app.api.resolveHandoff(decision.id, option.label, option.label),
+                          app.api.resolveHandoff(
+                            decision.id,
+                            option.label,
+                            option.label,
+                            seenDraftFor(decisionDrafts, decision),
+                          ),
                         )
-                        .then(stream.refreshRooms),
+                        .then((done) => {
+                          if (!done) refreshDecision();
+                          stream.refreshRooms();
+                        }),
                   )
                 }
               >

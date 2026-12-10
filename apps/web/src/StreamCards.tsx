@@ -4,8 +4,11 @@ import { ROOM_LIMITS, type RoomView } from "@naru/contracts/naru-agent/v1/room";
 import { useAgentApp } from "./agent-context";
 import { autosize, submitOnEnter } from "./agent-dom";
 import type { InboxItem } from "./agent-model";
+import type { HandoffDrafts } from "./api";
 import { useDraft } from "./draft-storage";
+import { seenDraftFor, useHandoffDrafts } from "./handoff-drafts";
 import { oneLine } from "./next-model";
+import { MovedNotice, RequestDetails } from "./RequestDetails";
 import { useStream } from "./stream-context";
 import {
   clock,
@@ -299,7 +302,13 @@ export function StreamCard({
   const page = mode === "page";
   const label = `${app.projectName(view.room.projectId)} ${roomName(view)}, 내 차례${urgent ? ", 사람 손" : ""}`;
   const said = cardText(turn, (id) => app.agentById(id));
-  const drafts = turn.turn.kind === "request" ? draftOptions(turn.turn.handoff) : [];
+  const handoff = turn.turn.kind === "request" ? turn.turn.handoff : null;
+  const drafts = handoff === null ? [] : draftOptions(handoff);
+  // The draft shown with the request goes with every answer from this card (AP-D079).
+  const { drafts: versions, refresh: refreshVersions } = useHandoffDrafts(handoff);
+  const seen = handoff === null ? null : seenDraftFor(versions, handoff);
+  const [details, setDetails] = useState(false);
+  const detailsId = `request-more-${view.room.id}-${mode}`;
 
   if (current && mode === "column") {
     return (
@@ -367,8 +376,17 @@ export function StreamCard({
           {oneLine(said)}
         </p>
       )}
+      {handoff !== null && <MovedNotice drafts={versions} />}
       {drafts.length > 0 && (
         <DraftPictures drafts={drafts} mode={mode} onOpen={() => setSheet(true)} />
+      )}
+      {details && handoff !== null && (
+        <RequestDetails
+          id={detailsId}
+          handoff={handoff}
+          drafts={versions}
+          onTerminal={() => stream.openRoom(view.room.id, "terminal")}
+        />
       )}
       <CardActions
         view={view}
@@ -377,12 +395,22 @@ export function StreamCard({
         speakerName={speakerName}
         onSheet={() => setSheet(true)}
         drafts={drafts.length}
+        seen={seen}
+        onRefused={refreshVersions}
+        details={
+          handoff === null
+            ? null
+            : { open: details, id: detailsId, toggle: () => setDetails((value) => !value) }
+        }
       />
-      {sheet && turn.turn.kind === "request" && (
+      {sheet && handoff !== null && (
         <DraftSheet
           view={view}
           turn={turn}
-          handoff={turn.turn.handoff}
+          handoff={handoff}
+          versions={versions}
+          seen={seen}
+          onRefused={refreshVersions}
           speakerName={speakerName}
           onClose={() => setSheet(false)}
         />
@@ -558,6 +586,9 @@ function CardActions({
   speakerName,
   drafts,
   onSheet,
+  seen,
+  onRefused,
+  details,
 }: {
   readonly view: RoomView;
   readonly turn: RoomTurn;
@@ -565,6 +596,16 @@ function CardActions({
   readonly speakerName: string;
   readonly drafts: number;
   readonly onSheet: () => void;
+  /** The draft shown with a request, sent as what the person saw (AP-D079). */
+  readonly seen: string | null;
+  /** A refused answer is usually a newer draft: read it again to show it. */
+  readonly onRefused: () => void;
+  /** A request's "자세히" (F3); null for other turns. */
+  readonly details: {
+    readonly open: boolean;
+    readonly id: string;
+    readonly toggle: () => void;
+  } | null;
 }): React.JSX.Element {
   const app = useAgentApp();
   const stream = useStream();
@@ -572,7 +613,10 @@ function CardActions({
   const [replying, setReplying] = useState(mode === "page");
   const run = (label: string, action: () => Promise<unknown>) =>
     stream.guard(() => {
-      void app.act(label, action).then(() => stream.refreshRooms());
+      void app.act(label, action).then((done) => {
+        if (!done) onRefused();
+        stream.refreshRooms();
+      });
     });
   const end = turn.here ? (
     <span className="d-end" data-here="true">
@@ -620,12 +664,7 @@ function CardActions({
               disabled={stream.takingControl}
               onClick={() =>
                 run(`${speakerName}에게 답했어요`, () =>
-                  app.api.resolveHandoff(
-                    handoff.id,
-                    option.label,
-                    option.label,
-                    option.draftId ?? handoff.draftId ?? null,
-                  ),
+                  app.api.resolveHandoff(handoff.id, option.label, option.label, seen),
                 )
               }
             >
@@ -642,7 +681,7 @@ function CardActions({
               type="button"
               onClick={() =>
                 run(`${speakerName}에게 알렸어요`, () =>
-                  app.api.resolveHandoff(handoff.id, "했어요", null),
+                  app.api.resolveHandoff(handoff.id, "했어요", null, seen),
                 )
               }
             >
@@ -683,7 +722,21 @@ function CardActions({
           );
         }
       }
-      reply = (words) => app.api.resolveHandoff(handoff.id, words, null);
+      if (details !== null) {
+        chips.push(
+          <button
+            key="more"
+            className="d-chip"
+            type="button"
+            aria-expanded={details.open}
+            aria-controls={details.open ? details.id : undefined}
+            onClick={details.toggle}
+          >
+            {details.open ? "접기" : "자세히"}
+          </button>,
+        );
+      }
+      reply = (words) => app.api.resolveHandoff(handoff.id, words, null, seen);
       break;
     }
     case "merge": {
@@ -795,6 +848,7 @@ function CardActions({
         .act(`${to}에게 보냈어요`, () => answer(words))
         .then((done) => {
           if (done) setText("");
+          else onRefused();
           stream.refreshRooms();
         });
     });
@@ -831,12 +885,19 @@ function DraftSheet({
   view,
   turn,
   handoff,
+  versions,
+  seen,
+  onRefused,
   speakerName,
   onClose,
 }: {
   readonly view: RoomView;
   readonly turn: RoomTurn;
   readonly handoff: Handoff;
+  readonly versions: HandoffDrafts | null;
+  /** The draft shown with the request, sent as what the person saw (AP-D079). */
+  readonly seen: string | null;
+  readonly onRefused: () => void;
   readonly speakerName: string;
   readonly onClose: () => void;
 }): React.JSX.Element {
@@ -862,11 +923,12 @@ function DraftSheet({
     stream.guard(() => {
       void app
         .act(`${speakerName}에게 답했어요`, () =>
-          app.api.resolveHandoff(handoff.id, draft.label, draft.label, draft.draftId),
+          app.api.resolveHandoff(handoff.id, draft.label, draft.label, seen),
         )
         .then((done) => {
           stream.refreshRooms();
           if (done) onClose();
+          else onRefused();
         });
     });
   const shown = drafts[index];
@@ -906,6 +968,7 @@ function DraftSheet({
           <p className="d-txt">{oneLine(handoff.payload.reason)}</p>
         </div>
       </div>
+      <MovedNotice drafts={versions} />
       <div
         ref={rail}
         className="d-carousel"
@@ -975,11 +1038,12 @@ function DraftSheet({
           stream.guard(() => {
             void app
               .act(`${speakerName}에게 보냈어요`, () =>
-                app.api.resolveHandoff(handoff.id, words, null),
+                app.api.resolveHandoff(handoff.id, words, null, seen),
               )
               .then((done) => {
                 stream.refreshRooms();
                 if (done) onClose();
+                else onRefused();
               });
           });
         }}

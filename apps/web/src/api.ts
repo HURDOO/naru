@@ -1093,7 +1093,7 @@ export class NaruApi {
     }).catch((failure: unknown) => {
       if (failure instanceof ApiFailure && failure.code === "AGENT_REVISION_STALE") {
         throw new ApiFailure(
-          "요청한 뒤 판이 바뀌었습니다. 결정 창에서 지금 판을 보고 다시 답해 주세요.",
+          "요청한 뒤 판이 바뀌었습니다. 지금 판을 보고 다시 답해 주세요.",
           failure.code,
           failure.status,
           failure.requestId,
