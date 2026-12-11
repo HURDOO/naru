@@ -1227,9 +1227,8 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
     "Call another agent into your room: a worker for a piece of the work, a worker of another " +
       "project for its part there (it works in that project's own worktree), or a reviewer for a " +
       "task. Then tell it what to do with `say`. A room calls up to its limit of workers itself; " +
-      "past it Naru asks the person. Reviewers are not limited: call one for your task when it is " +
-      "ready, without asking the person, who asked for reviewed work when they opened the room. " +
-      "Split rooms only when the person asks.",
+      "past it Naru asks the person. A room's reviewer comes by itself: move your task to " +
+      "`review` and Naru calls one. Split rooms only when the person asks.",
     z.strictObject({
       project_id: Id.optional().describe("The project it works in; yours when left out."),
       role: z.enum(["worker", "reviewer", "specialist"]),

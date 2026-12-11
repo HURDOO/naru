@@ -484,7 +484,7 @@ describe("merging a room's task (AP-D090)", () => {
       }
       expect(caught).toBeInstanceOf(AgentPlatformError);
       expect((caught as AgentPlatformError).code).toBe("AGENT_ROLE_DENIED");
-      expect((caught as AgentPlatformError).message).toContain("call_worker");
+      expect((caught as AgentPlatformError).message).toContain("update_task");
     }
     // A room at its worker limit still gets its reviewer without asking the person.
     for (let i = 1; i < ROOM_LIMITS.workers; i += 1) {
@@ -504,8 +504,8 @@ describe("merging a room's task (AP-D090)", () => {
     expect(f.core.listOpenHandoffs(HUMAN, f.transfer.id)).toEqual([]);
     // The guidance says who calls reviewers, and that the orchestrator does not review.
     expect(orchestrationGuidance("worker", "")).toContain("only\n  reviewers give them");
-    // Codex keeps to "no new agents unless the person asks" (2026-12-11): say they did.
-    expect(orchestrationGuidance("worker", "")).toContain("not a new\n  agent they must approve");
+    // Codex keeps to "no new agents unless the person asks" (2026-12-11): Naru calls the reviewer.
+    expect(orchestrationGuidance("worker", "")).toContain("Naru then calls a reviewer");
     expect(orchestrationGuidance("project-orchestrator", "")).toContain(
       "You do not review a room's work",
     );
@@ -818,5 +818,76 @@ describe("a room worker's own worktree (2026-12-11)", () => {
     // The session still starts where its Codex conversation began: a restart that moved it to
     // the worktree died on every resume (2026-12-11, the demo seed's workers).
     expect(f.core.getAgentSession(HUMAN, worker).workProjectId ?? null).toBeNull();
+    // A request may show a draft of that worktree (12-11: "not one of your work place's drafts").
+    const draft = f.core.recordDraft(SYSTEM, {
+      workProjectId: worktree.id,
+      seq: 1,
+      ref: "refs/naru/drafts/1",
+      commit: "c".repeat(40),
+      tree: "t".repeat(40),
+      head: null,
+      picture: "none",
+      agentSessionId: worker,
+    });
+    const asked = f.core.requestHandoff(f.ctx(as(worker)), {
+      projectId: f.transfer.id,
+      kind: "security-or-external",
+      payload: payload(),
+      draftId: draft.id,
+    });
+    expect(asked.draftId).toBe(draft.id);
+  });
+
+  it("calls a room task's reviewer when the worker moves it to review (12-11: Codex would not start one unasked)", () => {
+    const f = fixture();
+    const { room, worker } = f.open("README 메모");
+    const task = f.core.createTask(f.ctx(as(worker)), {
+      projectId: f.transfer.id,
+      title: "README 메모",
+      purpose: "",
+      completionCriteria: [],
+      originInstructionId: room.id,
+    });
+    const move = (status: "running" | "review") => {
+      f.core.updateTask(f.ctx(as(worker)), {
+        taskId: task.id,
+        expectedRevision: f.core.getTaskDetail(HUMAN, task.id).task.revision,
+        status,
+      });
+      return f.events.filter((event) => event.type === "task.updated").at(-1)!;
+    };
+    expect(f.core.roomReviewFor(move("running"))).toBeNull();
+    const need = f.core.roomReviewFor(move("review"));
+    expect(need).toMatchObject({ roomId: room.id, taskId: task.id, runtime: "claude" });
+    expect(need?.reviewer).toBeNull();
+    const reviewer = f.core.callRoomAgent(f.ctx(SYSTEM), {
+      roomId: room.id,
+      projectId: f.transfer.id,
+      role: "reviewer",
+      runtime: need!.runtime,
+      taskId: task.id,
+    });
+    // Nobody called it, so Naru tells it what to review.
+    const told = f.events.filter(
+      (event) => event.type === "job.message" && f.core.eventConcernsAgent(event, reviewer.id),
+    );
+    expect(f.core.roomWakeLines(SYSTEM, reviewer.id, told).join("\n")).toContain(
+      `review task ${task.id}`,
+    );
+    // Back to running and to review again: the reviewer there is told, no second one.
+    move("running");
+    const again = f.core.roomReviewFor(move("review"));
+    expect(again?.reviewer).toBe(reviewer.id);
+    const before = told.length;
+    f.core.remindRoomReviewer(f.ctx(SYSTEM), {
+      roomId: room.id,
+      reviewer: reviewer.id,
+      taskId: task.id,
+    });
+    expect(
+      f.events.filter(
+        (event) => event.type === "job.message" && f.core.eventConcernsAgent(event, reviewer.id),
+      ).length,
+    ).toBe(before + 1);
   });
 });

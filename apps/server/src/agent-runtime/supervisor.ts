@@ -159,6 +159,8 @@ export class ManagedAgentSupervisor implements RuntimeChannelHandlers, Orchestra
     this.#planFor = options.planFor;
     this.#unsubscribeCore = this.#autoRelaunch
       ? options.core.subscribe((event) => {
+          // After the command that moved the task has finished.
+          setImmediate(() => this.#bringRoomReviewer(event));
           // An agent's delegation to an agent that is down would wait unseen; start the recipient.
           if (event.type !== "instruction.created" || event.actor.kind !== "agent") return;
           for (const agent of this.#core.instructionRecipients(SYSTEM, event.subjectId)) {
@@ -169,6 +171,39 @@ export class ManagedAgentSupervisor implements RuntimeChannelHandlers, Orchestra
           if (needed !== null) void this.#startProjectOrchestrator(needed);
         })
       : () => undefined;
+  }
+
+  /**
+   * A room's task moved to review: Naru calls its reviewer, of the worker's kind, or tells the one
+   * already there (2026-12-11). Keyed by the task's revision, so a replay calls nobody twice.
+   */
+  #bringRoomReviewer(event: AgentEvent): void {
+    const need = this.#core.roomReviewFor(event);
+    if (need === null) return;
+    const context = {
+      actor: SYSTEM,
+      idempotencyKey: `room-review:${need.taskId}:${String(event.data.revision)}`,
+    };
+    if (need.reviewer !== null) {
+      try {
+        this.#core.remindRoomReviewer(context, {
+          roomId: need.roomId,
+          reviewer: need.reviewer,
+          taskId: need.taskId,
+        });
+      } catch {
+        // The room closed meanwhile.
+      }
+      return;
+    }
+    void this.callIntoRoom(context, {
+      roomId: need.roomId,
+      projectId: need.projectId,
+      role: "reviewer",
+      runtime: need.runtime,
+      taskId: need.taskId,
+      roleLine: "검토",
+    }).catch(() => undefined); // a failed launch marks the reviewer failed
   }
 
   /** Projects whose orchestrator Naru is starting, so two requests start one. */

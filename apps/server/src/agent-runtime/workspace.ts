@@ -496,7 +496,8 @@ export class AgentWorkspace {
       actor.kind === "agent"
         ? this.#options.core.getAgentSession({ kind: "system" }, actor.agentSessionId)
         : null;
-    const rootId = agent?.workProjectId ?? projectId;
+    const rootId =
+      (agent === null ? null : this.#options.core.agentWorkPlace(agent.id)) ?? projectId;
     if (rootId === null) {
       throw new AgentPlatformError("AGENT_SCOPE_DENIED", "File attachments need a project.");
     }

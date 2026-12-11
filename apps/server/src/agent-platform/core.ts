@@ -123,6 +123,17 @@ const ROOM_WORKER_COMMANDS: ReadonlySet<AgentCommandName> = new Set<AgentCommand
   "agent.spawn",
 ]);
 
+/** What Naru tells a room's reviewer when the task it reviews is ready (2026-12-11). */
+function reviewNote(taskId: string, when: "first" | "again"): string {
+  return (
+    (when === "first"
+      ? `Naru called you to review task ${taskId}, which its worker moved to review. `
+      : `Task ${taskId} is in review again after its worker's changes. `) +
+    "Read the work in its worktree, give both reviews with submit_review (correctness and " +
+    "intent), and say your verdict to the room."
+  );
+}
+
 function isOrchestratorRole(role: AgentRole): boolean {
   return role === "project-orchestrator" || role === "main-orchestrator";
 }
@@ -3459,7 +3470,7 @@ export class AgentPlatformCore {
         kind: "agent",
         role: agent.role,
         roleLine: agent.roleLine ?? null,
-        workPlace: names.get(agent.workProjectId ?? agent.projectId ?? "") ?? null,
+        workPlace: names.get(this.agentWorkPlace(agent.id) ?? "") ?? null,
         state: agent.humanHoldSince === null ? agent.status : "held-by-person",
         agentSessionId: agent.id,
         paneId: agent.paneId,
@@ -3611,7 +3622,7 @@ export class AgentPlatformCore {
       ),
     ];
     if (drafts.length === 0) return;
-    const place = agent === null ? null : (agent.workProjectId ?? agent.projectId);
+    const place = agent === null ? null : this.agentWorkPlace(agent.id);
     for (const id of drafts) {
       const draft = this.#store.getDraft(id);
       if (draft === null || (place !== null && draft.workProjectId !== place)) {
@@ -4567,8 +4578,8 @@ export class AgentPlatformCore {
       // instead of asking the person.
       throw new AgentPlatformError(
         "AGENT_ROLE_DENIED",
-        "Only reviewers submit reviews. The task's worker calls one with call_worker " +
-          "(role reviewer, task_id); reviewers do not count toward a room's limit.",
+        "Only reviewers submit reviews. Move the task to review (update_task) and Naru " +
+          "calls its reviewer into the room.",
       );
     }
     const agent = this.#authorize(context.actor, "review.submit", task.projectId);
@@ -5045,6 +5056,79 @@ export class AgentPlatformCore {
   }
 
   /**
+   * A room's task moved to review (2026-12-11): Naru brings its reviewer instead of leaving the
+   * call to the worker, whose coding agent may refuse to start agents the person did not name
+   * (Codex). Says whom to call, or which reviewer already there to tell; null when the task is no
+   * open room's.
+   */
+  roomReviewFor(event: AgentEvent): {
+    readonly roomId: string;
+    readonly projectId: string;
+    readonly taskId: string;
+    readonly runtime: "claude" | "codex" | "antigravity";
+    readonly reviewer: string | null;
+  } | null {
+    if (event.type !== "task.updated") return null;
+    if (event.data.status !== "review" || event.data.previousStatus === "review") return null;
+    const task = this.#store.getTask(event.subjectId);
+    const roomId = this.roomOfTask(event.subjectId);
+    if (task === null || roomId === null || this.#store.getJobState(roomId)?.completedAt) {
+      return null;
+    }
+    const members = this.#store.rooms
+      .listMembers(roomId)
+      .map((member) => this.#store.getAgentSession(member.agentSessionId))
+      .filter((agent): agent is AgentSession => agent !== null && !agent.retiredAt);
+    const reviewer = members.find(
+      (agent) =>
+        agent.role === "reviewer" &&
+        agent.taskId === task.id &&
+        agent.status !== "stopped" &&
+        agent.status !== "failed",
+    );
+    const worker =
+      members.find((agent) => agent.id === task.assigneeAgentSessionId) ??
+      members.find((agent) => agent.role === "worker");
+    return {
+      roomId,
+      projectId: task.projectId,
+      taskId: task.id,
+      // The worker's kind, which the person's computer runs.
+      runtime:
+        worker?.runtime === "codex" || worker?.runtime === "antigravity"
+          ? worker.runtime
+          : "claude",
+      reviewer: reviewer?.id ?? null,
+    };
+  }
+
+  /** Tells a room's reviewer that its task is in review again (2026-12-11). */
+  remindRoomReviewer(
+    context: CommandContext,
+    input: { readonly roomId: string; readonly reviewer: string; readonly taskId: string },
+  ): void {
+    this.#command(
+      context,
+      "room.review_remind",
+      input,
+      "room",
+      (events) => {
+        const room = this.#requireRoom(input.roomId);
+        this.#addTalk(events, {
+          projectId: room.projectId,
+          room,
+          author: null,
+          to: [input.reviewer],
+          kind: "note",
+          text: reviewNote(input.taskId, "again"),
+        });
+        return room.id;
+      },
+      (id) => this.#requireRoom(id),
+    );
+  }
+
+  /**
    * Calls an agent into a room (AP-D089): the person's first worker, or one a room's worker calls,
    * in its own project or another. Workers and specialists past the room's limit are refused and
    * the ask waits for the person (AP-D091); reviewers do not count.
@@ -5133,6 +5217,17 @@ export class AgentPlatformCore {
           kind: "joined",
           text: (input.roleLine ?? input.why ?? "").trim(),
         });
+        // A reviewer Naru calls has nobody to tell it what to do: Naru does (2026-12-11).
+        if (caller === null && input.role === "reviewer" && place.taskId !== null) {
+          this.#addTalk(events, {
+            projectId: room.projectId,
+            room,
+            author: null,
+            to: [id],
+            kind: "note",
+            text: reviewNote(place.taskId, "first"),
+          });
+        }
         return id;
       },
       (id) => this.#requireAgentSession(id),
@@ -5411,7 +5506,7 @@ export class AgentPlatformCore {
     if (roomId === null) throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "Name the room.");
     const room = this.#requireRoom(roomId);
     this.#requireMember(room, agent);
-    const workProjectId = input.workProjectId ?? agent.workProjectId ?? agent.projectId;
+    const workProjectId = input.workProjectId ?? this.agentWorkPlace(agent.id);
     if (workProjectId === null || !this.#inAgentProject(agent, workProjectId)) {
       throw new AgentPlatformError(
         "AGENT_SCOPE_DENIED",

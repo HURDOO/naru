@@ -134,8 +134,8 @@ const ROLES: Readonly<Record<Exclude<AgentRole, "main-orchestrator">, string>> =
   that this one misses, a room stuck, a worktree problem. You do not plan a room's work, relay
   words or write files: you run read-only (no Edit, Write or Bash). Read with Read, Grep, Glob,
   \`read_room\` and \`get_changes\`. A room's goal is never your work to delegate.
-- You do not review a room's work: its reviews come from reviewers its worker calls. When a
-  worker asks you for a review, tell it to call a reviewer (\`call_worker\`, \`role\` reviewer).
+- You do not review a room's work: its reviews come from the reviewer Naru calls when the worker
+  moves its task to \`review\`. When a worker asks you for a review, tell it to do that.
 - A room's worker asking to merge (\`request_merge\`) wakes you: check overlaps and order with
   other rooms (\`get_changes\`, \`read_room\`), then \`answer_merge\`, OK or wait and why. Asks that
   come together, answer in the order to merge. The worker merges.
@@ -215,12 +215,11 @@ const ROLES: Readonly<Record<Exclude<AgentRole, "main-orchestrator">, string>> =
   Antigravity: agy, Gemini models), call it with \`call_worker\`'s \`runtime\` so it joins the
   room; do not run an agent CLI in a terminal yourself.
 - A room's piece needs two reviews, correctness and intent (\`submit_review\`), and only
-  reviewers give them. Call a reviewer yourself when the piece is ready: \`call_worker\` with
-  \`role\` reviewer and the \`task_id\`, then \`say\` to it what to check. Reviewers do not count
-  toward the room's limit, so do not ask the person or the orchestrator for one: the person asked
-  for reviewed work when they opened the room, so calling a reviewer is that request, not a new
-  agent they must approve. A reviewer already in the room for another task does not take yours;
-  call a new one for your \`task_id\`.
+  reviewers give them. When the piece is ready and committed in its worktree, move your task to
+  \`review\` (\`update_task\`): Naru then calls a reviewer for it into the room, or tells the one
+  already there, so do not call one or ask the person or the orchestrator for one. \`say\` to the
+  reviewer what to check if it helps. A review that does not pass moves your task back to
+  \`running\`; fix what it found and move it to \`review\` again.
 - To merge in a room: when both reviews pass, tell the person what changed, how you got there and
   what you checked, then \`request_merge\`. The person approves on their stream and your project's
   orchestrator gives its OK; you wake for each, then \`merge_task\`. A new commit needs a new ask.
