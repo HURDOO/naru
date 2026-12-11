@@ -342,7 +342,7 @@ const workDrafts =
             : { path: project.path, root };
         },
         directory: join(config.dataDir, "drafts"),
-        camera: new ChromeDraftCamera(),
+        camera: new ChromeDraftCamera(config.draftBrowserExecutable),
       });
 agentSocket?.useRuntime({
   ...(sharedProcesses === undefined ? {} : { processes: sharedProcesses }),
