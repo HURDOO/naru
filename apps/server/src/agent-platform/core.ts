@@ -4669,6 +4669,19 @@ export class AgentPlatformCore {
             context.actor.kind === "agent" ? context.actor.agentSessionId : null,
           createdAt: now,
         });
+        // The task's own worker that made it works there from now on: its drafts, previews and
+        // requests name this worktree, not the project it was started in (2026-12-11: a room
+        // worker's draft was stacked in its worktree and its request looked in the project).
+        if (
+          context.actor.kind === "agent" &&
+          task.assigneeAgentSessionId === context.actor.agentSessionId
+        ) {
+          this.#store.setAgentWorkPlace(
+            context.actor.agentSessionId,
+            input.worktreeProjectId,
+            task.id,
+          );
+        }
         const artifact: Artifact = {
           id: this.#newId(),
           taskId: task.id,

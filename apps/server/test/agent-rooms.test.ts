@@ -785,3 +785,29 @@ describe("starting a room's agent again (2026-12-11)", () => {
     expect(agentDown({ ...agent, native: true, status: "failed" }, 0)).toBe(false);
   });
 });
+
+describe("a room worker's own worktree (2026-12-11)", () => {
+  it("makes the worktree the worker's work place, so its drafts and requests name the same place", () => {
+    const f = fixture();
+    const { room, worker } = f.open("그래프 두 안");
+    const task = f.core.createTask(f.ctx(as(worker)), {
+      projectId: f.transfer.id,
+      title: "그래프 두 안",
+      purpose: "",
+      completionCriteria: [],
+      originInstructionId: room.id,
+    });
+    const worktree = f.repository.createProject(
+      "/tmp/naru-rooms-transfer-chart",
+      "transfer · chart",
+    );
+    f.core.recordWorktree(f.ctx(as(worker)), {
+      taskId: task.id,
+      worktreeProjectId: worktree.id,
+      branch: "naru/chart-1234abcd",
+    });
+    const session = f.core.getAgentSession(HUMAN, worker);
+    expect(session.workProjectId).toBe(worktree.id);
+    expect(session.taskId).toBe(task.id);
+  });
+});

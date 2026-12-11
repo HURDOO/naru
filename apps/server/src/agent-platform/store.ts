@@ -717,6 +717,13 @@ export class AgentPlatformStore {
       );
   }
 
+  /** The task and worktree an agent works in from now on (AP-D049): its drafts and previews go there. */
+  setAgentWorkPlace(agentSessionId: string, workProjectId: string, taskId: string): void {
+    this.#database
+      .prepare(`UPDATE agent_sessions SET work_project_id = ?, task_id = ? WHERE id = ?`)
+      .run(workProjectId, taskId, agentSessionId);
+  }
+
   // Shared processes -----------------------------------------------------------------------------
 
   insertSharedProcess(process: SharedProcess): void {
