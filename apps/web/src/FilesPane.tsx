@@ -1352,7 +1352,7 @@ function fileErrorMessage(cause: unknown): string {
     case "FILE_OUTSIDE_ROOT":
       return "프로젝트 경계를 벗어나는 경로나 심볼릭 링크는 열 수 없습니다.";
     case "FILE_PERMISSION_DENIED":
-      return "Mac mini에서 이 파일이나 폴더의 권한을 확인해 주세요.";
+      return "Naru 서버에서 이 파일이나 폴더의 권한을 확인해 주세요.";
     case "FILE_MISSING":
       return "파일이나 폴더가 이동 또는 삭제되었습니다. 탐색기를 새로고침해 주세요.";
     case "FILE_TOO_LARGE":

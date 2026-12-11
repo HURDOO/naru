@@ -1649,7 +1649,7 @@ export default function App(): React.JSX.Element {
             <WorkspaceEmpty
               icon="⌁"
               title="프로젝트를 연결해 주세요"
-              description="Mac mini에 있는 프로젝트의 절대 경로를 등록하면 여기서 터미널을 이어 쓸 수 있습니다."
+              description="Naru 서버에 있는 프로젝트의 절대 경로를 등록하면 여기서 터미널을 이어 쓸 수 있습니다."
               actionLabel="프로젝트 메뉴 열기"
               onAction={() => {
                 setSidebarFocusTarget("project-form");
@@ -1939,7 +1939,7 @@ function LoginScreen({
             <br />
             그대로 이어가세요.
           </h1>
-          <p>Mac mini에서 실행 중인 터미널을 어느 화면에서든 안전하게 다시 엽니다.</p>
+          <p>Naru 서버에서 실행 중인 터미널을 어느 화면에서든 안전하게 다시 엽니다.</p>
         </div>
         {notice && (
           <div className="login-session-notice" role="status">
@@ -3055,7 +3055,7 @@ function ProjectSidebar(props: ProjectSidebarProps): React.JSX.Element {
       )}
       <div className="sidebar-footer">
         <span className="server-dot" />
-        <span className="sidebar-footer-label">Mac mini · Local</span>
+        <span className="sidebar-footer-label">Naru 서버</span>
       </div>
     </aside>
   );
@@ -3757,13 +3757,13 @@ function workspaceIssueCopy(issue: WorkspaceIssue): {
       return {
         title: "프로젝트 폴더를 찾을 수 없습니다",
         description:
-          "Mac mini에서 폴더를 원래 경로로 복구한 뒤 다시 시도하거나, 더 이상 쓰지 않는 프로젝트를 목록에서 제거해 주세요.",
+          "Naru 서버에서 폴더를 원래 경로로 복구한 뒤 다시 시도하거나, 더 이상 쓰지 않는 프로젝트를 목록에서 제거해 주세요.",
       };
     case "PROJECT_PERMISSION_DENIED":
       return {
         title: "프로젝트 폴더 권한이 필요합니다",
         description:
-          "Mac mini에서 Naru가 폴더를 읽고 탐색할 수 있도록 권한을 복구한 뒤 다시 시도하거나 프로젝트를 제거해 주세요.",
+          "서버에서 Naru가 폴더를 읽고 탐색할 수 있도록 권한을 복구한 뒤 다시 시도하거나 프로젝트를 제거해 주세요.",
       };
     case "NETWORK_UNAVAILABLE":
       return {

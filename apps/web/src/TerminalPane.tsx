@@ -2505,27 +2505,27 @@ function overlayMessage(
 function launchErrorMessage(code: ErrorCode): ReactNode {
   switch (code) {
     case "CLAUDE_EXECUTABLE_MISSING":
-      return "Mac mini에서 Claude Code CLI 설치 경로를 확인해 주세요.";
+      return "Naru 서버에서 Claude Code CLI 설치 경로를 확인해 주세요.";
     case "ANTIGRAVITY_EXECUTABLE_MISSING":
-      return "Mac mini에서 Antigravity CLI(agy) 설치 경로를 확인해 주세요.";
+      return "Naru 서버에서 Antigravity CLI(agy) 설치 경로를 확인해 주세요.";
     case "CLAUDE_AUTH_REQUIRED":
       return (
         <>
-          Mac mini에서 <code>claude auth login</code>을 완료해 주세요.
+          Naru 서버에서 <code>claude auth login</code>을 완료해 주세요.
         </>
       );
     case "CODEX_EXECUTABLE_MISSING":
-      return "Mac mini에서 Codex CLI 설치 경로를 확인해 주세요.";
+      return "Naru 서버에서 Codex CLI 설치 경로를 확인해 주세요.";
     case "CODEX_AUTH_REQUIRED":
       return (
         <>
-          Mac mini에서 <code>codex login</code>을 완료한 뒤 다시 시작해 주세요.
+          Naru 서버에서 <code>codex login</code>을 완료한 뒤 다시 시작해 주세요.
         </>
       );
     case "CODEX_CONFIG_INVALID":
       return (
         <>
-          Mac mini에서 <code>codex doctor</code>로 설정을 확인해 주세요.
+          Naru 서버에서 <code>codex doctor</code>로 설정을 확인해 주세요.
         </>
       );
     case "PTY_SPAWN_FAILED":

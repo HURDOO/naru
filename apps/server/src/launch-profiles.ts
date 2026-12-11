@@ -309,7 +309,7 @@ export class LaunchProfileRegistry implements PaneLaunchResolver {
       throw new AppError(
         "CLAUDE_AUTH_REQUIRED",
         503,
-        "Claude Code 인증이 필요합니다. Mac mini에서 claude auth login을 완료해 주세요.",
+        "Claude Code 인증이 필요합니다. Naru 서버에서 claude auth login을 완료해 주세요.",
       );
     }
     return executable;
@@ -370,7 +370,7 @@ export class LaunchProfileRegistry implements PaneLaunchResolver {
       throw new AppError(
         "CODEX_CONFIG_INVALID",
         503,
-        "Codex 설정 상태를 확인하지 못했습니다. Mac mini에서 codex doctor를 실행해 주세요.",
+        "Codex 설정 상태를 확인하지 못했습니다. Naru 서버에서 codex doctor를 실행해 주세요.",
       );
     }
 
@@ -380,14 +380,14 @@ export class LaunchProfileRegistry implements PaneLaunchResolver {
       throw new AppError(
         "CODEX_AUTH_REQUIRED",
         503,
-        "Codex 인증이 필요합니다. Mac mini에서 codex login을 완료해 주세요.",
+        "Codex 인증이 필요합니다. Naru 서버에서 codex login을 완료해 주세요.",
       );
     }
     if (checkStatus(report, "config.load") !== "ok") {
       throw new AppError(
         "CODEX_CONFIG_INVALID",
         503,
-        "Codex 설정을 읽지 못했습니다. Mac mini에서 codex doctor를 실행해 주세요.",
+        "Codex 설정을 읽지 못했습니다. Naru 서버에서 codex doctor를 실행해 주세요.",
       );
     }
     this.#codexCheckedAt = now;
@@ -569,7 +569,7 @@ function throwCodexExecutableMissing(): never {
   throw new AppError(
     "CODEX_EXECUTABLE_MISSING",
     503,
-    "Codex CLI를 찾을 수 없습니다. Mac mini의 설치 상태를 확인해 주세요.",
+    "Codex CLI를 찾을 수 없습니다. Naru 서버의 설치 상태를 확인해 주세요.",
   );
 }
 

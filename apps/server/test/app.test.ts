@@ -1747,7 +1747,7 @@ describe("Naru HTTP API", () => {
           throw new AppError(
             "CODEX_AUTH_REQUIRED",
             503,
-            "Codex 인증이 필요합니다. Mac mini에서 codex login을 완료해 주세요.",
+            "Codex 인증이 필요합니다. Naru 서버에서 codex login을 완료해 주세요.",
           );
         }
         return {

@@ -644,7 +644,7 @@ function documentErrorMessage(cause: unknown): string {
       case "DOCS_FILE_TOO_LARGE":
         return "파일이 1 MiB 표시 상한을 넘었습니다. 터미널이나 로컬 편집기에서 확인해 주세요.";
       case "DOCS_PERMISSION_DENIED":
-        return "Mac mini에서 이 문서의 읽기 권한을 확인해 주세요.";
+        return "Naru 서버에서 이 문서의 읽기 권한을 확인해 주세요.";
       case "DOCS_OUTSIDE_ROOT":
         return "프로젝트 문서 경계를 벗어나는 심볼릭 링크나 경로는 열 수 없습니다.";
       case "DOCS_FILE_MISSING":
