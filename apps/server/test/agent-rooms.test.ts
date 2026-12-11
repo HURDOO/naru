@@ -504,6 +504,8 @@ describe("merging a room's task (AP-D090)", () => {
     expect(f.core.listOpenHandoffs(HUMAN, f.transfer.id)).toEqual([]);
     // The guidance says who calls reviewers, and that the orchestrator does not review.
     expect(orchestrationGuidance("worker", "")).toContain("only\n  reviewers give them");
+    // Codex keeps to "no new agents unless the person asks" (2026-12-11): say they did.
+    expect(orchestrationGuidance("worker", "")).toContain("not a new\n  agent they must approve");
     expect(orchestrationGuidance("project-orchestrator", "")).toContain(
       "You do not review a room's work",
     );

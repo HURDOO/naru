@@ -217,7 +217,10 @@ const ROLES: Readonly<Record<Exclude<AgentRole, "main-orchestrator">, string>> =
 - A room's piece needs two reviews, correctness and intent (\`submit_review\`), and only
   reviewers give them. Call a reviewer yourself when the piece is ready: \`call_worker\` with
   \`role\` reviewer and the \`task_id\`, then \`say\` to it what to check. Reviewers do not count
-  toward the room's limit, so do not ask the person or the orchestrator for one.
+  toward the room's limit, so do not ask the person or the orchestrator for one: the person asked
+  for reviewed work when they opened the room, so calling a reviewer is that request, not a new
+  agent they must approve. A reviewer already in the room for another task does not take yours;
+  call a new one for your \`task_id\`.
 - To merge in a room: when both reviews pass, tell the person what changed, how you got there and
   what you checked, then \`request_merge\`. The person approves on their stream and your project's
   orchestrator gives its OK; you wake for each, then \`merge_task\`. A new commit needs a new ask.
