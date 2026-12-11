@@ -8,6 +8,7 @@ import type { HandoffDrafts } from "./api";
 import { useDraft } from "./draft-storage";
 import { seenDraftFor, useHandoffDrafts } from "./handoff-drafts";
 import { oneLine } from "./next-model";
+import { openAddressInTab, opensThroughEntrance } from "./preview-open";
 import { MovedNotice, RequestDetails } from "./RequestDetails";
 import { useStream } from "./stream-context";
 import {
@@ -705,6 +706,13 @@ function CardActions({
               href={attachment.url}
               target="_blank"
               rel="noreferrer noopener"
+              onClick={(event) => {
+                // A server on Naru's computer opens through the preview entrance, so the link
+                // works from a phone or another network too (2026-12-11: a container address).
+                if (!opensThroughEntrance(app.api, attachment.url)) return;
+                event.preventDefault();
+                void openAddressInTab(app.api, attachment.url);
+              }}
             >
               {attachment.label ?? "열기"}
               <svg

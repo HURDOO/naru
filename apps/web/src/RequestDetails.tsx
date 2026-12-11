@@ -3,6 +3,7 @@ import { useAgentApp } from "./agent-context";
 import { ChatMarkdown } from "./agent-ui";
 import type { HandoffDrafts } from "./api";
 import { versionMoved } from "./handoff-drafts";
+import { openAddressInTab, opensThroughEntrance } from "./preview-open";
 import { requestDetails } from "./stream-model";
 
 /**
@@ -100,7 +101,16 @@ export function RequestDetails({
               if (attachment.kind === "url") {
                 return (
                   <li key={key}>
-                    <a href={attachment.url} target="_blank" rel="noreferrer noopener">
+                    <a
+                      href={attachment.url}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      onClick={(event) => {
+                        if (!opensThroughEntrance(app.api, attachment.url)) return;
+                        event.preventDefault();
+                        void openAddressInTab(app.api, attachment.url);
+                      }}
+                    >
                       {attachment.label ?? attachment.url} ↗
                     </a>
                   </li>
