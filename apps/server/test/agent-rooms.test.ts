@@ -8,6 +8,7 @@ import type {
 import { ROOM_LIMITS } from "@naru/contracts/naru-agent/v1/room";
 import { AgentPlatformCore, AgentPlatformError } from "../src/agent-platform/core.js";
 import { AGENT_TOOLS } from "../src/agent-platform/tools.js";
+import { agentDown } from "../src/agent-platform/room-routes.js";
 import { OrchestratorWakeups, type WakeupBatch } from "../src/agent-platform/wakeups.js";
 import { roleSettings } from "../src/agent-runtime/claude/agent-panes.js";
 import { roleCodexArguments, roleMcpServer } from "../src/agent-runtime/codex/agent-panes.js";
@@ -766,3 +767,21 @@ async function flush(): Promise<void> {
     await new Promise((resolve) => setImmediate(resolve));
   }
 }
+
+describe("starting a room's agent again (2026-12-11)", () => {
+  it("counts an agent still starting a minute after its launch as down, so words start it again", () => {
+    const agent = {
+      retiredAt: null,
+      native: false,
+      runtime: "codex",
+      status: "starting",
+      updatedAt: "2026-12-11T09:00:00.000Z",
+    } as unknown as AgentSession;
+    const at = (iso: string) => Date.parse(iso);
+    expect(agentDown(agent, at("2026-12-11T09:00:30.000Z"))).toBe(false);
+    expect(agentDown(agent, at("2026-12-11T09:01:01.000Z"))).toBe(true);
+    expect(agentDown({ ...agent, status: "failed" }, at("2026-12-11T09:00:01.000Z"))).toBe(true);
+    expect(agentDown({ ...agent, status: "active" }, at("2026-12-11T10:00:00.000Z"))).toBe(false);
+    expect(agentDown({ ...agent, native: true, status: "failed" }, 0)).toBe(false);
+  });
+});

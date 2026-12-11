@@ -28,6 +28,24 @@ const DiffQuerySchema = z.strictObject({
   path: z.string().min(1).max(1_024),
 });
 
+/** How long a launch may stay `starting` before the person's words start it again. */
+export const STUCK_START_MS = 60_000;
+
+/**
+ * Whether a managed agent is down, so the person's words start it again: stopped, failed or
+ * unknown, or still `starting` a minute after its launch (a launch the OS refused, 2026-12-11).
+ */
+export function agentDown(agent: AgentSession, now: number): boolean {
+  if (agent.retiredAt || agent.native) return false;
+  if (agent.runtime !== "claude" && agent.runtime !== "codex" && agent.runtime !== "antigravity") {
+    return false;
+  }
+  if (agent.status === "stopped" || agent.status === "failed" || agent.status === "unknown") {
+    return true;
+  }
+  return agent.status === "starting" && now - Date.parse(agent.updatedAt) > STUCK_START_MS;
+}
+
 /** The managed runtime as rooms use it (ManagedAgentSupervisor). */
 export interface RoomRuntime {
   launch(agentSessionId: string): Promise<void>;
@@ -87,11 +105,7 @@ export function registerRoomRoutes(
     }
     return workspace;
   };
-  const down = (agent: AgentSession) =>
-    !agent.retiredAt &&
-    !agent.native &&
-    (agent.runtime === "claude" || agent.runtime === "codex" || agent.runtime === "antigravity") &&
-    (agent.status === "stopped" || agent.status === "failed" || agent.status === "unknown");
+  const down = (agent: AgentSession) => agentDown(agent, Date.now());
 
   /**
    * The project's orchestrator watches every room (AP-D087): Naru starts one if the project has
