@@ -3786,6 +3786,22 @@ export class AgentPlatformCore {
     return this.#store.getWorktree(workProjectId)?.parentProjectId ?? workProjectId;
   }
 
+  /**
+   * Where an agent works now (AP-D049): the worktree it was started in, else the newest worktree
+   * of the open task it is assigned (a room worker makes its own), else its project. Its drafts,
+   * previews and requests name this place. Its session keeps the place it was started in, so a
+   * restart resumes its conversation where that began (2026-12-11).
+   */
+  agentWorkPlace(agentSessionId: string): string | null {
+    const agent = this.#requireAgentSession(agentSessionId);
+    if (agent.workProjectId !== null && agent.workProjectId !== undefined) {
+      return agent.workProjectId;
+    }
+    const task = this.#store.findCurrentTaskForAgent(agent.id);
+    const made = task === null ? undefined : this.#store.listTaskWorktrees([task.id]).at(-1);
+    return made?.projectId ?? agent.projectId;
+  }
+
   /** Whether the actor may start a work place's preview: agents that start processes there. */
   authorizePreview(actor: Actor, workProjectId: string): void {
     this.#requireProject(workProjectId);
@@ -4669,19 +4685,6 @@ export class AgentPlatformCore {
             context.actor.kind === "agent" ? context.actor.agentSessionId : null,
           createdAt: now,
         });
-        // The task's own worker that made it works there from now on: its drafts, previews and
-        // requests name this worktree, not the project it was started in (2026-12-11: a room
-        // worker's draft was stacked in its worktree and its request looked in the project).
-        if (
-          context.actor.kind === "agent" &&
-          task.assigneeAgentSessionId === context.actor.agentSessionId
-        ) {
-          this.#store.setAgentWorkPlace(
-            context.actor.agentSessionId,
-            input.worktreeProjectId,
-            task.id,
-          );
-        }
         const artifact: Artifact = {
           id: this.#newId(),
           taskId: task.id,

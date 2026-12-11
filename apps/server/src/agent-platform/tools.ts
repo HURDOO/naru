@@ -473,8 +473,8 @@ async function resolveCheck(
 /** Where an agent works: its worktree if it has one, else its project (AP-D049). */
 function workPlace(core: AgentPlatformCore, actor: Actor): string {
   if (actor.kind === "agent") {
-    const session = core.getAgentSession(actor, actor.agentSessionId);
-    const place = session.workProjectId ?? session.projectId;
+    core.getAgentSession(actor, actor.agentSessionId);
+    const place = core.agentWorkPlace(actor.agentSessionId);
     if (place !== null) return place;
   }
   throw new AgentPlatformError("AGENT_SCOPE_DENIED", "project_id is required for this agent.");

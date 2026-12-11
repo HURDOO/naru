@@ -787,7 +787,7 @@ describe("starting a room's agent again (2026-12-11)", () => {
 });
 
 describe("a room worker's own worktree (2026-12-11)", () => {
-  it("makes the worktree the worker's work place, so its drafts and requests name the same place", () => {
+  it("makes the worktree the worker's work place, but keeps the place its conversation began in", () => {
     const f = fixture();
     const { room, worker } = f.open("그래프 두 안");
     const task = f.core.createTask(f.ctx(as(worker)), {
@@ -806,8 +806,15 @@ describe("a room worker's own worktree (2026-12-11)", () => {
       worktreeProjectId: worktree.id,
       branch: "naru/chart-1234abcd",
     });
-    const session = f.core.getAgentSession(HUMAN, worker);
-    expect(session.workProjectId).toBe(worktree.id);
-    expect(session.taskId).toBe(task.id);
+    f.core.updateTask(f.ctx(as(worker)), {
+      taskId: task.id,
+      expectedRevision: f.core.getTaskDetail(HUMAN, task.id).task.revision,
+      status: "running",
+    });
+    // Drafts, previews and requests name the worktree (a request's draft_seq was not found).
+    expect(f.core.agentWorkPlace(worker)).toBe(worktree.id);
+    // The session still starts where its Codex conversation began: a restart that moved it to
+    // the worktree died on every resume (2026-12-11, the demo seed's workers).
+    expect(f.core.getAgentSession(HUMAN, worker).workProjectId ?? null).toBeNull();
   });
 });

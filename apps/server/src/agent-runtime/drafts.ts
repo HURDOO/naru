@@ -136,8 +136,7 @@ export class WorkDrafts {
     if (event.data.previousStatus !== "active" || event.data.status !== "idle") return;
     let place: string | null;
     try {
-      const agent = this.#options.core.getAgentSession(SYSTEM, event.subjectId);
-      place = agent.workProjectId ?? agent.projectId;
+      place = this.#options.core.agentWorkPlace(event.subjectId);
     } catch {
       return;
     }
