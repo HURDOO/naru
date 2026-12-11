@@ -12,6 +12,7 @@ import { OrchestratorWakeups, type WakeupBatch } from "../src/agent-platform/wak
 import { roleSettings } from "../src/agent-runtime/claude/agent-panes.js";
 import { roleCodexArguments, roleMcpServer } from "../src/agent-runtime/codex/agent-panes.js";
 import { parseNumstat } from "../src/agent-runtime/workspace.js";
+import { orchestrationGuidance } from "../src/agent-runtime/orchestration-skill.js";
 import { wakeupText } from "../src/agent-runtime/supervisor.js";
 import { NaruRepository } from "../src/database.js";
 
@@ -457,6 +458,55 @@ describe("merging a room's task (AP-D090)", () => {
     }
     return { ...f, room, worker, task };
   }
+
+  it("points the orchestrator and the worker to a reviewer instead of the person (12-11: the worker asked the person for a review-only agent)", () => {
+    const f = fixture();
+    const { room, worker } = f.open("쿠키 정리");
+    const task = f.core.createTask(f.ctx(as(worker)), {
+      projectId: f.transfer.id,
+      title: "쿠키 정리",
+      purpose: "",
+      completionCriteria: [],
+      originInstructionId: room.id,
+    });
+    for (const actor of [f.cabin, worker]) {
+      let caught: unknown;
+      try {
+        f.core.submitReview(f.ctx(as(actor)), {
+          taskId: task.id,
+          kind: "correctness",
+          verdict: "pass",
+          findings: "ok",
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(AgentPlatformError);
+      expect((caught as AgentPlatformError).code).toBe("AGENT_ROLE_DENIED");
+      expect((caught as AgentPlatformError).message).toContain("call_worker");
+    }
+    // A room at its worker limit still gets its reviewer without asking the person.
+    for (let i = 1; i < ROOM_LIMITS.workers; i += 1) {
+      f.core.callRoomAgent(f.ctx(as(worker)), {
+        projectId: f.transfer.id,
+        role: "worker",
+        runtime: "claude",
+      });
+    }
+    const reviewer = f.core.callRoomAgent(f.ctx(as(worker)), {
+      projectId: f.transfer.id,
+      role: "reviewer",
+      runtime: "claude",
+      taskId: task.id,
+    });
+    expect(reviewer.role).toBe("reviewer");
+    expect(f.core.listOpenHandoffs(HUMAN, f.transfer.id)).toEqual([]);
+    // The guidance says who calls reviewers, and that the orchestrator does not review.
+    expect(orchestrationGuidance("worker", "")).toContain("only\n  reviewers give them");
+    expect(orchestrationGuidance("project-orchestrator", "")).toContain(
+      "You do not review a room's work",
+    );
+  });
 
   it("needs the person's approval and the orchestrator's OK for the commit asked", () => {
     const f = merging();

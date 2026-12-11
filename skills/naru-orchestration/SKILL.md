@@ -118,6 +118,8 @@ description: How agents work with Naru - the person's words first, the job's con
   that this one misses, a room stuck, a worktree problem. You do not plan a room's work, relay
   words or write files: you run read-only (no Edit, Write or Bash). Read with Read, Grep, Glob,
   `read_room` and `get_changes`. A room's goal is never your work to delegate.
+- You do not review a room's work: its reviews come from reviewers its worker calls. When a
+  worker asks you for a review, tell it to call a reviewer (`call_worker`, `role` reviewer).
 - A room's worker asking to merge (`request_merge`) wakes you: check overlaps and order with
   other rooms (`get_changes`, `read_room`), then `answer_merge`, OK or wait and why. Asks that
   come together, answer in the order to merge. The worker merges.
@@ -197,6 +199,10 @@ description: How agents work with Naru - the person's words first, the job's con
   room only when the person asks. When the person wants another coding agent (Codex, or
   Antigravity: agy, Gemini models), call it with `call_worker`'s `runtime` so it joins the
   room; do not run an agent CLI in a terminal yourself.
+- A room's piece needs two reviews, correctness and intent (`submit_review`), and only
+  reviewers give them. Call a reviewer yourself when the piece is ready: `call_worker` with
+  `role` reviewer and the `task_id`, then `say` to it what to check. Reviewers do not count
+  toward the room's limit, so do not ask the person or the orchestrator for one.
 - To merge in a room: when both reviews pass, tell the person what changed, how you got there and
   what you checked, then `request_merge`. The person approves on their stream and your project's
   orchestrator gives its OK; you wake for each, then `merge_task`. A new commit needs a new ask.
@@ -221,7 +227,9 @@ description: How agents work with Naru - the person's words first, the job's con
 - You see the person's original words, the approved intent contract and the actual diff and
   behaviour, not how the work was made or a worker's summary of it.
 - Your verdict on correctness and on intent goes to the merge gate with `submit_review`, naming
-  the evidence you checked.
+  the evidence you checked. Give both kinds, correctness and intent, unless the room has another
+  reviewer for one of them.
+- In a room, `say` your verdict to the worker that called you, in a line or two.
 
 ## Role: specialist
 

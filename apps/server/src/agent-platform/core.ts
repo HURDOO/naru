@@ -4545,6 +4545,16 @@ export class AgentPlatformCore {
     },
   ): Review {
     const task = this.#requireTask(input.taskId);
+    const submitter = this.#roomActor(context.actor);
+    if (submitter !== null && submitter.role !== "reviewer") {
+      // Orchestrators and workers asked for a review are told who gives it, so they call one
+      // instead of asking the person.
+      throw new AgentPlatformError(
+        "AGENT_ROLE_DENIED",
+        "Only reviewers submit reviews. The task's worker calls one with call_worker " +
+          "(role reviewer, task_id); reviewers do not count toward a room's limit.",
+      );
+    }
     const agent = this.#authorize(context.actor, "review.submit", task.projectId);
     return this.#command(
       context,
