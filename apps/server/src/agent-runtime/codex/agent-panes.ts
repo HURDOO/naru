@@ -64,6 +64,9 @@ export interface CodexAgentLaunchConfig {
   readonly entries: { readonly mcp: string };
   readonly agentSocketPath: string;
   readonly models?: Readonly<Record<AgentRole, string>>;
+  /** One model for every role (NARU_CODEX_MODEL), over `models`. */
+  readonly model?: string;
+  readonly effort?: "minimal" | "low" | "medium" | "high" | "xhigh";
 }
 
 /**
@@ -144,7 +147,8 @@ export class CodexAgentPanes implements CodexAgentPaneLaunchResolver, RunnerLaun
     return {
       runtime: "codex",
       resumeRef: agent.runtimeSessionRef,
-      model: (this.#config.models ?? CODEX_AGENT_MODELS)[agent.role],
+      model: this.#config.model ?? (this.#config.models ?? CODEX_AGENT_MODELS)[agent.role],
+      ...(this.#config.effort === undefined ? {} : { effort: this.#config.effort }),
       mcpServers: {
         naru: roleMcpServer(agent.role, {
           command: this.#config.node.file,

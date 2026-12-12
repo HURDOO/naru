@@ -68,6 +68,11 @@ const RawConfigSchema = z.object({
   NARU_ANTIGRAVITY_PATH: z.string().min(1).optional(),
   /** Chrome or Chromium for drafts' pictures (AP-D076); macOS Chrome's path when unset. */
   NARU_DRAFT_BROWSER_PATH: z.string().min(1).optional(),
+  NARU_CODEX_MODEL: z
+    .string()
+    .regex(/^[A-Za-z0-9._-]{1,100}$/u)
+    .optional(),
+  NARU_CODEX_EFFORT: z.enum(["minimal", "low", "medium", "high", "xhigh"]).optional(),
   NARU_DEFAULT_AGENT_PANE_KIND: z.enum(["codex", "claude"]).default("codex"),
   /** Agent Platform (docs/agent-platform-v0) is off unless explicitly enabled. */
   NARU_AGENT_PLATFORM: z.enum(["0", "1"]).default("0"),
@@ -167,6 +172,9 @@ interface AppConfigBase {
   antigravityExecutable?: string;
   /** The Chrome or Chromium program that takes drafts' pictures (AP-D076); macOS Chrome if unset. */
   draftBrowserExecutable?: string;
+  /** The model and reasoning effort of Naru's Codex agents, when not Naru's default. */
+  codexAgentModel?: string;
+  codexAgentEffort?: "minimal" | "low" | "medium" | "high" | "xhigh";
   defaultAgentPaneKind?: "codex" | "claude";
   agentPlatform?: boolean;
   claudeAgentSdkPath?: string;
@@ -295,6 +303,8 @@ export function loadConfig(
     ...(raw.NARU_CLAUDE_PATH === undefined
       ? {}
       : { claudeExecutable: validateExecutablePath(raw.NARU_CLAUDE_PATH, "NARU_CLAUDE_PATH") }),
+    ...(raw.NARU_CODEX_MODEL === undefined ? {} : { codexAgentModel: raw.NARU_CODEX_MODEL }),
+    ...(raw.NARU_CODEX_EFFORT === undefined ? {} : { codexAgentEffort: raw.NARU_CODEX_EFFORT }),
     ...(raw.NARU_DRAFT_BROWSER_PATH === undefined
       ? {}
       : {

@@ -256,6 +256,7 @@ export class CodexManagedSession {
       for (const [name, server] of Object.entries(plan.mcpServers)) {
         config[`mcp_servers.${name}`] = server;
       }
+      if (plan.effort !== undefined) config.model_reasoning_effort = plan.effort;
       const result = asRecord(
         plan.resumeRef === null
           ? await rpc.request("thread/start", {

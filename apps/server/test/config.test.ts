@@ -374,6 +374,19 @@ describe("loadConfig", () => {
     );
   });
 
+  it("names the model and effort of Naru's Codex agents (12-12: the demo runs a faster model)", () => {
+    expect(
+      loadConfig({
+        ...validEnvironment,
+        NARU_CODEX_MODEL: "gpt-6.2-sol",
+        NARU_CODEX_EFFORT: "medium",
+      }),
+    ).toMatchObject({ codexAgentModel: "gpt-6.2-sol", codexAgentEffort: "medium" });
+    expect(loadConfig(validEnvironment).codexAgentModel).toBeUndefined();
+    expect(() => loadConfig({ ...validEnvironment, NARU_CODEX_MODEL: "gpt 6; rm" })).toThrow();
+    expect(() => loadConfig({ ...validEnvironment, NARU_CODEX_EFFORT: "max" })).toThrow();
+  });
+
   it("refuses startup when required security settings are missing or weak", () => {
     const missingOrigin = { ...validEnvironment };
     delete missingOrigin.NARU_ALLOWED_ORIGINS;

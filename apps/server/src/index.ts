@@ -108,6 +108,8 @@ const codexAgentPanes =
           node: agentProcessEntries(config.environment === "production").node,
           entries: { mcp: agentProcessEntries(config.environment === "production").entries.mcp },
           agentSocketPath: agentSocket.socketPath,
+          ...(config.codexAgentModel === undefined ? {} : { model: config.codexAgentModel }),
+          ...(config.codexAgentEffort === undefined ? {} : { effort: config.codexAgentEffort }),
         },
         core: agentPlatform,
         repository,

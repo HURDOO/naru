@@ -116,6 +116,7 @@ export const CodexRunnerPlanSchema = z.strictObject({
   runtime: z.literal("codex"),
   resumeRef: Id.nullable(),
   model: z.string().min(1).max(200),
+  effort: z.enum(["minimal", "low", "medium", "high", "xhigh"]).optional(),
   mcpServers: z.record(z.string().regex(/^[a-z_]{1,40}$/), z.unknown()),
   instructions: z.string().max(64_000),
 });
