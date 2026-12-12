@@ -920,6 +920,48 @@ describe("NaruRepository", () => {
 });
 
 describe("database migrations", () => {
+  it.each([39, 40])("keeps the v3 experiment at v%i outside v4", (version) => {
+    const db = new Database(":memory:");
+    try {
+      runDatabaseMigrations(
+        db,
+        DATABASE_MIGRATIONS.filter((m) => m.version <= 38),
+      );
+      db.prepare("INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)").run(
+        version,
+        "2026-12-12T00:00:00.000Z",
+      );
+      expect(() => runDatabaseMigrations(db)).toThrow(/separate instance/);
+      expect(
+        db.prepare("SELECT name FROM sqlite_master WHERE name='agent_project_guidance'").get(),
+      ).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  });
+
+  it("adds room review bindings to v38 without inventing old consent", () => {
+    const db = new Database(":memory:");
+    try {
+      runDatabaseMigrations(
+        db,
+        DATABASE_MIGRATIONS.filter((m) => m.version <= 38),
+      );
+      db.pragma("foreign_keys=OFF");
+      db.prepare(
+        "INSERT INTO agent_reviews(id,task_id,kind,verdict,findings,created_at) VALUES(?,?,?,?,?,?)",
+      ).run(randomUUID(), randomUUID(), "intent", "pass", "legacy", "2026-12-12T00:00:00.000Z");
+      db.pragma("foreign_keys=ON");
+      runDatabaseMigrations(db);
+      runDatabaseMigrations(db);
+      expect(
+        db.prepare("SELECT reviewed_commit,intent_version,verdict FROM agent_reviews").get(),
+      ).toEqual({ reviewed_commit: null, intent_version: null, verdict: "pass" });
+      expect(db.prepare("SELECT * FROM agent_merge_paths").all()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
   it("upgrades legacy schema, preserves data and is safe to rerun", () => {
     const database = new Database(":memory:");
     database.pragma("foreign_keys = ON");
@@ -988,6 +1030,7 @@ describe("database migrations", () => {
         { version: 36 },
         { version: 37 },
         { version: 38 },
+        { version: 41 },
       ]);
       expect(database.prepare("SELECT * FROM project_groups").get()).toMatchObject({
         id: "11111111-1111-4111-8111-111111111111",

@@ -62,23 +62,32 @@ export function JobResult({
   const report = job.report ?? null;
   const decisions = report === null ? [] : reportDecisions(report, record.handoffs);
   const openDecisions = decisions.filter((decision) => decision.status === "open");
-  const unanswered = openDecisions.filter((decision) => answers[decision.id] === undefined);
+  const unanswered = openDecisions.filter(
+    (decision) => answers[`${decision.id}:${decision.round ?? 1}`] === undefined,
+  );
   const live = job.tasks.filter((entry) => entry.task.status !== "cancelled");
 
   /** Sends the decisions picked here; with `all`, the rest go as recommended. */
   const sendDecisions = async (all: boolean): Promise<boolean> => {
     const sending = openDecisions.flatMap((decision) => {
-      const chosen = answers[decision.id];
+      const chosen = answers[`${decision.id}:${decision.round ?? 1}`];
       if (chosen !== undefined) return [{ decision, chosen, text: chosen }];
       if (!all) return [];
       const recommended = decision.payload.recommendation;
-      return [{ decision, chosen: recommended, text: `추천대로: ${recommended}` }];
+      return [
+        {
+          decision,
+          chosen:
+            decision.payload.options.find((option) => option.label === recommended)?.label ?? null,
+          text: `추천대로: ${recommended}`,
+        },
+      ];
     });
     if (sending.length === 0) return true;
     return app.act(`결정 ${sending.length}개를 전했습니다.`, () =>
       Promise.all(
         sending.map((item) =>
-          app.api.resolveHandoff(item.decision.id, item.text, item.chosen, item.decision.draftId),
+          app.api.resolveHandoff(item.decision, item.text, item.chosen, item.decision.draftId),
         ),
       ),
     );
@@ -357,8 +366,8 @@ function ReportCard({
             <Decision
               key={decision.id}
               decision={decision}
-              chosen={answers[decision.id] ?? null}
-              onChoose={(label) => onAnswer(decision.id, label)}
+              chosen={answers[`${decision.id}:${decision.round ?? 1}`] ?? null}
+              onChoose={(label) => onAnswer(`${decision.id}:${decision.round ?? 1}`, label)}
             />
           ))}
         </section>

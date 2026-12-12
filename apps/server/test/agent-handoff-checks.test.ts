@@ -314,7 +314,7 @@ describe("check requests (AP-D050)", () => {
       expect.objectContaining({ subjectId: handoff.id, data: { kind: "manual-test", round: 2 } }),
     ]);
     // [진행] closes it; then it cannot change.
-    f.core.resolveHandoff(f.ctx(HUMAN), { handoffId: handoff.id, decision: "진행" });
+    f.core.resolveHandoff(f.ctx(HUMAN), { handoffId: handoff.id, decision: "진행", seenRound: 2 });
     expectCode(
       () => f.core.updateHandoff(f.ctx(agent(f.worker)), { handoffId: handoff.id, payload: next }),
       "AGENT_INVALID_STATE",

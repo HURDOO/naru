@@ -35,6 +35,46 @@ afterEach(async () => {
 });
 
 describe("Agent Platform browser API", () => {
+  it("fences project guidance by origin, session, CSRF, controller, idempotency and revision", async () => {
+    const f = await createFixture(true);
+    const url = "/api/agent/projects/" + f.projectId + "/guidance";
+    const login = await f.login();
+    const key = "90000000-0000-4000-8000-000000000111";
+    const write = (
+      headers: Record<string, string>,
+      idempotencyKey = key,
+      expectedRevision = 0,
+      text: string | null = "예시는 pnpm",
+    ) =>
+      f.app.inject({
+        method: "POST",
+        url,
+        headers,
+        payload: { text, expectedRevision, idempotencyKey },
+      });
+    expect((await write({ origin })).statusCode).toBe(401);
+    expect((await write({ origin, cookie: login.cookie })).statusCode).toBe(403);
+    expect(
+      (await write({ origin, cookie: login.cookie, "x-csrf-token": login.csrfToken })).statusCode,
+    ).toBe(409);
+    const controller = await f.controller(login);
+    expect((await write({ ...controller, origin: "https://other.invalid" })).statusCode).toBe(403);
+    expect((await write({ ...controller, [NARU_SURFACE_GENERATION_HEADER]: "0" })).statusCode).toBe(
+      409,
+    );
+    const first = await write(controller);
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toMatchObject({ revision: 1, text: "예시는 pnpm" });
+    expect((await write(controller)).json()).toEqual(first.json());
+    const second = "90000000-0000-4000-8000-000000000112";
+    expect((await write(controller, second, 0, null)).json()).toMatchObject({
+      code: "AGENT_REVISION_STALE",
+    });
+    expect((await write(controller, second, 1, null)).json()).toMatchObject({
+      revision: 2,
+      text: null,
+    });
+  });
   it("is absent unless the core is supplied", async () => {
     const fixture = await createFixture(false);
     const login = await fixture.login();

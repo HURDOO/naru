@@ -10,36 +10,43 @@ export const SCREEN_CHOICE_KEY = "naru.screen";
 
 /**
  * `?ui=next` or `?ui=old` in the address chooses and is remembered on this device; otherwise the
- * remembered choice, else the old screen. Storage may be missing (private windows): then the
+ * remembered choice. Independent apps start on the stream and isolate their settings by base path. Storage may be missing (private windows): then the
  * choice lasts for this page only.
  */
 export function readScreenChoice(
   search: string,
   storage: Pick<Storage, "getItem" | "setItem"> | null,
+  basePath = "/",
 ): ScreenChoice {
+  const key = basePath === "/" ? SCREEN_CHOICE_KEY : SCREEN_CHOICE_KEY + ":" + basePath;
+  const initial = basePath === "/" ? "old" : "d";
   const asked = new URLSearchParams(search).get("ui");
   if (asked === "next" || asked === "old" || asked === "d") {
     try {
-      storage?.setItem(SCREEN_CHOICE_KEY, asked);
+      storage?.setItem(key, asked);
     } catch {
       // The choice still holds for this page.
     }
     return asked;
   }
   try {
-    const stored = storage?.getItem(SCREEN_CHOICE_KEY);
-    return stored === "next" || stored === "d" ? stored : "old";
+    const stored = storage?.getItem(key);
+    return stored === "next" || stored === "d" || stored === "old" ? stored : initial;
   } catch {
-    return "old";
+    return initial;
   }
 }
 
 export function writeScreenChoice(
   choice: ScreenChoice,
   storage: Pick<Storage, "setItem"> | null,
+  basePath = "/",
 ): void {
   try {
-    storage?.setItem(SCREEN_CHOICE_KEY, choice);
+    storage?.setItem(
+      basePath === "/" ? SCREEN_CHOICE_KEY : SCREEN_CHOICE_KEY + ":" + basePath,
+      choice,
+    );
   } catch {
     // Without storage the choice lasts for this page.
   }

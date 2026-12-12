@@ -86,7 +86,8 @@ export class OrchestratorWakeups {
     this.#minIntervalMs = options.minIntervalMs ?? 5_000;
     this.#maxTurnsPerHour = options.maxTurnsPerHour ?? 60;
     this.#watchIntervalMs = options.watchIntervalMs ?? 90_000;
-    this.#maxWatchTurnsPerHour = options.maxWatchTurnsPerHour ?? 12;
+    // Ambient watching is an explicit experiment. Production acts on mentions, conflicts and stalls.
+    this.#maxWatchTurnsPerHour = options.maxWatchTurnsPerHour ?? 0;
     this.#turnTimeoutMs = options.turnTimeoutMs ?? 30 * 60_000;
     this.#now = options.now ?? Date.now;
     this.#setTimer =
@@ -209,7 +210,12 @@ export class OrchestratorWakeups {
       event,
       urgency: urgencyFor(session, event, this.#core),
     }));
-    const events = marked.filter((item) => item.urgency !== null).map((item) => item.event);
+    const events = marked
+      .filter(
+        (item) =>
+          item.urgency === "now" || (item.urgency === "watch" && this.#maxWatchTurnsPerHour > 0),
+      )
+      .map((item) => item.event);
     const toSeq = scanned.at(-1)?.seq ?? afterSeq;
     if (events.length === 0) {
       // Only self-caused or irrelevant events: skip them without spending a turn.
@@ -423,6 +429,12 @@ function relevantTo(
   if (orchestrator.role === "project-orchestrator") {
     // Its own project only: the person's global goals reach it through the main orchestrator.
     if (event.projectId !== orchestrator.projectId) return false;
+    if (
+      event.type === "project.stalled" &&
+      event.data.recipient === "worker" &&
+      event.data.stage === "orchestrator"
+    )
+      return false;
     // Its own registration is its first turn: it reads the work waiting for it.
     if (event.type === "agent_session.registered") return event.subjectId === orchestrator.id;
     // A second orchestrator of the project (an older one came back, or the person started one)

@@ -187,6 +187,7 @@ export interface JobConversation {
 
 /** A request's drafts (AP-D079): what it asked about, what is current, and its alternatives. */
 export interface HandoffDrafts {
+  readonly round?: number;
   readonly asked: WorkDraft | null;
   /** Newer than `asked` when the work place moved on since. */
   readonly current: WorkDraft | null;
@@ -204,6 +205,7 @@ export interface PaneHandoverView extends PaneHandover {
  * stays through new versions and restarts, the commit it serves and whether it answers.
  */
 export interface WorkPreviewView extends WorkPreview {
+  readonly autoRestart?: { readonly at: string; readonly samePort: boolean };
   /** The work place's name: the project, or the worktree Naru made for a task. */
   readonly name: string;
   readonly state: "running" | "starting" | "not-answering" | "ended" | "failing" | "off";
@@ -1080,12 +1082,13 @@ export class NaruApi {
    * Naru refuses the answer so they look again.
    */
   resolveHandoff(
-    handoffId: string,
+    handoff: Handoff,
     decision: string,
     chosenOption: string | null,
     seenDraftId?: string | null,
   ): Promise<Handoff> {
-    return this.#agentWrite<Handoff>(`/api/agent/handoffs/${handoffId}/resolve`, {
+    return this.#agentWrite<Handoff>(`/api/agent/handoffs/${handoff.id}/resolve`, {
+      seenRound: handoff.round ?? 1,
       decision,
       ...(chosenOption === null ? {} : { chosenOption }),
       ...(seenDraftId === undefined || seenDraftId === null ? {} : { seenDraftId }),
@@ -1093,7 +1096,7 @@ export class NaruApi {
     }).catch((failure: unknown) => {
       if (failure instanceof ApiFailure && failure.code === "AGENT_REVISION_STALE") {
         throw new ApiFailure(
-          "요청한 뒤 판이 바뀌었습니다. 지금 판을 보고 다시 답해 주세요.",
+          "질문이나 시안이 바뀌어 답을 보내지 않았어요. 바뀐 내용을 확인하고 다시 답해 주세요.",
           failure.code,
           failure.status,
           failure.requestId,
@@ -1172,6 +1175,18 @@ export class NaruApi {
 
   projectPlace(projectId: string): Promise<ProjectPlaceView> {
     return this.#request(`/api/agent/projects/${projectId}/place`);
+  }
+
+  setProjectGuidance(
+    projectId: string,
+    text: string | null,
+    expectedRevision: number,
+  ): Promise<NonNullable<ProjectPlaceView["guidance"]>> {
+    return this.#agentWrite(`/api/agent/projects/${projectId}/guidance`, {
+      text,
+      expectedRevision,
+      idempotencyKey: key(),
+    });
   }
 
   /** The person asks a project's orchestrator about now (AP-D087). */

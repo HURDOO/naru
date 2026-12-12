@@ -1,3 +1,4 @@
+import { currentAppBasePath } from "./app-base-path";
 import type {
   ConnectedProjectTarget,
   CreatePaneRequest,
@@ -220,11 +221,11 @@ export default function App(): React.JSX.Element {
   }, []);
   const [agentsAvailable, setAgentsAvailable] = useState(false);
   const [screenChoice, setScreenChoiceState] = useState<ScreenChoice>(() =>
-    readScreenChoice(window.location.search, browserStorage()),
+    readScreenChoice(window.location.search, browserStorage(), currentAppBasePath()),
   );
   const setScreenChoice = useCallback((choice: ScreenChoice): void => {
     setScreenChoiceState(choice);
-    writeScreenChoice(choice, browserStorage());
+    writeScreenChoice(choice, browserStorage(), currentAppBasePath());
   }, []);
   /** What waits for the person across projects, for the top bar on either view. */
   const [agentWaiting, setAgentWaiting] = useState(0);

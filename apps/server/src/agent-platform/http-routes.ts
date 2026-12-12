@@ -630,6 +630,7 @@ export function registerAgentPlatformRoutes(
         ...(input.chosenOption === undefined ? {} : { chosenOption: input.chosenOption }),
         // The version the person looked at (AP-D079): a newer one is answered again.
         ...(input.seenDraftId === undefined ? {} : { seenDraftId: input.seenDraftId }),
+        ...(input.seenRound === undefined ? {} : { seenRound: input.seenRound }),
       },
     );
     if (!replay && runtime !== undefined) answerHeldRequester(core, runtime, handoff);
@@ -866,6 +867,10 @@ export function handoffAnswerText(handoff: Handoff): string {
   return [
     `[Naru] The person answered your question ${handoff.id} (${handoff.kind}).`,
     ...(resolution.chosenOption === null ? [] : [`Chosen option: ${resolution.chosenOption}`]),
+    ...(resolution.seenRound ? ["Round checked: " + resolution.seenRound] : []),
+    ...(resolution.chosenDraftId
+      ? ["Continue from chosen draft: " + resolution.chosenDraftId]
+      : []),
     `Answer: ${resolution.decision}`,
     "Continue from your resumeCondition; get_handoff_status has the details.",
   ].join("\n");

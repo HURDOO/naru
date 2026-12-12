@@ -2,8 +2,10 @@ import type Database from "better-sqlite3";
 import {
   TALK_PERSON,
   type MergeRequest,
+  type MergeOverlap,
   type Room,
   type RoomDocument,
+  type ProjectGuidance,
   type RoomLimitAsk,
   type RoomMember,
   type RoomStage,
@@ -20,6 +22,82 @@ export class AgentRoomStore {
   }
 
   // Rooms ----------------------------------------------------------------------------------------
+
+  guidance(projectId: string): ProjectGuidance | null {
+    return (
+      (this.#database
+        .prepare(
+          "SELECT revision,text,created_at AS createdAt FROM agent_project_guidance WHERE project_id=? ORDER BY revision DESC LIMIT 1",
+        )
+        .get(projectId) as ProjectGuidance | undefined) ?? null
+    );
+  }
+
+  insertGuidance(projectId: string, id: string, guidance: ProjectGuidance): void {
+    this.#database
+      .prepare(
+        "INSERT INTO agent_project_guidance (id,project_id,revision,text,created_at) VALUES (?,?,?,?,?)",
+      )
+      .run(id, projectId, guidance.revision, guidance.text, guidance.createdAt);
+  }
+
+  guidanceById(id: string): ProjectGuidance {
+    return this.#database
+      .prepare(
+        "SELECT revision, text, created_at AS createdAt FROM agent_project_guidance WHERE id=?",
+      )
+      .get(id) as ProjectGuidance;
+  }
+
+  /** No screen limit. Older unanswered words count even after a room filled with new talk. */
+  monitoredRoomIds(): string[] {
+    return this.#database
+      .prepare(
+        `
+      SELECT r.goal_instruction_id FROM agent_rooms r LEFT JOIN agent_jobs j USING(goal_instruction_id)
+      WHERE r.stopped_at IS NULL AND j.completed_at IS NULL
+    `,
+      )
+      .pluck()
+      .all() as string[];
+  }
+
+  pendingWords(roomId: string): { id: string; agentSessionId: string; createdAt: string }[] {
+    return this.#database
+      .prepare(
+        `
+      SELECT t.id, r.agent_session_id AS agentSessionId,t.created_at AS createdAt
+      FROM agent_talk t JOIN agent_talk_receipts r ON r.talk_id=t.id
+      WHERE t.goal_instruction_id=? AND r.delivered_at IS NULL ORDER BY t.created_at,t.rowid
+    `,
+      )
+      .all(roomId) as { id: string; agentSessionId: string; createdAt: string }[];
+  }
+
+  /** Only new human words or decisions change the room's human instruction version. */
+  latestHumanInput(roomId: string): [string | null, string | null] {
+    const say = this.#database
+      .prepare(
+        `
+      SELECT id FROM agent_talk WHERE goal_instruction_id=? AND kind='say' AND author_agent_session_id IS NULL
+      ORDER BY created_at DESC, rowid DESC LIMIT 1
+    `,
+      )
+      .pluck()
+      .get(roomId) as string | undefined;
+    const decision = this.#database
+      .prepare(
+        `
+      SELECT handoff.id FROM agent_handoffs handoff
+      LEFT JOIN agent_events event ON event.subject_id=handoff.id AND event.type='handoff.resolved'
+      WHERE handoff.job_goal_id=? AND handoff.status='resolved'
+      ORDER BY event.seq DESC,handoff.resolved_at DESC,handoff.rowid DESC LIMIT 1
+    `,
+      )
+      .pluck()
+      .get(roomId) as string | undefined;
+    return [say ?? null, decision ?? null];
+  }
 
   insertRoom(room: Room): void {
     this.#database
@@ -331,8 +409,8 @@ export class AgentRoomStore {
       .prepare(
         `INSERT INTO agent_merge_requests (
            id, task_id, goal_instruction_id, requested_by, head_commit, note, person, person_at,
-           lead, lead_by, lead_note, lead_at, status, created_at, closed_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           lead, lead_by, lead_note, lead_at, status, created_at, closed_at, intent_version
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         request.id,
@@ -350,7 +428,40 @@ export class AgentRoomStore {
         request.status,
         request.createdAt,
         request.closedAt,
+        request.intentVersion ?? null,
       );
+  }
+
+  recordMergePaths(requestId: string, digests: readonly string[]): void {
+    const insert = this.#database.prepare(
+      "INSERT INTO agent_merge_paths(request_id,digest) VALUES(?,?)",
+    );
+    for (const digest of new Set(digests)) insert.run(requestId, digest);
+  }
+
+  overlappingMerges(requestId: string): MergeOverlap[] {
+    // Compare committed Git paths only. A room may have workers from more than one project.
+    return this.#database
+      .prepare(
+        `
+      SELECT other.id AS requestId, other.goal_instruction_id AS roomId,
+             count(*) AS files, other.lead AS lead
+      FROM agent_merge_requests mine
+      JOIN agent_tasks task ON task.id=mine.task_id
+      JOIN agent_merge_paths own ON own.request_id=mine.id
+      JOIN agent_merge_paths shared ON shared.digest=own.digest
+      JOIN agent_merge_requests other ON other.id=shared.request_id
+      JOIN agent_tasks their_task ON their_task.id=other.task_id
+      JOIN agent_rooms room ON room.goal_instruction_id=other.goal_instruction_id
+      LEFT JOIN agent_jobs job ON job.goal_instruction_id=room.goal_instruction_id
+      WHERE mine.id=? AND task.project_id=their_task.project_id
+        AND other.goal_instruction_id<>mine.goal_instruction_id
+        AND other.status='open' AND other.person IS NOT 'declined'
+        AND room.stopped_at IS NULL AND job.completed_at IS NULL
+      GROUP BY other.id ORDER BY other.created_at,other.rowid
+    `,
+      )
+      .all(requestId) as unknown as MergeOverlap[];
   }
 
   updateMergeRequest(request: MergeRequest): void {
@@ -489,6 +600,7 @@ interface MergeRow {
   goal_instruction_id: string;
   requested_by: string;
   head_commit: string;
+  intent_version: string | null;
   note: string;
   person: MergeRequest["person"];
   person_at: string | null;
@@ -508,6 +620,7 @@ function mergeFromRow(row: MergeRow): MergeRequest {
     roomId: row.goal_instruction_id,
     requestedBy: row.requested_by,
     headCommit: row.head_commit,
+    ...(row.intent_version == null ? {} : { intentVersion: row.intent_version }),
     note: row.note,
     person: row.person,
     personAt: row.person_at,

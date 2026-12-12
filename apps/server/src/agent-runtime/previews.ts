@@ -45,6 +45,7 @@ export interface PreviewView extends WorkPreview {
   readonly tailnetUrl: string | null;
   /** HEAD of the work place now; differs from `commit` when the preview is behind. */
   readonly currentCommit: string | null;
+  readonly autoRestart?: { readonly at: string; readonly samePort: boolean };
 }
 
 export interface WorkPreviewsOptions {
@@ -187,7 +188,7 @@ export class WorkPreviews {
           this.#quickEnds.delete(preview.workProjectId);
         }
         try {
-          await this.#restart(preview.workProjectId);
+          await this.#restart(preview.workProjectId, true);
           started += 1;
         } catch {
           // A work place gone or a port held elsewhere is tried again on the next round.
@@ -224,6 +225,7 @@ export class WorkPreviews {
       url: address === null ? null : `http://${address}:${preview.port}${preview.path}`,
       tailnetUrl: tailnet === null ? null : `http://${tailnet}:${preview.port}${preview.path}`,
       currentCommit,
+      ...this.#options.core.previewRecovery(SYSTEM, preview),
     };
   }
 
@@ -239,7 +241,7 @@ export class WorkPreviews {
     return this.#now() - since < ANSWER_GRACE_MS ? "starting" : "not-answering";
   }
 
-  async #restart(workProjectId: string): Promise<PreviewView> {
+  async #restart(workProjectId: string, automatic = false): Promise<PreviewView> {
     const preview = this.#options.core.getPreview(SYSTEM, workProjectId);
     if (preview === null) {
       throw new AgentPlatformError("AGENT_NOT_FOUND", "This work place has no preview yet.");
@@ -249,6 +251,7 @@ export class WorkPreviews {
       workProjectId,
       preview.command,
       preview.path,
+      automatic,
     );
   }
 
@@ -270,6 +273,7 @@ export class WorkPreviews {
     workProjectId: string,
     command: string,
     path: string,
+    automatic = false,
   ): Promise<PreviewView> {
     const { core } = this.#options;
     const project = this.#options.project(workProjectId);
@@ -311,6 +315,7 @@ export class WorkPreviews {
       path,
       processId: process.id,
       commit,
+      ...(automatic ? { automatic: true } : {}),
       ...movedFrom,
     });
     return this.view(preview);

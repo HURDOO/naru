@@ -330,7 +330,7 @@ function HandoffSheet({
           setBusy(true);
           void app
             .act("답을 보냈습니다.", () =>
-              app.api.resolveHandoff(handoff.id, text, option, seenDraftId),
+              app.api.resolveHandoff(handoff, text, option, seenDraftId),
             )
             .then((done) => {
               setBusy(false);
@@ -482,7 +482,7 @@ export function ProceedButton({
           .act("진행하라고 전했습니다.", () =>
             // The card is about the request's draft: a newer one is looked at in the sheet.
             app.api.resolveHandoff(
-              handoff.id,
+              handoff,
               extra === "" ? "진행" : `진행\n\n${extra}`,
               null,
               handoff.draftId,

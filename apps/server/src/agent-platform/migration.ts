@@ -1,6 +1,42 @@
 import type { DatabaseMigration } from "../database.js";
 import { pickAgentNameWord } from "./agent-names.js";
 
+/** v41 belongs to the independent v4 app. v39/40 are the incompatible v3 experiment. */
+export const AGENT_RETURN_MIGRATION: DatabaseMigration = {
+  version: 41,
+  migrate(database) {
+    if (database.prepare("SELECT 1 FROM schema_migrations WHERE version IN (39,40)").get()) {
+      throw new Error(
+        "The v3 experiment needs its own database. Install v4 in a separate instance.",
+      );
+    }
+    database.exec(`
+      CREATE TABLE agent_project_guidance (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        revision INTEGER NOT NULL CHECK(revision>0),
+        text TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE(project_id, revision)
+      );
+      ALTER TABLE agent_reviews ADD COLUMN reviewed_commit TEXT;
+      ALTER TABLE agent_reviews ADD COLUMN intent_version TEXT;
+      ALTER TABLE agent_merge_requests ADD COLUMN intent_version TEXT;
+      CREATE TABLE agent_merge_paths (
+        request_id TEXT NOT NULL REFERENCES agent_merge_requests(id) ON DELETE CASCADE,
+        digest TEXT NOT NULL CHECK(length(digest)=64),
+        PRIMARY KEY(request_id,digest)
+      ) WITHOUT ROWID;
+      CREATE INDEX agent_merge_paths_digest ON agent_merge_paths(digest);
+      CREATE INDEX agent_handoffs_job_time ON agent_handoffs(job_goal_id,status,resolved_at);
+      CREATE INDEX agent_events_subject ON agent_events(subject_id,type,seq);
+      CREATE INDEX agent_events_correlated ON agent_events(correlation_id, type, seq);
+      CREATE INDEX agent_reviews_task_time ON agent_reviews(task_id,created_at);
+      CREATE INDEX agent_artifacts_task_time ON agent_artifacts(task_id,created_at);
+    `);
+  },
+};
+
 /**
  * v38 (AP-D095): when each agent took the person's words in. A busy agent takes them only with its
  * next turn (AP-D011), so the room shows them as waiting until then and places them where they

@@ -72,7 +72,7 @@ export function PlaceScreen({ projectId }: { readonly projectId: string }): Reac
           {!stream.phone && (
             <span className="d-watchers d-place-about">
               <EyeIcon />
-              총괄 {leadName} · 지금 도는 일을 지켜보고, 알리고, 합쳐요. 계획과 파일은 맡지 않아요.
+              총괄 {leadName} · 방 사이의 충돌과 막힌 일을 조율해요.
             </span>
           )}
           <span className="d-gap" />
@@ -121,6 +121,7 @@ export function PlaceScreen({ projectId }: { readonly projectId: string }): Reac
             )}
           </div>
         </header>
+        {place !== null && <Guidance place={place} refresh={refresh} />}
         {stream.phone && (
           <div className="d-doc-pick d-place-tabs" role="tablist">
             <button
@@ -155,6 +156,105 @@ export function PlaceScreen({ projectId }: { readonly projectId: string }): Reac
       </main>
       {!stream.phone && place !== null && <PlaceSide place={place} />}
     </div>
+  );
+}
+
+function Guidance({
+  place,
+  refresh,
+}: {
+  readonly place: ProjectPlaceView;
+  readonly refresh: () => void;
+}): React.JSX.Element {
+  const stream = useStream();
+  const app = useAgentApp();
+  const current = place.guidance;
+  const revision = current?.revision ?? 0;
+  const [edit, setEdit] = useState<{ revision: number; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const changed = edit !== null && edit.revision !== revision;
+  const start = () => setEdit({ revision, text: current?.text ?? "" });
+  const save = (text: string | null) => {
+    if (edit === null || changed || busy) return;
+    stream.guard(() => {
+      setBusy(true);
+      void app
+        .act(text === null ? "프로젝트 기준을 철회했어요" : "프로젝트 기준을 저장했어요", () =>
+          app.api.setProjectGuidance(place.projectId, text, edit.revision),
+        )
+        .then((done) => {
+          if (done) setEdit(null);
+          refresh();
+          stream.refreshRooms();
+        })
+        .finally(() => setBusy(false));
+    });
+  };
+  return (
+    <section className="d-guide" aria-label="프로젝트 기준">
+      <div>
+        <b>프로젝트 기준</b>
+        {current?.text && <small>{current.revision}판</small>}
+        {!edit && (
+          <button type="button" className="d-link" onClick={start}>
+            {current?.text ? "수정" : "기준 정하기"}
+          </button>
+        )}
+      </div>
+      {edit === null ? (
+        <p>{current?.text ?? "이 프로젝트에서 반복해서 지킬 기준을 직접 정할 수 있어요."}</p>
+      ) : (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (edit.text.trim()) save(edit.text.trim());
+          }}
+        >
+          <label htmlFor="project-guidance">
+            이 프로젝트의 작업자와 검토자에게 다음 차례부터 전달해요. 승인 권한은 생기지 않아요.
+          </label>
+          <textarea
+            id="project-guidance"
+            rows={3}
+            maxLength={1200}
+            value={edit.text}
+            onChange={(e) => setEdit({ ...edit, text: e.target.value })}
+            placeholder="예를 들어 설치 예시는 항상 pnpm으로 작성해 줘."
+          />
+          {changed && (
+            <p role="alert">
+              다른 화면에서 기준이 바뀌었어요.{" "}
+              <button type="button" className="d-link" onClick={start}>
+                최신 내용 불러오기
+              </button>
+            </p>
+          )}
+          <div className="d-acts">
+            <button
+              type="submit"
+              className="d-chip"
+              data-variant="primary"
+              disabled={busy || changed || !edit.text.trim() || edit.text.trim() === current?.text}
+            >
+              저장
+            </button>
+            <button className="d-chip" type="button" disabled={busy} onClick={() => setEdit(null)}>
+              취소
+            </button>
+            {current?.text && (
+              <button
+                className="d-link"
+                type="button"
+                disabled={busy || changed}
+                onClick={() => save(null)}
+              >
+                기준 철회
+              </button>
+            )}
+          </div>
+        </form>
+      )}
+    </section>
   );
 }
 

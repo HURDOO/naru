@@ -259,10 +259,19 @@ export const HandoffAttachmentSchema = z.discriminatedUnion("kind", [
 export type HandoffAttachment = z.infer<typeof HandoffAttachmentSchema>;
 export const HANDOFF_ATTACHMENT_LIMIT = 8;
 
+/** Observed outcomes described by the requester. They never count as review verdicts. */
+export const HandoffObservationSchema = z.strictObject({
+  check: Title,
+  result: Title,
+  outcome: z.enum(["pass", "problem", "info"]),
+});
+
 /** SOURCE_SPEC §9.2: a handoff must carry a prepared question, never a bare "what now?". */
 export const HandoffPayloadSchema = z.strictObject({
   reason: z.string().trim().min(1).max(NARU_AGENT_LIMITS.freeTextCharacters),
   blockingTaskIds: z.array(Id).max(NARU_AGENT_LIMITS.listItems),
+  observations: z.array(HandoffObservationSchema).max(6).optional(),
+  urgentReason: Title.optional(),
   independentWorkToContinue: TextList,
   options: z.array(HandoffOptionSchema).max(8),
   recommendation: z.string().trim().min(1).max(NARU_AGENT_LIMITS.freeTextCharacters),
@@ -280,6 +289,9 @@ export const HandoffResolutionSchema = z.strictObject({
   chosenOption: Title.nullable(),
   /** The draft the person looked at when they answered (AP-D079); absent before. */
   seenDraftId: Id.nullable().optional(),
+  /** The immutable alternative picked in this round. It can predate the draft on screen. */
+  chosenDraftId: Id.optional(),
+  seenRound: z.number().int().positive().optional(),
 });
 export const HandoffSchema = z.strictObject({
   id: Id,
@@ -436,6 +448,15 @@ export const ReviewSchema = z.strictObject({
   kind: ReviewKindSchema,
   verdict: ReviewVerdictSchema,
   findings: FreeText,
+  /** Room review evidence. Older reviews need a new check before a room can merge. */
+  reviewedCommit: z
+    .string()
+    .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u)
+    .optional(),
+  intentVersion: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/u)
+    .optional(),
   createdAt: Timestamp,
 });
 export type Review = z.infer<typeof ReviewSchema>;
@@ -885,6 +906,8 @@ export const ResolveHandoffRequestSchema = z.strictObject({
   chosenOption: Title.optional(),
   /** The draft the person looked at (AP-D079): a newer one means they answer it again. */
   seenDraftId: Id.optional(),
+  /** Omission by an older client is valid only in the first round. */
+  seenRound: z.number().int().positive().optional(),
   idempotencyKey: IdempotencyKeySchema,
 });
 export type ResolveHandoffRequest = z.infer<typeof ResolveHandoffRequestSchema>;

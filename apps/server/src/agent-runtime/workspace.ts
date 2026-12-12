@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { access } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type {
@@ -85,7 +86,27 @@ export class AgentWorkspace {
     const project = this.#project(task.projectId);
     const root = this.#approvedRoot(project.path);
     const head = await this.#branchHead(project.path, root, branch);
-    return core.requestMerge(context, { taskId: task.id, note: input.note, headCommit: head });
+    // Renames must meet changes on both the old and the new path. Never trust agent-supplied paths.
+    const files = await this.#git(project.path, root, [
+      "diff",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--name-only",
+      "--no-renames",
+      "-z",
+      "HEAD..." + head,
+      "--",
+    ]);
+    const fileDigests = files
+      .split("\0")
+      .filter(Boolean)
+      .map((name) => createHash("sha256").update(name).digest("hex"));
+    return core.requestMerge(context, {
+      taskId: task.id,
+      note: input.note,
+      headCommit: head,
+      fileDigests,
+    });
   }
 
   /**
@@ -259,7 +280,8 @@ export class AgentWorkspace {
       throw new AgentPlatformError("AGENT_INVALID_STATE", "The task branch name is not usable.");
     }
     // A room's task merges only the commit the person approved (AP-D090).
-    core.assertMergeHead(task.id, await this.#branchHead(project.path, root, branch));
+    const head = await this.#branchHead(project.path, root, branch);
+    core.assertMergeHead(task.id, head);
     const target = (
       await this.#git(project.path, root, ["symbolic-ref", "--quiet", "--short", "HEAD"], {
         refusal: "The project has no branch checked out (detached HEAD).",
@@ -284,6 +306,13 @@ export class AgentWorkspace {
     }
     const before = (await this.#git(project.path, root, ["rev-parse", "HEAD"])).trim();
     const title = task.title.replace(/\s+/gu, " ").trim().slice(0, 100);
+    const config = [...MERGE_CONFIG, ...(await this.#identity(project.path, root))];
+    // Revalidate after async preparation. Git receives the exact object, never a moving branch.
+    const latest = await this.#branchHead(project.path, root, branch);
+    core.authorizeMerge(context.actor, taskId);
+    core.assertMergeHead(task.id, latest);
+    if (head !== latest)
+      throw new AgentPlatformError("AGENT_REVISION_STALE", "The branch changed before merging.");
     try {
       await this.#git(
         project.path,
@@ -297,9 +326,9 @@ export class AgentWorkspace {
           `Merge ${branch}: ${title}`,
           "-m",
           `Naru-Task: ${task.id}`,
-          `refs/heads/${branch}`,
+          head,
         ],
-        { config: [...MERGE_CONFIG, ...(await this.#identity(project.path, root))] },
+        { config },
       );
     } catch (error) {
       throw await this.#refuseMerge(project.path, root, branch, target, error);

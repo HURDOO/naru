@@ -134,9 +134,10 @@ export default function StreamApp(props: StreamAppProps): React.JSX.Element {
   const [previews, setPreviews] = useState<readonly WorkPreviewView[]>([]);
   const [previewReads, setPreviewReads] = useState(0);
   const refreshPreviews = useCallback(() => setPreviewReads((count) => count + 1), []);
-  const inRoom = view.kind === "room";
+  const needsPreviews =
+    view.kind === "room" || (view.kind === "stream" && (rooms?.length ?? 0) > 0);
   useEffect(() => {
-    if (!inRoom) return;
+    if (!needsPreviews) return;
     let live = true;
     const read = () =>
       void api.previews().then(
@@ -149,7 +150,7 @@ export default function StreamApp(props: StreamAppProps): React.JSX.Element {
       live = false;
       window.clearInterval(timer);
     };
-  }, [api, inRoom, previewReads]);
+  }, [api, needsPreviews, previewReads]);
 
   const openStream = useCallback((projectId?: string) => {
     if (projectId !== undefined) setNewRoomProject(projectId);
@@ -170,6 +171,7 @@ export default function StreamApp(props: StreamAppProps): React.JSX.Element {
     openPane: props.onOpenPane,
     openConversation: (goalId) => openRoom(goalId),
   });
+  const approvalCount = context?.inbox.filter((item) => item.kind === "approval").length ?? 0;
   const working = context?.working;
   const turns = useMemo(() => {
     const map = new Map<string, RoomTurn | null>();
@@ -244,7 +246,11 @@ export default function StreamApp(props: StreamAppProps): React.JSX.Element {
       </div>
     );
   }
-  const myTurns = [...turns.values()].filter((turn) => turn !== null).length;
+  const myTurns =
+    [...turns.values()].reduce(
+      (n, turn) => n + (turn === null || turn.turn.kind === "report" ? 0 : turn.more + 1),
+      0,
+    ) + approvalCount;
   return (
     <AgentAppContext.Provider value={context}>
       <NextScreenContext.Provider value={nextScreen}>

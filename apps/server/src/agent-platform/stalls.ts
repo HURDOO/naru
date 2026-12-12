@@ -36,7 +36,9 @@ export interface StallMonitorOptions {
 /**
  * Notices open work that stands still (AP-D034). Asking is not stopping (INV-06), but a team that
  * silently waits on something that never comes was the most common way work stopped: a review sent
- * to the wrong agent, a worker that went down, a task nobody picked up. When a project with open
+ * to the wrong agent, a worker that went down, a task nobody picked up. A room's own task or missed
+ * delivery has a separate clock. Naru nudges the worker once if it is idle or asks the lead for
+ * coordination. The next interval asks the person once. For older jobs, when a project with open
  * tasks shows no event for `minutes` and nothing waits for the person, Naru first wakes the project
  * orchestrator with `project.stalled` and the likely cause. If it still does not move after as long
  * again, the person sees it ("멈춤"); the `person` event also reaches their devices.
@@ -70,13 +72,42 @@ export class StallMonitor {
     const recorded: { projectId: string; stall: ProjectStall }[] = [];
     const { core } = this.#options;
     const limitMs = this.#options.minutes * 60_000;
+    if (limitMs <= 0) return [];
+    const busy = (id: string) => this.#options.working(id) || this.#options.awaitingApproval(id);
+    for (const { check, previous } of core.roomStallChecks(SYSTEM, busy)) {
+      const now = this.#now();
+      const lastAt = Date.parse(check.lastProgressAt);
+      if (now - lastAt < limitMs || previous?.stage === "person") continue;
+      if (previous && now - Date.parse(previous.lastNoteAt) < limitMs) continue;
+      try {
+        const stall = core.recordRoomStall({ actor: SYSTEM, idempotencyKey: randomUUID() }, check, {
+          stage: previous ? "person" : "orchestrator",
+          since: previous?.since ?? new Date(now).toISOString(),
+          cause: check.cause,
+          taskId: check.taskId,
+          minutes: Math.floor((now - lastAt) / 60_000),
+          lastProgressAt: check.lastProgressAt,
+        });
+        recorded.push({ projectId: check.projectId, stall });
+      } catch {
+        // A room can close between checks. Keep monitoring the other rooms.
+      }
+    }
     const unread = new Set(core.listProjectsWithUnreadWords(SYSTEM));
     const projects = new Set([...core.listProjectsWithOpenTasks(SYSTEM), ...unread]);
     for (const projectId of projects) {
       try {
         const state = core.getProjectState(SYSTEM, projectId);
-        // Waiting for the person is their turn, not a stall: the inbox already shows it.
-        if (state.openHandoffs.length > 0) continue;
+        // Pre-room jobs still use their project clock. A room never gets a second nudge here.
+        const tasks = state.tasks.filter((task) => core.roomOfTask(task.id) === null);
+        if (!tasks.some((task) => OPEN_TASK_STATUSES.has(task.status)) && !unread.has(projectId))
+          continue;
+        if (
+          state.openHandoffs.some(
+            (handoff) => handoff.jobGoalId == null || !core.isRoom(handoff.jobGoalId),
+          )
+        )
+          continue;
         if (core.getPendingIntentContract(SYSTEM, projectId) !== null) continue;
         const agents = core.listAgentSessions(SYSTEM, projectId);
         if (agents.some((agent) => agent.humanHoldSince !== null)) continue;
@@ -102,7 +133,7 @@ export class StallMonitor {
               : null;
         if (stage === null) continue;
         const { cause, taskId } = stallCause(
-          state.tasks,
+          tasks,
           agents,
           (taskId) => core.getTaskDetail(SYSTEM, taskId).reviews.map((review) => review.kind),
           unread.has(projectId),

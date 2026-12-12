@@ -7,6 +7,7 @@ import {
   ArtifactKindSchema,
   HANDOFF_ATTACHMENT_LIMIT,
   HandoffAttachmentSchema,
+  HandoffObservationSchema,
   HandoffKindSchema,
   HandoffOptionSchema,
   JOB_DECISION_LIMIT,
@@ -227,6 +228,14 @@ function requireRuntime<K extends keyof AgentToolRuntime>(
 const HandoffFields = {
   project_id: Id.nullable().describe("Project the question belongs to; null only for global work."),
   reason: Text().describe("Why a human is needed now."),
+  observations: z
+    .array(HandoffObservationSchema)
+    .max(6)
+    .optional()
+    .describe("Actual checks and outcomes, including any mismatch with the person's goal."),
+  urgent_reason: Text(NARU_AGENT_LIMITS.titleCharacters)
+    .optional()
+    .describe("Only for time-sensitive harm. State what worsens if the person waits."),
   blocking_task_ids: z.array(Id).max(NARU_AGENT_LIMITS.listItems),
   independent_work_to_continue: List.describe("Work that continues while waiting."),
   options: z
@@ -278,6 +287,8 @@ const HandoffPayloadFields = (({ project_id, job_goal_id, ...fields }) => {
 function handoffPayload(input: {
   reason: string;
   blocking_task_ids: string[];
+  observations?: HandoffPayload["observations"];
+  urgent_reason?: string | undefined;
   independent_work_to_continue: string[];
   options: { label: string; description: string; draft_seq?: number | undefined }[];
   recommendation: string;
@@ -289,6 +300,8 @@ function handoffPayload(input: {
 }): HandoffPayload {
   return {
     reason: input.reason,
+    ...(input.observations === undefined ? {} : { observations: input.observations }),
+    ...(input.urgent_reason === undefined ? {} : { urgentReason: input.urgent_reason }),
     blockingTaskIds: input.blocking_task_ids,
     independentWorkToContinue: input.independent_work_to_continue,
     // Draft numbers become draft ids in `withVersion`, where the work place is known.
@@ -758,7 +771,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       "recommendation, options, risks and environment first, and keep doing independent work. " +
       "Use terminal_control when a password or other secret prompt appears; never type secrets. " +
       "Attach the terminal's process: the person opens it from the request, and handing it back " +
-      "closes the request.",
+      "closes a first-round request without a draft. If revised or versioned, the person confirms explicitly.",
     z.strictObject({ kind: HandoffKindSchema, ...HandoffFields }),
     (core, context, input, runtime) => requestHandoff(core, context, runtime, input.kind, input),
   ),
@@ -920,13 +933,21 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
     "submit_review",
     "Submit a correctness or intent review. Judge intent against the original user instructions " +
       "and approved contract, not only the worker's summary. A verdict other than pass sends a task " +
-      "in review back to running.",
+      "in review back to running. For a room pass, send the full git HEAD you inspected as reviewed_commit and the task intentVersion from read_room as intent_version.",
     z.strictObject({
       task_id: Id,
       run_id: Id.optional(),
       kind: ReviewKindSchema,
       verdict: ReviewVerdictSchema,
       findings: Text(),
+      reviewed_commit: z
+        .string()
+        .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u)
+        .optional(),
+      intent_version: z
+        .string()
+        .regex(/^[0-9a-f]{64}$/u)
+        .optional(),
     }),
     (core, context, input) =>
       core.submitReview(context, {
@@ -935,6 +956,8 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
         kind: input.kind,
         verdict: input.verdict,
         findings: input.findings,
+        ...(input.reviewed_commit === undefined ? {} : { reviewedCommit: input.reviewed_commit }),
+        ...(input.intent_version === undefined ? {} : { intentVersion: input.intent_version }),
       }),
   ),
   readTool(
@@ -1067,6 +1090,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
         );
       }
       return {
+        id: draft.id,
         draft_seq: draft.seq,
         ref: draft.ref,
         label: draft.label ?? null,
@@ -1077,7 +1101,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
   readTool(
     "list_drafts",
     "List the drafts Naru stacked of a work place, oldest first: each draft's number (the person " +
-      "names a draft by it, e.g. '3번 판'), its git ref, whether the person starred it and whether " +
+      "names a draft by it, e.g. '3번 판'), its id (match chosenDraftId), git ref, whether the person starred it and whether " +
       "it has a picture. To go back to a draft or show it again, restore the work place's files " +
       "from its ref and start the preview; Naru stacks the result as the next draft.",
     z.strictObject({
@@ -1087,6 +1111,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
     }),
     (core, actor, input) =>
       core.listDrafts(actor, input.project_id ?? workPlace(core, actor)).map((draft) => ({
+        id: draft.id,
         seq: draft.seq,
         ref: draft.ref,
         commit: draft.commit,

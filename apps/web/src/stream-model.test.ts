@@ -10,10 +10,12 @@ import {
   requestDetails,
   roomName,
   roomTurn,
+  roomTurns,
   stageSteps,
   talkHeader,
   talkPlacement,
 } from "./stream-model";
+import { blockedSteps, cardKey, decisionKey, describeChange, returnEvents } from "./return-model";
 
 const BIRCH = "00000000-0000-4000-8000-00000000000b";
 const FLINT = "00000000-0000-4000-8000-00000000000f";
@@ -330,6 +332,116 @@ describe("a request's details (F3)", () => {
         ...payload,
       },
     }) as unknown as Handoff;
+
+  it("keeps urgent actions addressable with stable keys and distinct draft input per revision", () => {
+    const first = ask({ options: [{ label: "A", description: "상단" }] }, 1);
+    const second = { ...ask({ urgentReason: "마감 임박" }), id: "h2", createdAt: at(11) };
+    const next = ask({ options: [{ label: "A", description: "하단" }] }, 2);
+    const view = room({ handoffs: [first, second] });
+    const actions = roomTurns(view, idle);
+    expect(actions).toHaveLength(2);
+    expect(actions[0]?.turn).toMatchObject({ kind: "request", handoff: { id: "h2" } });
+    expect(cardKey(view, actions[1]!)).toBe(
+      cardKey(view, roomTurns(room({ handoffs: [next] }), idle)[0]!),
+    );
+    expect(decisionKey(first, null)).not.toEqual(decisionKey(next, null));
+    expect(decisionKey(first, "one")).not.toEqual(decisionKey(first, "two"));
+    expect(describeChange(first, next)).toEqual(["A · 상단 → 하단"]);
+  });
+
+  it("lists only blocked dependants, and reading history never clears a pending intervention", () => {
+    const question = ask({ blockingTaskIds: ["criteria"] });
+    const step = (id: string, dependsOn: string[] = []) => ({
+      task: {
+        id,
+        projectId: PROJECT,
+        planId: null,
+        title: id,
+        purpose: "",
+        completionCriteria: [],
+        status: "running" as const,
+        priority: 1,
+        assigneeAgentSessionId: BIRCH,
+        originInstructionId: ROOM,
+        intentContractId: null,
+        dependsOn,
+        revision: 1,
+        createdAt: at(1),
+        updatedAt: at(2),
+      },
+      workProjectId: null,
+    });
+    const view = room({
+      handoffs: [question],
+      tasks: [
+        step("preview", ["login"]),
+        step("login", ["criteria"]),
+        step("criteria"),
+        step("tests"),
+      ],
+      recoveries: [
+        {
+          id: "wait",
+          scope: "task:tests",
+          recipient: "worker",
+          agentSessionId: BIRCH,
+          since: at(3),
+          lastNoteAt: at(5),
+          lastProgressAt: at(2),
+          progressedAt: null,
+          taskId: "tests",
+          cause: "assignee-idle",
+          minutes: 3,
+          stage: "person",
+        },
+      ],
+    });
+    expect(blockedSteps(view, question)).toEqual(["preview", "login", "criteria"]);
+    expect(returnEvents([view], [], Date.parse(at(26)))).toMatchObject([
+      { kind: "check", id: "wait" },
+    ]);
+    expect(roomTurns(view, idle)).toHaveLength(1);
+    expect(returnEvents([{ ...view, completedAt: at(35) }], [], Date.parse(at(26)))).toEqual([]);
+  });
+
+  it("distinguishes saved, delivered and read responses and never treats another worker as the reader", () => {
+    const resolved = {
+      ...ask({}),
+      status: "resolved" as const,
+      resolvedAt: at(15),
+      resolution: { decision: "공동 1위 유지", chosenOption: null },
+    };
+    const receipt = {
+      handoffId: resolved.id,
+      agentSessionId: FLINT,
+      deliveredAt: at(17),
+      readAt: at(21),
+    };
+    const view = room({ handoffs: [resolved], handoffReceipts: [receipt] });
+    expect(returnEvents([view], [], Date.parse(at(20)))).toMatchObject([
+      { kind: "read", at: at(21) },
+    ]);
+    expect(returnEvents([view], [], Date.parse(at(21)))).toEqual([]);
+    expect(
+      returnEvents([{ ...view, handoffReceipts: [{ ...receipt, readAt: null }] }], [], 0),
+    ).toMatchObject([{ kind: "delivered" }]);
+    expect(
+      returnEvents([{ ...view, handoffReceipts: [{ ...receipt, agentSessionId: BIRCH }] }], [], 0),
+    ).toMatchObject([{ kind: "answered" }]);
+  });
+
+  it("surfaces a later external intervention ahead of an earlier product choice", () => {
+    const first = { ...ask({}), kind: "product-decision" as const };
+    const second = {
+      ...ask({ reason: "롤백 확인" }),
+      kind: "security-or-external" as const,
+      id: "h2",
+      createdAt: at(22),
+    };
+    const next = roomTurn(room({ handoffs: [first, second] }), idle);
+    expect(next?.turn).toMatchObject({ kind: "request", handoff: { id: "h2" } });
+    expect(next?.more).toBe(1);
+  });
 
   it("opens what the agent wrote past the card's first paragraph, what to check and to open", () => {
     const details = requestDetails(

@@ -209,13 +209,23 @@ export function roomTurn(
   view: RoomView,
   working: (agentSessionId: string) => boolean,
 ): RoomTurn | null {
-  if (view.completedAt !== null || view.room.stoppedAt !== null) return null;
+  const turns = roomTurns(view, working);
+  const first = turns[0];
+  return first === undefined ? null : { ...first, more: turns.length - 1 };
+}
+
+/** Keep each action visible, including every later intervention in the same room. */
+export function roomTurns(
+  view: RoomView,
+  working: (agentSessionId: string) => boolean,
+): RoomTurn[] {
+  if (view.completedAt !== null || view.room.stoppedAt !== null) return [];
   const turns: { readonly turn: Turn; readonly speaker: string | null; readonly here: boolean }[] =
     [];
   for (const handoff of view.handoffs) {
     if (handoff.status !== "open") continue;
     turns.push({
-      turn: { kind: "request", at: handoff.createdAt, handoff },
+      turn: { kind: "request", at: handoff.updatedAt ?? handoff.createdAt, handoff },
       speaker: handoff.requestedBy.kind === "agent" ? handoff.requestedBy.agentSessionId : null,
       here: handoff.kind !== "terminal-control",
     });
@@ -262,9 +272,19 @@ export function roomTurn(
       here: true,
     });
   }
-  const first = turns[0];
-  if (first === undefined) return null;
-  return { ...first, more: turns.length - 1 };
+  return turns.map((item) => ({ ...item, more: 0 })).sort(compareTurns);
+}
+
+export function compareTurns(a: RoomTurn, b: RoomTurn): number {
+  const priority = (turn: Turn) => {
+    if (turn.kind === "report") return 3;
+    if (turn.kind !== "request") return 2;
+    if (turn.handoff.payload.urgentReason) return 0;
+    return turn.handoff.kind === "security-or-external" || turn.handoff.kind === "terminal-control"
+      ? 1
+      : 2;
+  };
+  return priority(a.turn) - priority(b.turn) || a.turn.at.localeCompare(b.turn.at);
 }
 
 /** A room the person just answered, folded to one line (AP-D092): to whom and what. */

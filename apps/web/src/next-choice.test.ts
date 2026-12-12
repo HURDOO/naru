@@ -23,6 +23,15 @@ describe("screen choice", () => {
     expect(readScreenChoice("", memory())).toBe("old");
   });
 
+  it("starts a separate app on the stream without inheriting or overwriting a sibling", () => {
+    const storage = memory({ [SCREEN_CHOICE_KEY]: "next" });
+    expect(readScreenChoice("", storage, "/other")).toBe("d");
+    writeScreenChoice("old", storage, "/other");
+    expect(readScreenChoice("", storage, "/other")).toBe("old");
+    expect(readScreenChoice("", storage, "/second")).toBe("d");
+    expect(readScreenChoice("", storage)).toBe("next");
+  });
+
   it("remembers what the address asks for", () => {
     const storage = memory();
     expect(readScreenChoice("?ui=next", storage)).toBe("next");

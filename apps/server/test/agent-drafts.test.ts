@@ -188,7 +188,9 @@ describe("work place drafts (AP-D078)", () => {
       {},
       undefined,
     )) as { seq: number; ref: string; starred: boolean }[];
-    expect(listed).toEqual([expect.objectContaining({ seq: 1, ref: draft.ref, starred: true })]);
+    expect(listed).toEqual([
+      expect.objectContaining({ id: draft.id, seq: 1, ref: draft.ref, starred: true }),
+    ]);
   });
 });
 
@@ -357,6 +359,13 @@ describe("versions and alternatives (AP-D079)", () => {
     }
     expect(refused).toMatchObject({ code: "AGENT_REVISION_STALE" });
 
+    expect(() =>
+      f.core.resolveHandoff(f.ctx(HUMAN), {
+        handoffId: asked.id,
+        decision: "A",
+        chosenOption: "A",
+      }),
+    ).toThrow(AgentPlatformError);
     // The screen sends the request's draft (what the person looked at): A goes through.
     const answered = f.core.resolveHandoff(f.ctx(HUMAN), {
       handoffId: asked.id,
@@ -365,6 +374,7 @@ describe("versions and alternatives (AP-D079)", () => {
       seenDraftId: asked.draftId,
     });
     expect(answered.resolution).toMatchObject({
+      chosenDraftId: optionA,
       chosenOption: "A",
       seenDraftId: asked.draftId,
     });

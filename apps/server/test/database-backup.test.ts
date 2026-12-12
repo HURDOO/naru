@@ -32,7 +32,7 @@ describe("database backup and restore", () => {
     expect(verifyDatabaseBackup(backup.backupFile)).toMatchObject({
       buildId: "build-123",
       integrity: "ok",
-      schemaVersion: DATABASE_MIGRATIONS.length,
+      schemaVersion: DATABASE_MIGRATIONS.at(-1)!.version,
     });
 
     const restoreDirectory = join(root, "restored");

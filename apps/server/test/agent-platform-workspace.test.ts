@@ -138,6 +138,106 @@ async function expectCode(action: Promise<unknown>, code: AgentPlatformError["co
 }
 
 describe("Agent workspace tools (AP-D004 L5/L6, AP-D016)", () => {
+  it("orders two rooms by committed paths, refuses a changed head and merges only the reviewed object", async () => {
+    const f = await fixture();
+    const { core, ctx, workspace, projectId } = f;
+    git(f.repositoryPath, "config", "user.name", "fixture");
+    git(f.repositoryPath, "config", "user.email", "fixture@example.test");
+    const prepare = async (title: string, path: string) => {
+      const room = core.openRoom(ctx(HUMAN), { projectId, verbatim: title });
+      const worker = agent(
+        core.callRoomAgent(ctx(HUMAN), {
+          projectId,
+          roomId: room.id,
+          role: "worker",
+          runtime: "claude",
+        }).id,
+      );
+      const taskId = core.createTask(ctx(worker), {
+        projectId,
+        title,
+        purpose: "",
+        originInstructionId: room.id,
+        completionCriteria: [],
+      }).id;
+      const work = await workspace.createWorktree(ctx(worker), { taskId, slug: title });
+      const reviewer = agent(
+        core.callRoomAgent(ctx(worker), { projectId, taskId, role: "reviewer", runtime: "claude" })
+          .id,
+      );
+      const commit = (text: string) => {
+        writeFileSync(join(work.path, path), text + "\n");
+        git(work.path, "add", "--", path);
+        git(work.path, "commit", "--quiet", "-m", title);
+        return git(work.path, "rev-parse", "HEAD");
+      };
+      const review = (reviewedCommit: string) => {
+        const intentVersion = core
+          .readRoom(reviewer, room.id)
+          .tasks.find((t) => t.id === taskId)!.intentVersion;
+        for (const kind of ["correctness", "intent"] as const) {
+          core.submitReview(ctx(reviewer), {
+            taskId,
+            kind,
+            verdict: "pass",
+            findings: "ok",
+            reviewedCommit,
+            intentVersion,
+          });
+        }
+      };
+      const ask = () => workspace.requestMerge(ctx(worker), { taskId, note: title });
+      review(commit(title));
+      const request = await ask();
+      return { room, taskId, worker, commit, review, ask, request };
+    };
+    const a = await prepare("menu", "README.md");
+    const b = await prepare("poll", "README.md");
+    const c = await prepare("other", "docs/plan.md");
+    const lead = agent(f.orchestrator);
+    const overlaps = (id: string) => core.getRoomView(HUMAN, id).mergeRequests.at(-1)?.overlaps;
+    expect(overlaps(a.room.id)).toEqual([
+      { roomId: b.room.id, requestId: b.request.id, files: 1, lead: null },
+    ]);
+    expect(overlaps(c.room.id)).toEqual([]);
+    const approve = (requestId: string) =>
+      core.answerMerge(ctx(lead), { requestId, as: "lead", approve: true });
+    const person = (requestId: string) =>
+      core.answerMerge(ctx(HUMAN), { requestId, as: "person", approve: true });
+    approve(a.request.id);
+    person(a.request.id);
+    expect(() => approve(b.request.id)).toThrow(/another room/i);
+    expect(core.mergeGate(HUMAN, b.taskId).reasons).toContain("other-room-first");
+    approve(c.request.id);
+    const latest = a.commit("additional change");
+    const merge = () => workspace.merge(ctx(a.worker), { taskId: a.taskId });
+    await expectCode(merge(), "AGENT_INVALID_STATE");
+    const next = await a.ask();
+    expect(() => person(next.id)).toThrow(/review/i);
+    expect(core.mergeGate(HUMAN, a.taskId).reasons).toContain("stale-intent-commit");
+    a.review(latest);
+    approve(next.id);
+    person(next.id);
+    core.answerMerge(ctx(lead), {
+      requestId: b.request.id,
+      as: "lead",
+      approve: false,
+      note: "wait for menu",
+    });
+    const result = await merge();
+    expect(git(f.repositoryPath, "rev-parse", "HEAD")).toBe(result.reference);
+    expect(git(f.repositoryPath, "rev-parse", "HEAD^2")).toBe(latest);
+    expect(overlaps(b.room.id)).toEqual([]);
+    const waiting = core.getRoomView(HUMAN, b.room.id);
+    expect(waiting.talk.at(-1)).toMatchObject({
+      to: [f.orchestrator],
+      text: "merge:" + b.request.id,
+    });
+    expect(waiting.mergeRequests.at(-1)?.lead).toBe("wait");
+    approve(b.request.id);
+    expect(core.mergeGate(HUMAN, b.taskId).reasons).toEqual(["missing-person-approval"]);
+  });
+
   it("creates a task worktree in the approved roots and connects it as a project", async () => {
     const f = await fixture();
     const taskId = f.task("로그인 화면");

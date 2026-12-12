@@ -9,6 +9,7 @@ import { ROOM_LIMITS } from "@naru/contracts/naru-agent/v1/room";
 import { AgentPlatformCore, AgentPlatformError } from "../src/agent-platform/core.js";
 import { AGENT_TOOLS } from "../src/agent-platform/tools.js";
 import { agentDown } from "../src/agent-platform/room-routes.js";
+import { StallMonitor } from "../src/agent-platform/stalls.js";
 import { OrchestratorWakeups, type WakeupBatch } from "../src/agent-platform/wakeups.js";
 import { roleSettings } from "../src/agent-runtime/claude/agent-panes.js";
 import { roleCodexArguments, roleMcpServer } from "../src/agent-runtime/codex/agent-panes.js";
@@ -88,6 +89,10 @@ function fixture() {
     open,
     events,
     tool,
+    now: () => tick,
+    advance: (minutes: number) => {
+      tick += minutes * 60_000;
+    },
   };
 }
 
@@ -118,6 +123,239 @@ function payload(overrides: Partial<HandoffPayload> = {}): HandoffPayload {
 
 const lastOf = (events: readonly AgentEvent[], type: AgentEvent["type"]) =>
   events.filter((event) => event.type === type).at(-1)!;
+
+describe("returning to rooms (AP-T39)", () => {
+  function returning() {
+    const f = fixture();
+    const working = new Set<string>();
+    const approving = new Set<string>();
+    const monitor = new StallMonitor({
+      core: f.core,
+      minutes: 10,
+      now: f.now,
+      working: (id) => working.has(id),
+      awaitingApproval: (id) => approving.has(id),
+    });
+    const start = (
+      { room, worker }: ReturnType<typeof f.open>,
+      title: string,
+      dependsOn: string[] = [],
+    ) => {
+      const task = f.core.createTask(f.ctx(as(worker)), {
+        projectId: room.projectId,
+        title,
+        purpose: "",
+        completionCriteria: [],
+        originInstructionId: room.id,
+        dependsOn,
+      });
+      if (dependsOn.length === 0)
+        f.core.updateTask(f.ctx(as(worker)), {
+          taskId: task.id,
+          expectedRevision: task.revision,
+          status: "running",
+        });
+      return task.id;
+    };
+    return { ...f, working, approving, monitor, start };
+  }
+
+  it("checks B when A has a question and then makes progress, with the person last in B", () => {
+    const f = returning();
+    const a = f.open("그래프 시안");
+    const b = f.open("중복 투표 테스트");
+    const taskId = f.start(b, "두 기기에서 확인");
+    f.core.say(f.ctx(HUMAN), { roomId: b.room.id, to: ["all"], text: "계속해 줘" });
+    f.advance(30);
+    f.core.requestHandoff(f.ctx(as(a.worker)), {
+      projectId: f.transfer.id,
+      kind: "product-decision",
+      payload: payload(),
+    });
+    f.working.add(a.worker);
+    expect(f.monitor.tick()).toMatchObject([{ stall: { cause: "assignee-idle", taskId } }]);
+    expect(f.monitor.tick()).toEqual([]);
+    f.advance(11);
+    expect(f.monitor.tick()).toMatchObject([{ stall: { stage: "person", taskId } }]);
+    f.advance(11);
+    expect(f.monitor.tick()).toEqual([]);
+  });
+
+  it("skips only the blocked subgraph, holds and approvals", () => {
+    const f = returning();
+    const a = f.open("투표");
+    const waiting = f.start(a, "인증 결정");
+    const child = f.start(a, "로그인", [waiting]);
+    f.start(a, "기기 시험", [child]);
+    const taskId = f.start(a, "키보드 확인");
+    f.core.requestHandoff(f.ctx(as(a.worker)), {
+      projectId: f.transfer.id,
+      kind: "product-decision",
+      payload: payload({ blockingTaskIds: [waiting] }),
+    });
+    f.advance(11);
+    f.approving.add(a.worker);
+    expect(f.monitor.tick()).toEqual([]);
+    f.approving.clear();
+    expect(f.monitor.tick()).toMatchObject([{ stall: { taskId } }]);
+  });
+
+  it("keeps a room worker from blocking another room on the initial or next round", () => {
+    const f = returning();
+    const a = f.open("고를 일");
+    const b = f.open("진행할 일");
+    const other = f.start(b, "별도 작업");
+    const agent = as(a.worker);
+    const ask = { projectId: f.transfer.id, kind: "product-decision" as const, payload: payload() };
+    const crossed = payload({ blockingTaskIds: [other] });
+    expectCode(
+      () => f.core.requestHandoff(f.ctx(agent), { ...ask, payload: crossed }),
+      "AGENT_SCOPE_DENIED",
+    );
+    expectCode(
+      () => f.core.requestHandoff(f.ctx(agent), { ...ask, jobGoalId: b.room.id }),
+      "AGENT_SCOPE_DENIED",
+    );
+    const open = f.core.requestHandoff(f.ctx(agent), ask);
+    expectCode(
+      () => f.core.updateHandoff(f.ctx(agent), { handoffId: open.id, payload: crossed }),
+      "AGENT_SCOPE_DENIED",
+    );
+    expect(f.core.getRoomView(HUMAN, b.room.id).handoffs).toEqual([]);
+  });
+
+  it("routes a missing review to the lead even with an early merge request and respects a held reviewer", () => {
+    const f = returning();
+    const a = f.open("전환 효과 유지");
+    const taskId = f.start(a, "끊김 수정");
+    const worker = as(a.worker);
+    f.core.updateTask(f.ctx(worker), {
+      taskId,
+      status: "review",
+      expectedRevision: f.core.getTaskDetail(HUMAN, taskId).task.revision,
+    });
+    const reviewer = f.core.callRoomAgent(f.ctx(worker), {
+      projectId: f.transfer.id,
+      taskId,
+      role: "reviewer",
+      runtime: "claude",
+    });
+    f.core.requestMerge(f.ctx(worker), { taskId, note: "미리 요청", headCommit: "9".repeat(40) });
+    f.advance(12);
+    f.approving.add(reviewer.id);
+    expect(f.monitor.tick()).toHaveLength(0);
+    f.approving.clear();
+    expect(f.monitor.tick()).toMatchObject([{ stall: { cause: "no-review", taskId } }]);
+    expect(lastOf(f.events, "project.stalled").data.recipient).toBe("lead");
+    expect(f.core.projectProgress(f.transfer.id).stall).toBeNull();
+  });
+
+  it("refuses a late A when the meaning changed without a draft", () => {
+    const f = fixture();
+    const { worker } = f.open("버튼 위치");
+    const choice = (description: string) => payload({ options: [{ label: "A", description }] });
+    const ask = f.core.requestHandoff(f.ctx(as(worker)), {
+      projectId: f.transfer.id,
+      kind: "product-decision",
+      payload: choice("위"),
+    });
+    f.core.updateHandoff(f.ctx(as(worker)), { handoffId: ask.id, payload: choice("아래") });
+    const old = { handoffId: ask.id, decision: "A", chosenOption: "A", seenRound: 1 };
+    expectCode(() => f.core.resolveHandoff(f.ctx(HUMAN), old), "AGENT_REVISION_STALE");
+    expectCode(
+      () => f.core.resolveHandoff(f.ctx(HUMAN), { handoffId: ask.id, decision: "A" }),
+      "AGENT_REVISION_STALE",
+    );
+    expect(f.core.listOpenHandoffs(HUMAN, f.transfer.id)).toHaveLength(1);
+    const current = { ...old, seenRound: 2 };
+    expect(f.core.resolveHandoff(f.ctx(HUMAN), current).status).toBe("resolved");
+  });
+
+  it("does not repeat a nudge on restart, and only records recovery after evidence", () => {
+    const f = returning();
+    const a = f.open("서로 다른 두 작업");
+    const taskId = f.start(a, "투표 집계");
+    const other = f.start(a, "경계값");
+    f.advance(11);
+    expect(f.monitor.tick()).toHaveLength(2);
+    const event = f.events.find((e) => e.type === "project.stalled" && e.subjectId === taskId)!;
+    expect(f.core.eventConcernsAgent(event, a.worker)).toBe(true);
+    expect(f.core.roomWakeLines(SYSTEM, a.worker, [event]).join(" ")).toContain(taskId);
+    const resumed = new StallMonitor({
+      core: new AgentPlatformCore(f.repository.agentPlatform, { now: () => new Date(f.now()) }),
+      minutes: 10,
+      now: f.now,
+      working: () => false,
+      awaitingApproval: () => false,
+    });
+    expect(resumed.tick()).toHaveLength(0);
+    f.core.updateTask(f.ctx(as(a.worker)), {
+      taskId: other,
+      expectedRevision: f.core.getTaskDetail(HUMAN, other).task.revision,
+      status: "review",
+    });
+    const history = f.core.getRoomView(HUMAN, a.room.id).recoveries!;
+    expect(history.find((row) => row.taskId === taskId)?.progressedAt).toBeNull();
+    const first = history.find((row) => row.taskId === other)?.progressedAt;
+    expect(first).toBeTruthy();
+    f.advance(2);
+    f.core.publishArtifact(f.ctx(as(a.worker)), {
+      taskId: other,
+      kind: "test-result",
+      reference: "checks",
+      exitCode: 0,
+    });
+    expect(
+      f.core.getRoomView(HUMAN, a.room.id).recoveries?.find((row) => row.taskId === other)
+        ?.progressedAt,
+    ).toBe(first);
+    f.core.stopRoom(f.ctx(HUMAN), { roomId: a.room.id });
+    f.advance(40);
+    expect(resumed.tick()).toHaveLength(0);
+  });
+
+  it("only intervenes in quiet conversations for an actual missed delivery", () => {
+    const f = returning();
+    const a = f.open("문서");
+    f.advance(30);
+    expect(f.monitor.tick()).toEqual([]);
+    const word = f.core.say(f.ctx(HUMAN), {
+      roomId: a.room.id,
+      to: ["all"],
+      text: "설치 예시를 고쳐 줘",
+    });
+    f.advance(11);
+    expect(f.monitor.tick()).toMatchObject([{ stall: { cause: "not-read", taskId: null } }]);
+    f.core.recordTalkDeliveries(SYSTEM, { agentSessionId: a.worker, talkIds: [word.id] });
+    f.advance(11);
+    expect(f.monitor.tick()).toEqual([]);
+    expect(f.core.getRoomView(HUMAN, a.room.id).recoveries?.[0]?.progressedAt).toBeTruthy();
+  });
+
+  it("carries only an explicit current project preference and never silently repurposes it", () => {
+    const f = fixture();
+    const input = { projectId: f.transfer.id, text: "설치 예시는 pnpm", expectedRevision: 0 };
+    const ctx = f.ctx(HUMAN);
+    const first = f.core.setProjectGuidance(ctx, input);
+    const a = f.open("문서");
+    const b = f.open("별도 프로젝트", f.production.id);
+    expect(f.core.readRoom(as(a.worker), null).projectGuidance).toEqual(first);
+    expect(f.core.readRoom(as(b.worker), null).projectGuidance).toBeNull();
+    expect(f.core.roomWakeLines(SYSTEM, a.worker, []).join(" ")).toContain("설치 예시는 pnpm");
+    expect(f.core.roomWakeLines(SYSTEM, b.worker, []).join(" ")).not.toContain("pnpm");
+    expectCode(() => f.core.setProjectGuidance(f.ctx(as(a.worker)), input), "AGENT_ROLE_DENIED");
+    expectCode(() => f.core.setProjectGuidance(f.ctx(HUMAN), input), "AGENT_REVISION_STALE");
+    f.core.say(f.ctx(HUMAN), { roomId: a.room.id, to: ["all"], text: "왜 그렇게 했어?" });
+    expect(f.core.getProjectPlace(HUMAN, f.transfer.id).guidance).toEqual(first);
+    f.core.setProjectGuidance(f.ctx(HUMAN), { ...input, text: null, expectedRevision: 1 });
+    expect(f.core.setProjectGuidance(ctx, input)).toEqual(first);
+    expect(f.core.readRoom(as(a.worker), null).projectGuidance).toMatchObject({
+      revision: 2,
+      text: null,
+    });
+    expect(f.core.roomWakeLines(SYSTEM, a.worker, []).join(" ")).not.toContain("pnpm");
+  });
+});
 
 describe("a room the person opens (AP-D087)", () => {
   it("gives the person's first words to the room's worker, not the orchestrator", () => {
@@ -449,15 +687,18 @@ describe("merging a room's task (AP-D090)", () => {
       taskId: task.id,
     }).id;
     f.idle(reviewer);
+    const intentVersion = f.core.readRoom(as(reviewer), room.id).tasks[0]!.intentVersion;
     for (const kind of ["correctness", "intent"] as const) {
       f.core.submitReview(f.ctx(as(reviewer)), {
+        reviewedCommit: "abc1234def5678".padEnd(40, "0"),
+        intentVersion,
         taskId: task.id,
         kind,
         verdict: "pass",
         findings: "ok",
       });
     }
-    return { ...f, room, worker, task };
+    return { ...f, room, worker, task, reviewer, intentVersion };
   }
 
   it("points the orchestrator and the worker to a reviewer instead of the person (12-11: the worker asked the person for a review-only agent)", () => {
@@ -511,13 +752,61 @@ describe("merging a room's task (AP-D090)", () => {
     );
   });
 
+  it("blocks intent findings and invalidates both reviews and approvals after human input changes", () => {
+    const f = merging();
+    const { core, task, room, worker, reviewer, ctx, intentVersion } = f;
+    const headCommit = "abc1234def5678".padEnd(40, "0");
+    const request = core.requestMerge(ctx(as(worker)), {
+      taskId: task.id,
+      headCommit,
+      note: "전환 효과",
+    });
+    core.answerMerge(ctx(HUMAN), { requestId: request.id, as: "person", approve: true });
+    core.answerMerge(ctx(as(f.cabin)), { requestId: request.id, as: "lead", approve: true });
+    expect(core.mergeGate(HUMAN, task.id).open).toBe(true);
+    const review = {
+      taskId: task.id,
+      kind: "intent" as const,
+      findings: "전환 효과를 삭제했어요",
+      reviewedCommit: headCommit,
+      intentVersion,
+    };
+    core.submitReview(ctx(as(reviewer)), { ...review, verdict: "needs-changes" });
+    expect(core.mergeGate(HUMAN, task.id).reasons).toContain("intent-review-needs-changes");
+    expectCode(() => core.authorizeMerge(as(worker), task.id), "AGENT_INVALID_STATE");
+    core.say(ctx(HUMAN), {
+      roomId: room.id,
+      to: ["all"],
+      text: "효과를 유지하면서 끊김을 고쳐 주세요",
+    });
+    expectCode(
+      () => core.submitReview(ctx(as(reviewer)), { ...review, verdict: "pass" }),
+      "AGENT_REVISION_STALE",
+    );
+    const current = core.readRoom(as(reviewer), null).tasks[0]!.intentVersion;
+    for (const kind of ["intent", "correctness"] as const) {
+      core.submitReview(ctx(as(reviewer)), {
+        ...review,
+        kind,
+        intentVersion: current,
+        verdict: "pass",
+        findings: "새 요구 확인",
+      });
+    }
+    expect(core.mergeGate(HUMAN, task.id).reasons).toContain("stale-merge-instructions");
+    expectCode(
+      () => core.answerMerge(ctx(HUMAN), { requestId: request.id, as: "person", approve: true }),
+      "AGENT_REVISION_STALE",
+    );
+  });
+
   it("needs the person's approval and the orchestrator's OK for the commit asked", () => {
     const f = merging();
     expect(f.core.mergeGate(HUMAN, f.task.id).reasons).toEqual(["no-merge-request"]);
     const request = f.core.requestMerge(f.ctx(as(f.worker)), {
       taskId: f.task.id,
       note: "쿠키 만료 30일",
-      headCommit: "abc1234def5678",
+      headCommit: "abc1234def5678".padEnd(40, "0"),
     });
     expect(f.core.mergeGate(HUMAN, f.task.id).reasons).toEqual([
       "missing-person-approval",
@@ -542,7 +831,7 @@ describe("merging a room's task (AP-D090)", () => {
     expect(f.core.authorizeMerge(as(f.worker), f.task.id).branch).toBe("naru/cookie-1234abcd");
     // Only the approved commit merges; a new commit needs a new ask.
     expectCode(() => f.core.assertMergeHead(f.task.id, "fff0000"), "AGENT_INVALID_STATE");
-    f.core.assertMergeHead(f.task.id, "abc1234def5678");
+    f.core.assertMergeHead(f.task.id, "abc1234def5678".padEnd(40, "0"));
     f.core.recordMerge(f.ctx(as(f.worker)), {
       taskId: f.task.id,
       commit: "0123456789ab",
@@ -558,7 +847,7 @@ describe("merging a room's task (AP-D090)", () => {
     const request = f.core.requestMerge(f.ctx(as(f.worker)), {
       taskId: f.task.id,
       note: "쿠키",
-      headCommit: "abc1234",
+      headCommit: "abc1234def5678".padEnd(40, "0"),
     });
     f.core.answerMerge(f.ctx(HUMAN), { requestId: request.id, as: "lead", approve: true });
     f.core.answerMerge(f.ctx(HUMAN), { requestId: request.id, as: "person", approve: false });
@@ -567,9 +856,11 @@ describe("merging a room's task (AP-D090)", () => {
     f.core.requestMerge(f.ctx(as(f.worker)), {
       taskId: f.task.id,
       note: "고쳤어요",
-      headCommit: "beef123",
+      headCommit: "beef123".padEnd(40, "0"),
     });
     expect(f.core.mergeGate(HUMAN, f.task.id).reasons).toEqual([
+      "stale-correctness-commit",
+      "stale-intent-commit",
       "missing-person-approval",
       "missing-lead-ok",
     ]);
@@ -603,6 +894,38 @@ describe("stopping (AP-D091)", () => {
 });
 
 describe("the orchestrator's wakeups (AP-D091)", () => {
+  it("lets workers talk without polling the lead, then delivers a named escalation", async () => {
+    const f = fixture();
+    const batches: WakeupBatch[] = [];
+    const wakeups = new OrchestratorWakeups(
+      f.core,
+      {
+        deliver: (batch) => {
+          batches.push(batch);
+          return Promise.resolve();
+        },
+      },
+      { minIntervalMs: 0 },
+    );
+    cleanups.push(() => wakeups.close());
+    wakeups.register(f.cabin);
+    await flush();
+    wakeups.turnCompleted(f.cabin);
+    await flush();
+    const start = batches.length;
+    const { worker, room } = f.open("기록");
+    f.core.say(f.ctx(as(worker)), { roomId: room.id, to: ["person"], text: "계획" });
+    await flush();
+    expect(batches).toHaveLength(start);
+    f.core.say(f.ctx(as(worker)), {
+      roomId: room.id,
+      to: [f.core.getAgentSession(SYSTEM, f.cabin).nameWord!],
+      text: "다른 방과 겹칩니다",
+    });
+    await flush();
+    expect(batches).toHaveLength(start + 1);
+    expect(batches.at(-1)?.events).toHaveLength(1);
+  });
   it("hears rooms' goings-on in batches and what is for it at once", async () => {
     const f = fixture();
     const clock = { value: 10_000_000 };
@@ -619,6 +942,7 @@ describe("the orchestrator's wakeups (AP-D091)", () => {
       {
         now: () => clock.value,
         watchIntervalMs: 90_000,
+        maxWatchTurnsPerHour: 12,
         setTimer: (callback) => {
           timers.push(callback);
           return { cancel: () => undefined };

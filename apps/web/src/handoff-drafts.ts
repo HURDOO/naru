@@ -15,29 +15,44 @@ export function useHandoffDrafts(handoff: Handoff | null): {
   readonly refresh: () => void;
 } {
   const { api } = useAgentApp();
-  const [drafts, setDrafts] = useState<HandoffDrafts | null>(null);
+  const [loaded, setLoaded] = useState<{ key: string; drafts: HandoffDrafts } | null>(null);
   const [tick, setTick] = useState(0);
   const refresh = useCallback(() => setTick((count) => count + 1), []);
   const id = handoff?.id ?? null;
   const askedId = handoff?.draftId ?? null;
+  const round = handoff?.round ?? 1;
+  const key = `${id}:${round}:${askedId}`;
+  const drafts = loaded?.key === key ? loaded.drafts : null;
   const versioned =
     handoff !== null &&
     (askedId !== null || handoff.payload.options.some((option) => option.draftId !== undefined));
   useEffect(() => {
     if (!versioned || id === null) return;
     let live = true;
-    const read = () =>
+    let started = 0;
+    const read = () => {
+      const current = ++started;
       void api.handoffDrafts(id).then(
-        (result) => live && setDrafts(result),
+        (result) => {
+          if (
+            live &&
+            current === started &&
+            (result.round ?? 1) === round &&
+            (result.asked?.id ?? null) === askedId
+          ) {
+            setLoaded({ key, drafts: result });
+          }
+        },
         () => undefined,
       );
+    };
     read();
     const timer = setInterval(read, HANDOFF_DRAFTS_POLL_MS);
     return () => {
       live = false;
       clearInterval(timer);
     };
-  }, [api, id, askedId, versioned, tick]);
+  }, [api, id, askedId, versioned, tick, key, round]);
   return { drafts, seenDraftId: drafts?.current?.id ?? null, refresh };
 }
 

@@ -4,7 +4,10 @@ import {
   type AgentSession,
   type AgentTask,
   type Handoff,
+  type HandoffReceipt,
   type Instruction,
+  type ProjectStall,
+  type Review,
 } from "./index.js";
 
 /**
@@ -86,12 +89,22 @@ export interface RoomDocument {
 }
 
 /** A worker asking to integrate a task (AP-D090): the commit it asks for and who said yes. */
+export interface MergeOverlap {
+  readonly requestId: string;
+  readonly roomId: string;
+  readonly files: number;
+  readonly lead: "ok" | "wait" | null;
+}
+
 export interface MergeRequest {
+  /** Computed for this view from outstanding requests in other rooms of this project. */
+  readonly overlaps?: readonly MergeOverlap[];
   readonly id: string;
   readonly taskId: string;
   readonly roomId: string;
   readonly requestedBy: string;
   readonly headCommit: string;
+  readonly intentVersion?: string;
   readonly note: string;
   readonly person: "approved" | "declined" | null;
   readonly personAt: string | null;
@@ -133,6 +146,23 @@ export interface Room {
   readonly createdAt: string;
 }
 
+/** Human-maintained guidance in one project. A null replacement explicitly withdraws it. */
+export interface ProjectGuidance {
+  readonly revision: number;
+  readonly text: string | null;
+  readonly createdAt: string;
+}
+
+/** A nudge and its outcome, reconstructed from the persisted event and actual work. */
+export interface RoomRecovery extends ProjectStall {
+  readonly id: string;
+  readonly scope: string;
+  readonly agentSessionId: string | null;
+  readonly recipient: "worker" | "lead";
+  readonly lastNoteAt: string;
+  readonly progressedAt: string | null;
+}
+
 /** A room with what its screen and its cards need (`GET /api/agent/rooms/:id`). */
 export interface RoomView {
   readonly room: Room;
@@ -150,12 +180,23 @@ export interface RoomView {
   readonly earlier: boolean;
   readonly tasks: readonly {
     readonly task: AgentTask;
+    readonly lastProgressAt?: string;
+    /** The worker's most recent test report. Never infer a successful exit from its prose. */
+    readonly latestTest?: {
+      readonly summary: string;
+      readonly exitCode: number | null;
+      readonly createdAt: string;
+    };
+    readonly reviews?: readonly Review[];
+    readonly mergeReasons?: readonly string[];
     /** The worktree project its work is in, when it has one. */
     readonly workProjectId: string | null;
   }[];
   readonly documents: readonly RoomDocument[];
   readonly mergeRequests: readonly MergeRequest[];
   readonly handoffs: readonly Handoff[];
+  readonly handoffReceipts?: readonly HandoffReceipt[];
+  readonly recoveries?: readonly RoomRecovery[];
   /** Words between agents since the person's last word (AP-D091). */
   readonly exchanges: number;
 }
@@ -164,6 +205,7 @@ export interface RoomView {
 export interface ProjectPlaceView {
   readonly projectId: string;
   readonly lead: AgentSession | null;
+  readonly guidance?: ProjectGuidance | null;
   /** The person and the orchestrator, oldest first. */
   readonly talk: readonly Talk[];
   /** Rooms of the project and rooms its agents joined, newest first. */
@@ -217,6 +259,12 @@ export const RoomSayRequestSchema = z.strictObject({
   idempotencyKey: Key,
 });
 export type RoomSayRequest = z.infer<typeof RoomSayRequestSchema>;
+
+export const ProjectGuidanceRequestSchema = z.strictObject({
+  text: z.string().trim().min(1).max(1200).nullable(),
+  expectedRevision: z.number().int().nonnegative(),
+  idempotencyKey: Key,
+});
 
 export const PlaceSayRequestSchema = z.strictObject({ text: Text, idempotencyKey: Key });
 export type PlaceSayRequest = z.infer<typeof PlaceSayRequestSchema>;

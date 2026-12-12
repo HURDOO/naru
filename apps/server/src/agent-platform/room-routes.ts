@@ -5,6 +5,7 @@ import {
   CreateRoomRequestSchema,
   MergeDecisionRequestSchema,
   PlaceSayRequestSchema,
+  ProjectGuidanceRequestSchema,
   RoomSayRequestSchema,
   StopRequestSchema,
   TALK_ALL,
@@ -222,6 +223,13 @@ export function registerRoomRoutes(
     guards.requireSession(request);
     const { id } = IdParamsSchema.parse(request.params);
     return core.getProjectPlace(HUMAN, id);
+  });
+
+  app.post("/api/agent/projects/:id/guidance", (request) => {
+    mutate(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    const { idempotencyKey, ...input } = ProjectGuidanceRequestSchema.parse(request.body);
+    return core.setProjectGuidance({ actor: HUMAN, idempotencyKey }, { projectId: id, ...input });
   });
 
   /** The person asks a project's orchestrator about now (AP-D087); it wakes at once. */

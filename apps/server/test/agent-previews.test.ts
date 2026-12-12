@@ -275,6 +275,7 @@ describe("work place previews (AP-D073)", () => {
     const again = f.core.getPreview(SYSTEM, f.worktree.id)!;
     expect(again).toMatchObject({ port: preview.port, command: "npm start" });
     expect(again.processId).not.toBe(preview.processId);
+    expect((await f.previews.view(again)).autoRestart).toMatchObject({ samePort: true });
 
     // The person turns it off: it ends and stays off.
     const off = await f.previews.stop(f.worktree.id);
@@ -283,6 +284,7 @@ describe("work place previews (AP-D073)", () => {
     // Starting it again (the person's [다시 띄우기] or an agent) clears that.
     const restarted = await f.previews.restart(f.worktree.id);
     expect(restarted).toMatchObject({ stoppedAt: null, port: preview.port });
+    expect(restarted.autoRestart).toBeUndefined();
 
     // With every job of the project completed, an ended preview stays ended.
     f.core.updateSharedProcessState(SYSTEM, { processId: restarted.processId!, status: "exited" });

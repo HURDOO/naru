@@ -145,7 +145,7 @@ function QuestionAsk({ handoff }: { readonly handoff: Handoff }): React.JSX.Elem
               onClick={() =>
                 change.run(option.label, "답을 보냈어요.", () =>
                   app.api.resolveHandoff(
-                    handoff.id,
+                    handoff,
                     option.label,
                     option.label,
                     handoff.draftId ?? null,
@@ -279,7 +279,7 @@ function WrittenAnswer({
         const decision = text.trim();
         if (decision === "") return;
         change.run("text", "답을 보냈어요.", () =>
-          app.api.resolveHandoff(handoff.id, decision, null, handoff.draftId ?? null),
+          app.api.resolveHandoff(handoff, decision, null, handoff.draftId ?? null),
         );
       }}
     >

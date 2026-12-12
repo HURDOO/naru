@@ -29,6 +29,8 @@ import {
   clock,
   workRows,
 } from "./stream-model";
+import { DecisionContext, DecisionGuard, MergeEvidence } from "./ReturnSummary";
+import { decisionKey, mergePaused } from "./return-model";
 import { Face, SendButton, StreamColumn } from "./StreamCards";
 import { PREVIEW_STATE_LABELS, shortCommit } from "./work-previews";
 
@@ -502,6 +504,7 @@ function RoomTalk({
         {openRequests.map((handoff) => (
           <RoomRequest
             key={handoff.id}
+            view={view}
             handoff={handoff}
             onTerminal={() => onOpenWork("terminal")}
           />
@@ -514,6 +517,7 @@ function RoomTalk({
                 부탁 · {clock(merge.createdAt)}
               </p>
               <p>{merge.note}</p>
+              <MergeEvidence view={view} merge={merge} />
               <p className="d-faint">
                 사람 승인{" "}
                 {merge.person === "approved"
@@ -535,6 +539,7 @@ function RoomTalk({
                       className="d-chip"
                       data-variant="primary"
                       type="button"
+                      disabled={stream.takingControl || mergePaused(view, merge)}
                       onClick={() =>
                         stream.guard(
                           () =>
@@ -566,8 +571,9 @@ function RoomTalk({
                     </button>
                   </>
                 )}
-                {merge.lead === null && (
+                {merge.lead !== "ok" && merge.person !== "declined" && (
                   <button
+                    disabled={stream.takingControl || mergePaused(view, merge, true)}
                     className="d-chip"
                     type="button"
                     onClick={() =>
@@ -733,8 +739,10 @@ function TalkLine({
 /** An open request in the room's channel: its words, its evidence behind "자세히", the answer. */
 function RoomRequest({
   handoff,
+  view,
   onTerminal,
 }: {
+  readonly view: RoomView;
   readonly handoff: Handoff;
   readonly onTerminal: () => void;
 }): React.JSX.Element {
@@ -767,7 +775,7 @@ function RoomRequest({
             {open ? "접기" : "자세히"}
           </button>
         </div>
-        <MovedNotice drafts={drafts} />
+        <DecisionContext view={view} handoff={handoff} drafts={drafts} />
         {open && (
           <RequestDetails
             id={id}
@@ -779,16 +787,21 @@ function RoomRequest({
         )}
         <div className="d-reqrow">
           {tag !== null && <span className="d-tag d-hand">{tag}</span>}
-          {handoff.kind === "terminal-control" ? (
+          {handoff.kind === "terminal-control" && (
             <button className="d-chip" data-variant="primary" type="button" onClick={onTerminal}>
               터미널 열기
             </button>
-          ) : (
-            <RequestAnswer
-              handoff={handoff}
-              seen={seenDraftFor(drafts, handoff)}
-              onRefused={refresh}
-            />
+          )}
+          {(handoff.kind !== "terminal-control" ||
+            (handoff.round ?? 1) > 1 ||
+            handoff.draftId != null) && (
+            <DecisionGuard handoff={handoff} drafts={drafts} refresh={refresh}>
+              <RequestAnswer
+                handoff={handoff}
+                seen={seenDraftFor(drafts, handoff)}
+                onRefused={refresh}
+              />
+            </DecisionGuard>
           )}
         </div>
       </div>
@@ -810,11 +823,11 @@ function RequestAnswer({
   const stream = useStream();
   const handoffId = handoff.id;
   const options = handoff.payload.options.map((option) => option.label);
-  const [text, setText] = useDraft(`request:${handoffId}`);
+  const [text, setText] = useDraft("request:" + decisionKey(handoff, seen));
   const answer = (decision: string, chosen: string | null) =>
     stream.guard(() => {
       void app
-        .act("답했어요", () => app.api.resolveHandoff(handoffId, decision, chosen, seen))
+        .act("답했어요", () => app.api.resolveHandoff(handoff, decision, chosen, seen))
         .then((done) => {
           if (done) setText("");
           // A refused answer is usually a newer draft: read it again to show it.
@@ -835,7 +848,7 @@ function RequestAnswer({
           key={option}
           className="d-chip"
           type="button"
-          onClick={() => answer(option, option)}
+          onClick={() => answer(text.trim() ? option + "\n\n" + text.trim() : option, option)}
         >
           {option}
         </button>
@@ -1112,36 +1125,44 @@ function RoomDocuments({ view }: { readonly view: RoomView }): React.JSX.Element
       {decision !== undefined && (
         <div className="d-doc-decide">
           <p>{oneLine(decision.payload.reason)}</p>
-          <div className="d-acts">
-            {decision.payload.options.map((option, index) => (
-              <button
-                key={option.label}
-                className="d-chip"
-                data-variant={index === 0 ? "primary" : undefined}
-                type="button"
-                onClick={() =>
-                  stream.guard(
-                    () =>
-                      void app
-                        .act("답했어요", () =>
-                          app.api.resolveHandoff(
-                            decision.id,
-                            option.label,
-                            option.label,
-                            seenDraftFor(decisionDrafts, decision),
-                          ),
-                        )
-                        .then((done) => {
-                          if (!done) refreshDecision();
-                          stream.refreshRooms();
-                        }),
-                  )
-                }
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
+          <MovedNotice drafts={decisionDrafts} />
+          <DecisionGuard
+            key={decision.id}
+            handoff={decision}
+            drafts={decisionDrafts}
+            refresh={refreshDecision}
+          >
+            <div className="d-acts">
+              {decision.payload.options.map((option, index) => (
+                <button
+                  key={option.label}
+                  className="d-chip"
+                  data-variant={index === 0 ? "primary" : undefined}
+                  type="button"
+                  onClick={() =>
+                    stream.guard(
+                      () =>
+                        void app
+                          .act("답했어요", () =>
+                            app.api.resolveHandoff(
+                              decision,
+                              option.label,
+                              option.label,
+                              seenDraftFor(decisionDrafts, decision),
+                            ),
+                          )
+                          .then((done) => {
+                            if (!done) refreshDecision();
+                            stream.refreshRooms();
+                          }),
+                    )
+                  }
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          </DecisionGuard>
           {decision.payload.recommendation !== "" &&
             !decision.payload.options.some(
               (option) => option.label === decision.payload.recommendation.trim(),
@@ -1259,8 +1280,10 @@ function RoomTerminal({
       </div>
       {asked !== undefined && !held && (
         <p className="d-term-ask">
-          {oneLine(asked.payload.reason)} · 끼어들어 입력하고 놓으면 {owner?.nameWord ?? "작업자"}가
-          이어 가요
+          {oneLine(asked.payload.reason)} ·{" "}
+          {(asked.round ?? 1) > 1 || asked.draftId != null
+            ? "입력 후 방에서 현재 요청을 확인하고 답해 주세요."
+            : "끼어들어 입력하고 놓으면 " + (owner?.nameWord ?? "작업자") + "가 이어 가요"}
         </p>
       )}
       <div className="d-term-frame">
@@ -1348,7 +1371,21 @@ function RoomPreview({ view }: { readonly view: RoomView }): React.JSX.Element {
         </div>
       )}
       <p className="d-doc-path">
-        {preview.name} · {PREVIEW_STATE_LABELS[preview.state]} · {shortCommit(preview.commit)}
+        {preview.name} · {PREVIEW_STATE_LABELS[preview.state]} · 시작 커밋{" "}
+        {shortCommit(preview.commit)}
+        {preview.commit && preview.currentCommit && preview.commit !== preview.currentCommit && (
+          <span className="d-warning">
+            {" "}
+            · 현재 커밋 {shortCommit(preview.currentCommit)}과 달라요
+          </span>
+        )}
+        {preview.autoRestart && preview.state === "running" && (
+          <span className="d-recovered">
+            {" "}
+            · {clock(preview.autoRestart.at)}{" "}
+            {preview.autoRestart.samePort ? "같은 포트" : "새 포트"}에서 자동 복구
+          </span>
+        )}
       </p>
       <div className="d-acts">
         <button className="d-chip" type="button" onClick={() => setReload((count) => count + 1)}>
@@ -1380,6 +1417,7 @@ function RoomPreview({ view }: { readonly view: RoomView }): React.JSX.Element {
           <p className="d-work-empty">이 미리보기는 주소가 없어요.</p>
         ) : (
           <PreviewFrame
+            key={preview.processId ?? preview.workProjectId}
             api={app.api}
             url={url}
             title={`${preview.name} 미리보기`}

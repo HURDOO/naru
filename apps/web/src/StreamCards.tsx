@@ -1,6 +1,10 @@
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentSession, Handoff } from "@naru/contracts/naru-agent/v1";
 import { ROOM_LIMITS, type RoomView } from "@naru/contracts/naru-agent/v1/room";
+import { ApprovalAsk } from "./NextAsks";
+import { ReturnSummary, DecisionContext, DecisionGuard, MergeEvidence } from "./ReturnSummary";
+import { cardKey, decisionKey, mergePaused } from "./return-model";
+import { currentAppBasePath } from "./app-base-path";
 import { useAgentApp } from "./agent-context";
 import { autosize, submitOnEnter } from "./agent-dom";
 import type { InboxItem } from "./agent-model";
@@ -9,10 +13,12 @@ import { useDraft } from "./draft-storage";
 import { seenDraftFor, useHandoffDrafts } from "./handoff-drafts";
 import { oneLine } from "./next-model";
 import { openAddressInTab, opensThroughEntrance } from "./preview-open";
-import { MovedNotice, RequestDetails } from "./RequestDetails";
+import { RequestDetails } from "./RequestDetails";
 import { useStream } from "./stream-context";
 import {
   clock,
+  compareTurns,
+  roomTurns,
   foldedRooms,
   handTag,
   projectTile,
@@ -32,15 +38,16 @@ export function StreamColumn({
 }): React.JSX.Element {
   const app = useAgentApp();
   const stream = useStream();
-  const [mountedAt] = useState(() => Date.now());
+
   const [projectsOpen, setProjectsOpen] = useState(false);
   const cards = useMemo(
     () =>
       stream.rooms
-        .map((view) => ({ view, turn: stream.turns.get(view.room.id) ?? null }))
-        .filter((item): item is { view: RoomView; turn: RoomTurn } => item.turn !== null)
-        .sort((left, right) => left.turn.turn.at.localeCompare(right.turn.turn.at)),
-    [stream.rooms, stream.turns],
+        .flatMap((view) =>
+          roomTurns(view, (id) => app.working.has(id)).map((turn) => ({ view, turn })),
+        )
+        .sort((left, right) => compareTurns(left.turn, right.turn)),
+    [stream.rooms, app.working],
   );
   // Answered rooms fold to one line for six hours (AP-D092).
   const folded = useMemo(
@@ -53,24 +60,30 @@ export function StreamColumn({
   );
   // Jobs given before rooms wait in the new screen C, as they were.
   const roomIds = useMemo(() => new Set(stream.rooms.map((view) => view.room.id)), [stream.rooms]);
-  const older = app.inbox.filter((item) => !inRooms(item, roomIds)).length;
-  const firstNew = cards.findIndex((card) => Date.parse(card.turn.turn.at) > mountedAt);
-  const listRef = useRef<HTMLDivElement | null>(null);
-  // New cards come at the bottom; a reader at the bottom stays there, one scrolled up stays put.
-  const atBottom = useRef(true);
-  useEffect(() => {
-    const list = listRef.current;
-    if (list !== null && atBottom.current) list.scrollTop = list.scrollHeight;
-  }, [cards.length, folded.length]);
+  const approvals = app.inbox.filter((item) => item.kind === "approval");
+  const older = app.inbox.filter(
+    (item) => item.kind !== "approval" && !inRooms(item, roomIds),
+  ).length;
+  const reports = cards.filter((card) => card.turn.turn.kind === "report").length;
+  const count = cards.length - reports + approvals.length;
+  const activeProject = app.projects.find((p) => p.id === stream.newRoomProject) ?? app.projects[0];
+  const urgent = cards.filter(
+    ({ turn }) => turn.turn.kind === "request" && turn.turn.handoff.payload.urgentReason,
+  ).length;
 
   return (
-    <section className="d-stream" data-mode={mode} aria-label="줄기">
+    <section
+      className="d-stream"
+      data-mode={mode}
+      data-pair={cards.length > 1 ? "true" : undefined}
+      aria-label="줄기"
+    >
       <header className="d-stream-head">
         {mode === "phone" && <Brand />}
         {mode === "column" ? <h2>줄기</h2> : <h1>줄기</h1>}
         <span className="d-head-meta">
-          내 차례 {cards.length}
-          {mode === "page" ? ` · 돌고 있는 일 ${running.length}` : ""}
+          {mode === "column" ? "내 차례 " + count : "진행 중 " + running.length}
+          {reports > 0 ? " · 새 소식 " + reports : ""}
         </span>
         {mode === "column" && onFold !== undefined && (
           <button className="d-icon" type="button" aria-label="줄기 칸 접기" onClick={onFold}>
@@ -113,21 +126,50 @@ export function StreamColumn({
         )}
       </header>
       {mode === "phone" && projectsOpen && <ProjectsMenu onClose={() => setProjectsOpen(false)} />}
-      <Running running={mode === "page" ? running : running} compact={mode !== "page"} />
-      <div
-        ref={listRef}
-        className="d-stream-list"
-        onScroll={(event) => {
-          const list = event.currentTarget;
-          atBottom.current = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
-        }}
-      >
+      <Running running={running} compact={mode !== "page"} />
+      <div className="d-stream-list">
         <div className="d-stream-items">
-          {cards.length === 0 && folded.length === 0 && (
-            <p className="d-empty-line">
-              지금은 내 차례가 없어요. 작업자가 보고할 게 생기면 여기에 와요.
-            </p>
-          )}
+          {mode !== "column" && <ReturnSummary count={count} urgent={urgent} />}
+          {approvals.map(({ agent, approval, key, projectId }) => (
+            <section key={key} className="d-card d-runtime-approval" aria-label="실행 승인">
+              <h3>
+                {app.projectName(projectId)} · {agent.nameWord ?? "작업자"} · 실행 승인
+              </h3>
+              <ApprovalAsk agent={agent} approval={approval} />
+            </section>
+          ))}
+          {cards.map((card) => (
+            <div key={cardKey(card.view, card.turn)} className="d-card-slot">
+              <StreamCard view={card.view} turn={card.turn} mode={mode} />
+            </div>
+          ))}
+          {count === 0 &&
+            reports === 0 &&
+            folded.length === 0 &&
+            (stream.rooms.length === 0 && activeProject && mode !== "column" ? (
+              <section className="d-start">
+                <h3>{activeProject.name}에서 어떤 일을 맡길까요?</h3>
+                <p>아래 새 일에 원하는 결과와 직접 고를 부분을 함께 적어 보세요.</p>
+                <blockquote>
+                  “투표 결과 화면을 만들어 줘. 그래프는 두 안을 보고 고를게. 기다리는 동안 집계
+                  테스트는 진행해 줘.”
+                </blockquote>
+                <div>
+                  <button
+                    type="button"
+                    className="d-chip"
+                    onClick={() => stream.openProject(activeProject.id)}
+                  >
+                    프로젝트 기준 정하기
+                  </button>
+                  <span>여러 작업에 적용할 기준을 저장하고 언제든 바꿀 수 있어요.</span>
+                </div>
+              </section>
+            ) : (
+              <p className="d-empty-line">
+                지금은 내 차례가 없어요. 작업자가 보고할 게 생기면 여기에 와요.
+              </p>
+            ))}
           {folded.map((row) => (
             <FoldRow
               key={row.view.room.id}
@@ -144,18 +186,6 @@ export function StreamColumn({
               <span className="d-time">새 화면 C에서 보기 ›</span>
             </button>
           )}
-          {cards.map((card, index) => (
-            <div key={card.view.room.id} className="d-card-slot">
-              {index === firstNew && (
-                <div className="d-newline">
-                  <i />
-                  새로 온 차례 · {clock(card.turn.turn.at)}
-                  <i />
-                </div>
-              )}
-              <StreamCard view={card.view} turn={card.turn} mode={mode} />
-            </div>
-          ))}
         </div>
       </div>
       <NewRoom mode={mode} />
@@ -292,14 +322,14 @@ export function StreamCard({
 }): React.JSX.Element {
   const app = useAgentApp();
   const stream = useStream();
-  const [sheet, setSheet] = useState(false);
+  const [sheet, setSheet] = useState<number | null>(null);
   const tile = projectTile(view.room.projectId, app.projects);
   const speaker = turn.speaker === null ? undefined : app.agentById(turn.speaker);
   const speakerName =
     speaker?.nameWord ?? (speaker === undefined ? "방" : app.identity(speaker).name);
   const current = stream.currentRoomId === view.room.id;
   const hand = turn.turn.kind === "request" ? handTag(turn.turn.handoff) : null;
-  const urgent = turn.turn.kind === "request" && turn.turn.handoff.kind === "security-or-external";
+  const urgent = turn.turn.kind === "request" && Boolean(turn.turn.handoff.payload.urgentReason);
   const page = mode === "page";
   const label = `${app.projectName(view.room.projectId)} ${roomName(view)}, 내 차례${urgent ? ", 사람 손" : ""}`;
   const said = cardText(turn, (id) => app.agentById(id));
@@ -309,8 +339,29 @@ export function StreamCard({
   const { drafts: versions, refresh: refreshVersions } = useHandoffDrafts(handoff);
   const seen = handoff === null ? null : seenDraftFor(versions, handoff);
   const [details, setDetails] = useState(false);
-  const detailsId = `request-more-${view.room.id}-${mode}`;
+  const detailsId = `request-more-${cardKey(view, turn)}-${mode}`;
 
+  const replyDraft = useDraft(
+    "card:" + (handoff ? decisionKey(handoff, seen) : cardKey(view, turn)),
+  );
+  const actions = (
+    <CardActions
+      replyDraft={replyDraft}
+      view={view}
+      turn={turn}
+      mode={mode}
+      speakerName={speakerName}
+      onSheet={() => setSheet(0)}
+      drafts={drafts.length}
+      seen={seen}
+      onRefused={refreshVersions}
+      details={
+        handoff === null
+          ? null
+          : { open: details, id: detailsId, toggle: () => setDetails((value) => !value) }
+      }
+    />
+  );
   if (current && mode === "column") {
     return (
       <section
@@ -319,7 +370,7 @@ export function StreamCard({
         aria-label={`${label}, 오른쪽 방에서 보는 중`}
         aria-current="true"
       >
-        <CardHead view={view} tile={tile} at={turn.turn.at} hand={null} />
+        <CardHead view={view} tile={tile} at={turn.turn.at} hand={hand} />
         <p className="d-txt">
           <span className="d-spk">{speakerName}</span>
           {oneLine(said)}
@@ -351,7 +402,7 @@ export function StreamCard({
         at={turn.turn.at}
         hand={hand}
         more={turn.more}
-        state={page ? cardState(turn) : null}
+        state={turn.turn.kind === "report" ? "새 소식" : page ? cardState(turn) : null}
       />
       {page ? (
         <div className="d-say">
@@ -377,9 +428,10 @@ export function StreamCard({
           {oneLine(said)}
         </p>
       )}
-      {handoff !== null && <MovedNotice drafts={versions} />}
+      {handoff !== null && <DecisionContext view={view} handoff={handoff} drafts={versions} />}
+      {turn.turn.kind === "merge" && <MergeEvidence view={view} merge={turn.turn.merge} />}
       {drafts.length > 0 && (
-        <DraftPictures drafts={drafts} mode={mode} onOpen={() => setSheet(true)} />
+        <DraftPictures drafts={drafts} mode={mode} versions={versions} onOpen={setSheet} />
       )}
       {details && handoff !== null && (
         <RequestDetails
@@ -389,32 +441,26 @@ export function StreamCard({
           onTerminal={() => stream.openRoom(view.room.id, "terminal")}
         />
       )}
-      <CardActions
-        view={view}
-        turn={turn}
-        mode={mode}
-        speakerName={speakerName}
-        onSheet={() => setSheet(true)}
-        drafts={drafts.length}
-        seen={seen}
-        onRefused={refreshVersions}
-        details={
-          handoff === null
-            ? null
-            : { open: details, id: detailsId, toggle: () => setDetails((value) => !value) }
-        }
-      />
-      {sheet && handoff !== null && (
-        <DraftSheet
-          view={view}
-          turn={turn}
-          handoff={handoff}
-          versions={versions}
-          seen={seen}
-          onRefused={refreshVersions}
-          speakerName={speakerName}
-          onClose={() => setSheet(false)}
-        />
+      {handoff !== null ? (
+        <DecisionGuard handoff={handoff} drafts={versions} refresh={refreshVersions}>
+          {actions}{" "}
+          {sheet !== null && handoff !== null && (
+            <DraftSheet
+              replyDraft={replyDraft}
+              view={view}
+              turn={turn}
+              handoff={handoff}
+              versions={versions}
+              seen={seen}
+              onRefused={refreshVersions}
+              speakerName={speakerName}
+              start={sheet}
+              onClose={() => setSheet(null)}
+            />
+          )}
+        </DecisionGuard>
+      ) : (
+        actions
       )}
     </section>
   );
@@ -508,6 +554,7 @@ function roleLabel(
 
 interface DraftOption {
   readonly label: string;
+  readonly description: string;
   readonly draftId: string;
   readonly recommended: boolean;
 }
@@ -519,6 +566,7 @@ function draftOptions(handoff: Handoff): DraftOption[] {
       : [
           {
             label: option.label,
+            description: option.description,
             draftId: option.draftId,
             recommended: handoff.payload.recommendation.includes(option.label),
           },
@@ -526,33 +574,70 @@ function draftOptions(handoff: Handoff): DraftOption[] {
   );
 }
 
+function DraftImage({
+  draft,
+  versions,
+  styleName,
+  active,
+}: {
+  readonly draft: DraftOption;
+  readonly versions: HandoffDrafts | null;
+  readonly styleName: string;
+  readonly active?: boolean;
+}) {
+  const app = useAgentApp();
+  const [failed, setFailed] = useState(false);
+  const meta = versions?.options.find((option) => option.draft.id === draft.draftId)?.draft;
+  const alt = draft.label + " · " + draft.description;
+  const common = {
+    className: styleName,
+    "data-rec": draft.recommended ? "true" : undefined,
+    "data-on": active ? "true" : undefined,
+  };
+  if (meta?.picture === "none" || failed)
+    return (
+      <span {...common} data-unavailable="true" role="img" aria-label={alt + " · 사진 없음"}>
+        사진 없음
+      </span>
+    );
+  return (
+    <img
+      {...common}
+      src={app.api.draftPictureUrl(draft.draftId)}
+      alt={alt}
+      loading={styleName === "d-slide" ? "eager" : "lazy"}
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
 function DraftPictures({
   drafts,
   mode,
+  versions,
   onOpen,
 }: {
   readonly drafts: readonly DraftOption[];
   readonly mode: "page" | "column" | "phone";
-  readonly onOpen: () => void;
+  readonly onOpen: (index: number) => void;
+  readonly versions: HandoffDrafts | null;
 }): React.JSX.Element {
-  const app = useAgentApp();
-  if (mode === "page") {
+  if (mode !== "column") {
     return (
       <div className="d-drs">
         {drafts.map((draft, index) => (
-          <button key={draft.draftId} className="d-dr" type="button" onClick={onOpen}>
-            <img
-              className="d-pv"
-              data-rec={draft.recommended ? "true" : undefined}
-              src={app.api.draftPictureUrl(draft.draftId)}
-              alt={`시안 ${index + 1}: ${draft.label}`}
-              loading="lazy"
-            />
+          <button key={draft.draftId} className="d-dr" type="button" onClick={() => onOpen(index)}>
+            <DraftImage draft={draft} versions={versions} styleName="d-pv" />
             <span className="d-drl">
-              <b>{index + 1}</b>
+              <b>
+                {versions?.options.find((item) => item.draft.id === draft.draftId)?.draft.seq ??
+                  index + 1}
+                판
+              </b>
               {draft.label}
               {draft.recommended && <span className="d-warm">· 추천</span>}
             </span>
+            <span className="d-round">{draft.description}</span>
           </button>
         ))}
       </div>
@@ -563,17 +648,10 @@ function DraftPictures({
       className="d-mini"
       type="button"
       aria-label={`시안 ${drafts.length}개 펼쳐 보기`}
-      onClick={onOpen}
+      onClick={() => onOpen(0)}
     >
-      {drafts.map((draft, index) => (
-        <img
-          key={draft.draftId}
-          className="d-mpv"
-          data-rec={draft.recommended ? "true" : undefined}
-          src={app.api.draftPictureUrl(draft.draftId)}
-          alt={`시안 ${index + 1}`}
-          loading="lazy"
-        />
+      {drafts.map((draft) => (
+        <DraftImage key={draft.draftId} draft={draft} versions={versions} styleName="d-mpv" />
       ))}
     </button>
   );
@@ -581,6 +659,7 @@ function DraftPictures({
 
 /** What a card's buttons and input do, by why it is the person's turn. */
 function CardActions({
+  replyDraft,
   view,
   turn,
   mode,
@@ -591,6 +670,7 @@ function CardActions({
   onRefused,
   details,
 }: {
+  readonly replyDraft: ReturnType<typeof useDraft>;
   readonly view: RoomView;
   readonly turn: RoomTurn;
   readonly mode: "page" | "column" | "phone";
@@ -610,22 +690,25 @@ function CardActions({
 }): React.JSX.Element {
   const app = useAgentApp();
   const stream = useStream();
-  const [text, setText] = useDraft(`card:${view.room.id}`);
+  const id = cardKey(view, turn);
+  const [text, setText] = replyDraft;
   const [replying, setReplying] = useState(mode === "page");
   const run = (label: string, action: () => Promise<unknown>) =>
     stream.guard(() => {
       void app.act(label, action).then((done) => {
         if (!done) onRefused();
+        else if (turn.turn.kind === "request") setText("");
         stream.refreshRooms();
       });
     });
-  const end = turn.here ? (
-    <span className="d-end" data-here="true">
-      카드에서 끝나요
-    </span>
-  ) : (
-    <span className="d-end">방에서 해야 해요</span>
-  );
+  const end =
+    turn.turn.kind === "report" ? null : turn.here ? (
+      <span className="d-end" data-here="true">
+        카드에서 끝나요
+      </span>
+    ) : (
+      <span className="d-end">방에서 해야 해요</span>
+    );
   const chips: React.JSX.Element[] = [];
   let reply: ((words: string) => Promise<unknown>) | null = null;
   const item = turn.turn;
@@ -646,16 +729,10 @@ function CardActions({
         );
       } else {
         const options = handoff.payload.options;
-        const shown =
-          mode === "page"
-            ? options
-            : options
-                .filter((option) => handoff.payload.recommendation.includes(option.label))
-                .slice(0, 1);
+        const shown = options;
         for (const option of shown) {
           const recommended = handoff.payload.recommendation.includes(option.label);
-          const short =
-            option.draftId !== undefined ? `${options.indexOf(option) + 1}로` : option.label;
+          const short = option.label;
           chips.push(
             <button
               key={option.label}
@@ -665,7 +742,12 @@ function CardActions({
               disabled={stream.takingControl}
               onClick={() =>
                 run(`${speakerName}에게 답했어요`, () =>
-                  app.api.resolveHandoff(handoff.id, option.label, option.label, seen),
+                  app.api.resolveHandoff(
+                    handoff,
+                    text.trim() ? option.label + "\n\n" + text.trim() : option.label,
+                    option.label,
+                    seen,
+                  ),
                 )
               }
             >
@@ -682,7 +764,7 @@ function CardActions({
               type="button"
               onClick={() =>
                 run(`${speakerName}에게 알렸어요`, () =>
-                  app.api.resolveHandoff(handoff.id, "했어요", null, seen),
+                  app.api.resolveHandoff(handoff, text.trim() || "했어요", null, seen),
                 )
               }
             >
@@ -744,14 +826,16 @@ function CardActions({
           </button>,
         );
       }
-      reply = (words) => app.api.resolveHandoff(handoff.id, words, null, seen);
+      reply = (words) => app.api.resolveHandoff(handoff, words, null, seen);
       break;
     }
     case "merge": {
       const merge = item.merge;
+      const paused = mergePaused(view, merge);
       chips.push(
         <button
           key="yes"
+          disabled={paused || stream.takingControl}
           className="d-chip"
           data-variant="primary"
           type="button"
@@ -784,6 +868,7 @@ function CardActions({
         chips.push(
           <button
             key="lead"
+            disabled={mergePaused(view, merge, true) || stream.takingControl}
             className="d-chip"
             type="button"
             onClick={() =>
@@ -845,7 +930,10 @@ function CardActions({
       break;
   }
   const to = item.kind === "exchanges" ? "모두" : speakerName;
-  const placeholder = `${to}에게 답하기`;
+  const placeholder =
+    item.kind === "request" && item.handoff.payload.options.length
+      ? "선택에 덧붙일 말 · 직접 답하기"
+      : `${to}에게 답하기`;
   const send = (event: FormEvent) => {
     event.preventDefault();
     const words = text.trim();
@@ -867,16 +955,21 @@ function CardActions({
       {reply !== null &&
         (replying ? (
           <>
-            <label className="d-sr" htmlFor={`reply-${view.room.id}-${mode}`}>
+            <label className="d-sr" htmlFor={`reply-${id}-${mode}`}>
               {placeholder}
             </label>
             <input
-              id={`reply-${view.room.id}-${mode}`}
+              id={`reply-${id}-${mode}`}
               className="d-inp"
               placeholder={placeholder}
               value={text}
               onChange={(event) => setText(event.target.value)}
             />
+            {text.trim() !== "" && (
+              <button type="submit" className="d-chip">
+                글로 답하기
+              </button>
+            )}
           </>
         ) : (
           <button className="d-chip" type="button" onClick={() => setReplying(true)}>
@@ -890,6 +983,7 @@ function CardActions({
 
 /** A phone's card opened as a sheet (시안 D 6번): drafts big, swiped, chosen there. */
 function DraftSheet({
+  replyDraft,
   view,
   turn,
   handoff,
@@ -897,6 +991,7 @@ function DraftSheet({
   seen,
   onRefused,
   speakerName,
+  start,
   onClose,
 }: {
   readonly view: RoomView;
@@ -907,17 +1002,15 @@ function DraftSheet({
   readonly seen: string | null;
   readonly onRefused: () => void;
   readonly speakerName: string;
+  readonly replyDraft: ReturnType<typeof useDraft>;
+  readonly start: number;
   readonly onClose: () => void;
 }): React.JSX.Element {
   const app = useAgentApp();
   const stream = useStream();
   const drafts = draftOptions(handoff);
-  const start = Math.max(
-    0,
-    drafts.findIndex((draft) => draft.recommended),
-  );
   const [index, setIndex] = useState(start);
-  const [text, setText] = useDraft(`request:${handoff.id}`);
+  const [text, setText] = replyDraft;
   const rail = useRef<HTMLDivElement | null>(null);
   const dialog = useRef<HTMLDialogElement | null>(null);
   const speaker = turn.speaker === null ? undefined : app.agentById(turn.speaker);
@@ -931,12 +1024,19 @@ function DraftSheet({
     stream.guard(() => {
       void app
         .act(`${speakerName}에게 답했어요`, () =>
-          app.api.resolveHandoff(handoff.id, draft.label, draft.label, seen),
+          app.api.resolveHandoff(
+            handoff,
+            text.trim() ? draft.label + "\n\n" + text.trim() : draft.label,
+            draft.label,
+            seen,
+          ),
         )
         .then((done) => {
           stream.refreshRooms();
-          if (done) onClose();
-          else onRefused();
+          if (done) {
+            setText("");
+            onClose();
+          } else onRefused();
         });
     });
   const shown = drafts[index];
@@ -976,23 +1076,30 @@ function DraftSheet({
           <p className="d-txt">{oneLine(handoff.payload.reason)}</p>
         </div>
       </div>
-      <MovedNotice drafts={versions} />
+      <p className="d-round">
+        {handoff.round ?? 1}차 질문 · {versions?.current?.seq ?? "–"}판을 기준으로 비교
+      </p>
       <div
         ref={rail}
         className="d-carousel"
         onScroll={(event) => {
           const element = event.currentTarget;
-          const next = Math.round(element.scrollLeft / Math.max(1, element.clientWidth * 0.8));
+          const middle = element.getBoundingClientRect().left + element.clientWidth / 2;
+          const distance = Array.from(element.children).map((child) => {
+            const rect = child.getBoundingClientRect();
+            return Math.abs(rect.left + rect.width / 2 - middle);
+          });
+          const next = distance.indexOf(Math.min(...distance));
           if (next !== index && next >= 0 && next < drafts.length) setIndex(next);
         }}
       >
         {drafts.map((draft, position) => (
-          <img
+          <DraftImage
             key={draft.draftId}
-            className="d-slide"
-            data-on={position === index ? "true" : undefined}
-            src={app.api.draftPictureUrl(draft.draftId)}
-            alt={`시안 ${position + 1}: ${draft.label}`}
+            draft={draft}
+            versions={versions}
+            styleName="d-slide"
+            active={position === index}
           />
         ))}
       </div>
@@ -1001,16 +1108,21 @@ function DraftSheet({
           <b>
             {index + 1} / {drafts.length}
           </b>
-          {shown.label}
+          {shown.label} · {shown.description} ·{" "}
+          {versions?.options.find((item) => item.draft.id === shown.draftId)?.draft.seq ?? "–"}판
           {shown.recommended && <span className="d-warm">· 추천</span>}
-          <a
-            className="d-faint-link"
-            href={app.api.draftPictureUrl(shown.draftId)}
-            target="_blank"
-            rel="noreferrer noopener"
-          >
-            새 탭으로 ↗
-          </a>
+          {versions?.options.some(
+            (item) => item.draft.id === shown.draftId && item.draft.picture === "taken",
+          ) && (
+            <a
+              className="d-faint-link"
+              href={app.api.draftPictureUrl(shown.draftId)}
+              target="_blank"
+              rel="noreferrer noopener"
+            >
+              새 탭으로 ↗
+            </a>
+          )}
         </div>
       )}
       <div className="d-acts">
@@ -1021,7 +1133,7 @@ function DraftSheet({
             type="button"
             onClick={() => choose(shown)}
           >
-            {index + 1}로 하기
+            {shown.label} 선택
           </button>
         )}
         {drafts.map((draft, position) =>
@@ -1030,9 +1142,15 @@ function DraftSheet({
               key={draft.draftId}
               className="d-chip"
               type="button"
-              onClick={() => choose(draft)}
+              onClick={() => {
+                setIndex(position);
+                rail.current?.children[position]?.scrollIntoView({
+                  inline: "center",
+                  block: "nearest",
+                });
+              }}
             >
-              {position + 1}로
+              {draft.label} 보기
             </button>
           ),
         )}
@@ -1046,12 +1164,14 @@ function DraftSheet({
           stream.guard(() => {
             void app
               .act(`${speakerName}에게 보냈어요`, () =>
-                app.api.resolveHandoff(handoff.id, words, null, seen),
+                app.api.resolveHandoff(handoff, words, null, seen),
               )
               .then((done) => {
                 stream.refreshRooms();
-                if (done) onClose();
-                else onRefused();
+                if (done) {
+                  setText("");
+                  onClose();
+                } else onRefused();
               });
           });
         }}
@@ -1061,7 +1181,7 @@ function DraftSheet({
         </label>
         <input
           id={`sheet-${handoff.id}`}
-          placeholder={`${speakerName}에게 답하기`}
+          placeholder="선택에 덧붙일 말 또는 직접 답하기"
           value={text}
           onChange={(event) => setText(event.target.value)}
         />
@@ -1089,11 +1209,11 @@ const ROOM_RUNTIMES = [
 function NewRoom({ mode }: { readonly mode: "page" | "column" | "phone" }): React.JSX.Element {
   const app = useAgentApp();
   const stream = useStream();
-  const [text, setText] = useDraft("new-room");
+  const project = app.projects.find((each) => each.id === stream.newRoomProject) ?? app.projects[0];
+  const [text, setText] = useDraft("new-room:" + currentAppBasePath() + ":" + (project?.id ?? ""));
   const [busy, setBusy] = useState(false);
   const [runtime, setRuntime] = useState<"" | (typeof ROOM_RUNTIMES)[number]["value"]>("");
   const area = useRef<HTMLTextAreaElement | null>(null);
-  const project = app.projects.find((each) => each.id === stream.newRoomProject) ?? app.projects[0];
   const picked = ROOM_RUNTIMES.find((each) => each.value === runtime);
   const send = (event: FormEvent) => {
     event.preventDefault();

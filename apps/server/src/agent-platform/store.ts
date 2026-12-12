@@ -985,8 +985,9 @@ export class AgentPlatformStore {
     this.#database
       .prepare(
         `INSERT INTO agent_reviews (
-           id, task_id, run_id, reviewer_agent_session_id, kind, verdict, findings, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+           id, task_id, run_id, reviewer_agent_session_id, kind, verdict, findings, created_at,
+           reviewed_commit, intent_version
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         review.id,
@@ -997,6 +998,8 @@ export class AgentPlatformStore {
         review.verdict,
         review.findings,
         review.createdAt,
+        review.reviewedCommit ?? null,
+        review.intentVersion ?? null,
       );
   }
 
@@ -1205,6 +1208,37 @@ export class AgentPlatformStore {
   // Events and idempotency -----------------------------------------------------------------------
 
   /** Events of one type recorded for the same cause (`correlationId`), oldest first. */
+  /** The first activity after the nudge stays fixed even as the task keeps working. */
+  firstTaskActivityAfter(taskId: string, afterSeq: number): string | null {
+    return (
+      (this.#database
+        .prepare(
+          `
+      SELECT created_at FROM (
+        SELECT seq,created_at FROM agent_events
+         WHERE subject_id=? AND type='task.updated' AND seq>?
+        UNION ALL
+        SELECT seq,created_at FROM agent_events WHERE correlation_id=?
+         AND type IN ('run.started','run.progress','run.finished','review.submitted','artifact.published') AND seq>?
+      ) ORDER BY seq LIMIT 1
+    `,
+        )
+        .pluck()
+        .get(taskId, afterSeq, taskId, afterSeq) as string | undefined) ?? null
+    );
+  }
+
+  latestRunProgress(taskId: string): string | null {
+    return (
+      (this.#database
+        .prepare(
+          "SELECT created_at FROM agent_events WHERE correlation_id=? AND type='run.progress' ORDER BY seq DESC LIMIT 1",
+        )
+        .pluck()
+        .get(taskId) as string | undefined) ?? null
+    );
+  }
+
   listCorrelatedEvents(correlationId: string, type: AgentEvent["type"]): AgentEvent[] {
     return (
       this.#database
@@ -2637,6 +2671,8 @@ interface ReviewRow {
   kind: Review["kind"];
   verdict: Review["verdict"];
   findings: string;
+  reviewed_commit: string | null;
+  intent_version: string | null;
   created_at: string;
 }
 
@@ -2649,6 +2685,8 @@ function reviewFromRow(row: ReviewRow): Review {
     kind: row.kind,
     verdict: row.verdict,
     findings: row.findings,
+    ...(row.reviewed_commit == null ? {} : { reviewedCommit: row.reviewed_commit }),
+    ...(row.intent_version == null ? {} : { intentVersion: row.intent_version }),
     createdAt: row.created_at,
   };
 }
