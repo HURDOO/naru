@@ -6,14 +6,17 @@ import { useAgentApp } from "./agent-context";
 import { autosize, submitOnEnter, useMedia } from "./agent-dom";
 import { ChatMarkdown } from "./agent-ui";
 import { DraftStrip } from "./DraftStrip";
-import { SafeMarkdown } from "./document-markdown";
+import { RoomChanges, RoomDocuments } from "./RoomRecords";
 import { useDraft } from "./draft-storage";
 import { seenDraftFor, useHandoffDrafts } from "./handoff-drafts";
 import { EndJob } from "./NextEnd";
 import { useNextScreen } from "./next-context";
-import { foldText, liveActivity, oneLine } from "./next-model";
+import { foldText, liveActivity } from "./next-model";
+import { mergePaused, excerpt, mergeHeadline, requestPreview, mergeSubject } from "./reading-model";
+import { RoomNow } from "./RoomNow";
+import { ShortText } from "./Reading";
 import { PreviewFrame } from "./PreviewFrame";
-import { MovedNotice, RequestDetails } from "./RequestDetails";
+import { RequestDetails } from "./RequestDetails";
 import { useStream, type WorkTab } from "./stream-context";
 import {
   defaultRecipient,
@@ -23,14 +26,14 @@ import {
   projectTile,
   roomName,
   placementKey,
-  stageSteps,
   talkHeader,
   talkPlacement,
   clock,
   workRows,
+  type Turn,
 } from "./stream-model";
 import { DecisionContext, DecisionGuard, MergeEvidence } from "./ReturnSummary";
-import { decisionKey, mergePaused } from "./return-model";
+import { decisionKey } from "./return-model";
 import { Face, SendButton, StreamColumn } from "./StreamCards";
 import { PREVIEW_STATE_LABELS, shortCommit } from "./work-previews";
 
@@ -41,6 +44,7 @@ const TerminalPane = lazy(async () => {
 
 const ROOM_POLL_MS = 3_000;
 const WORK_TAB_LABELS: Readonly<Record<WorkTab, string>> = {
+  now: "지금",
   doc: "문서",
   terminal: "터미널",
   preview: "미리보기",
@@ -50,15 +54,17 @@ const WIDE = "(min-width: 1280px)";
 const WORK_BESIDE = "(min-width: 1100px)";
 
 /**
- * One room (시안 D 2·4·7번): the person and its workers talking like a channel, its stage, and its
+ * One room (시안 D 2·4·7번): the person and its workers talking like a channel, and its
  * work place beside it. The stream stays on the left, folded or not.
  */
 export function RoomScreen({
   roomId,
   tab,
+  targetId,
 }: {
   readonly roomId: string;
   readonly tab: WorkTab | null;
+  readonly targetId: string | null;
 }): React.JSX.Element {
   const app = useAgentApp();
   const stream = useStream();
@@ -83,19 +89,10 @@ export function RoomScreen({
   }, [app.api, roomId, reads, listed?.talk.length]);
   const view = full ?? listed;
   const [streamFolded, setStreamFolded] = useState(false);
-  // The tab that matters first: a terminal asked for, the plan while planning, else the work.
-  const [chosenTab, setWorkTab] = useState<WorkTab | null>(tab);
-  const workTab: WorkTab =
-    chosenTab ??
-    (view?.handoffs.some(
-      (handoff) => handoff.status === "open" && handoff.kind === "terminal-control",
-    )
-      ? "terminal"
-      : view?.stage === "doc" || (view?.stage !== "build" && (view?.documents.length ?? 0) > 0)
-        ? "doc"
-        : view?.stage === "build"
-          ? "changes"
-          : "doc");
+  const [workTab, setWorkTab] = useState<WorkTab>(tab ?? "now");
+  const [chosenDocument, setDocument] = useState(tab === "doc" ? targetId : null);
+  const [changedTask, setChangedTask] = useState(tab === "changes" ? targetId : null);
+  const workTrigger = useRef<HTMLButtonElement>(null);
   const [workOpen, setWorkOpen] = useState(tab !== null);
   const [menu, setMenu] = useState(false);
   const [ending, setEnding] = useState(false);
@@ -122,9 +119,33 @@ export function RoomScreen({
   const openHandoffs = view.handoffs.filter((handoff) => handoff.status === "open");
   const showStream = !stream.phone && wide && !streamFolded;
   const workVisible = !stream.phone && beside;
-  const openWork = (next: WorkTab) => {
+  const openWork = (next: WorkTab, target?: string) => {
+    if (next === "changes") setChangedTask(target ?? null);
+    if (next === "doc" && target) setDocument(target);
     setWorkTab(next);
     setWorkOpen(true);
+  };
+  const closeWork = () => {
+    setWorkOpen(false);
+    requestAnimationFrame(() => workTrigger.current?.focus());
+  };
+  const goToTurn = (turn: Turn) => {
+    if (turn.kind === "limit") {
+      stream.openStream();
+      return;
+    }
+    if (!workVisible) setWorkOpen(false);
+    const target =
+      turn.kind === "merge"
+        ? `merge-${turn.merge.id}`
+        : turn.kind === "request"
+          ? `ask-${turn.handoff.id}`
+          : `say-${roomId}`;
+    requestAnimationFrame(() => {
+      const element = document.getElementById(target) ?? workTrigger.current;
+      element?.focus({ preventScroll: true });
+      element?.scrollIntoView({ block: "center" });
+    });
   };
   const otherTurn = stream.phone ? otherRoomTurn(stream, roomId) : null;
 
@@ -135,7 +156,7 @@ export function RoomScreen({
           <StreamColumn mode="column" onFold={() => setStreamFolded(true)} />
         </aside>
       )}
-      <main className="d-main d-room" aria-label={`방 · ${name}`}>
+      <main className="d-main d-room" inert={workOpen && !workVisible} aria-label={`방 · ${name}`}>
         <header className="d-room-head">
           {stream.phone ? (
             <button
@@ -209,7 +230,6 @@ export function RoomScreen({
                   </span>
                 ))}
               </span>
-              <Stage view={view} />
               <Watchers count={view.watcherAgentSessionIds.length} />
             </>
           )}
@@ -219,14 +239,15 @@ export function RoomScreen({
               끝내기
             </button>
           )}
-          {!workVisible && !stream.phone && (
+          {!workVisible && (
             <button
-              className="d-chip"
+              ref={workTrigger}
+              className="d-chip d-brief-trigger"
               type="button"
               aria-expanded={workOpen}
-              onClick={() => setWorkOpen((open) => !open)}
+              onClick={() => openWork("now")}
             >
-              작업 칸
+              지금
             </button>
           )}
           <div className="d-menu-wrap">
@@ -329,9 +350,16 @@ export function RoomScreen({
         <RoomWork
           view={view}
           tab={workTab}
-          onTab={setWorkTab}
+          onTab={(next) => {
+            if (next === "changes") setChangedTask(null);
+            setWorkTab(next);
+          }}
+          changedTask={changedTask}
           overlay={!workVisible}
-          onClose={() => setWorkOpen(false)}
+          onClose={closeWork}
+          documentId={chosenDocument}
+          onDocument={setDocument}
+          onTurn={goToTurn}
           onChanged={refresh}
         />
       )}
@@ -365,9 +393,9 @@ function otherRoomTurn(
         : turn.turn.kind === "report"
           ? turn.turn.talk.text
           : turn.turn.kind === "merge"
-            ? `합칠까요? ${turn.turn.merge.note}`
+            ? mergeHeadline(view, turn.turn.merge)
             : "내 차례예요";
-    found = { view, at: turn.turn.at, line: oneLine(line) };
+    found = { view, at: turn.turn.at, line: excerpt(line, 52) };
   }
   return found;
 }
@@ -378,21 +406,6 @@ function Watchers({ count }: { readonly count: number }): React.JSX.Element | nu
     <span className="d-watchers" title={`총괄 ${count} 지켜봄`}>
       <EyeIcon />
       <span className="d-watchers-text">총괄 {count} 지켜봄</span>
-    </span>
-  );
-}
-
-function Stage({ view }: { readonly view: RoomView }): React.JSX.Element {
-  const steps = stageSteps(view.stage, view.documents.length);
-  const label = `이 방의 단계: ${steps.map((step) => `${step.label}${step.state === "now" ? "(지금)" : ""}`).join(", ")}`;
-  return (
-    <span className="d-stage" aria-label={label}>
-      {steps.map((step, index) => (
-        <span key={step.label} className="d-stage-step">
-          {index > 0 && <i aria-hidden="true">›</i>}
-          <span data-state={step.state}>{step.label}</span>
-        </span>
-      ))}
     </span>
   );
 }
@@ -419,7 +432,7 @@ function RoomTalk({
   onOpenWork,
 }: {
   readonly view: RoomView;
-  readonly onOpenWork: (tab: WorkTab) => void;
+  readonly onOpenWork: (tab: WorkTab, target?: string) => void;
 }): React.JSX.Element {
   const app = useAgentApp();
   const stream = useStream();
@@ -427,15 +440,20 @@ function RoomTalk({
   const lines = useMemo<Line[]>(() => {
     // The person's words stand where an agent took them in; until then they wait at the end.
     const gone = (id: string) => app.agentById(id)?.retiredAt != null;
-    const talk: Line[] = view.talk.map((each) => {
-      const placement = talkPlacement(each, gone);
-      return {
-        kind: "talk",
-        at: placementKey(placement, each.createdAt),
-        talk: each,
-        waitingFor: placement.waiting ? placement.waitingFor : [],
-      };
-    });
+    const openNotes = new Set(
+      view.mergeRequests.filter((m) => m.status === "open").map((m) => "merge:" + m.id),
+    );
+    const talk: Line[] = view.talk
+      .filter((each) => each.kind !== "note" || !openNotes.has(each.text))
+      .map((each) => {
+        const placement = talkPlacement(each, gone);
+        return {
+          kind: "talk",
+          at: placementKey(placement, each.createdAt),
+          talk: each,
+          waitingFor: placement.waiting ? placement.waitingFor : [],
+        };
+      });
     const work: Line[] = workRows(
       view,
       app.events,
@@ -510,28 +528,23 @@ function RoomTalk({
           />
         ))}
         {openMerges.map((merge) => (
-          <div key={merge.id} className="d-watch d-merge">
+          <div
+            key={merge.id}
+            id={`merge-${merge.id}`}
+            tabIndex={-1}
+            role="group"
+            aria-label="합치기 요청"
+            className="d-watch d-merge"
+          >
             <div className="d-stack">
               <p className="d-name">
                 <b>{merge.requestedBy === "person" ? "나" : nameOf(merge.requestedBy)}</b> · 합치기
                 부탁 · {clock(merge.createdAt)}
               </p>
-              <p>{merge.note}</p>
-              <MergeEvidence view={view} merge={merge} />
-              <p className="d-faint">
-                사람 승인{" "}
-                {merge.person === "approved"
-                  ? "✓"
-                  : merge.person === "declined"
-                    ? "미룸"
-                    : "기다림"}{" "}
-                · 총괄{" "}
-                {merge.lead === "ok"
-                  ? "허락 ✓"
-                  : merge.lead === "wait"
-                    ? "기다리라고 함"
-                    : "기다림"}
+              <p className="d-merge-title">
+                {merge.person === null ? mergeHeadline(view, merge) : mergeSubject(view, merge)}
               </p>
+              <MergeEvidence view={view} merge={merge} />
               <div className="d-acts">
                 {merge.person === null && (
                   <>
@@ -590,7 +603,11 @@ function RoomTalk({
                     총괄 대신 허락
                   </button>
                 )}
-                <button className="d-chip" type="button" onClick={() => onOpenWork("changes")}>
+                <button
+                  className="d-chip"
+                  type="button"
+                  onClick={() => onOpenWork("changes", merge.taskId)}
+                >
                   변경 보기
                 </button>
               </div>
@@ -636,10 +653,11 @@ function TalkLine({
         ? ""
         : `(${app.projectName(agent.projectId)} ${agent.role === "reviewer" ? "리뷰어" : "작업자"})`;
     return (
-      <p className="d-pill">
+      <div className="d-pill">
         {agent?.nameWord ?? "에이전트"}
-        {where}가 들어왔어요{talk.text === "" ? "" : ` · ${talk.text}`} · {clock(talk.createdAt)}
-      </p>
+        {where}가 들어왔어요 · {clock(talk.createdAt)}
+        {talk.text && <ShortText text={talk.text} limit={52} />}
+      </div>
     );
   }
   if (talk.kind === "note") {
@@ -657,7 +675,7 @@ function TalkLine({
           <path d="M9 6l6 6-6 6" />
         </svg>
         {talk.authorAgentSessionId !== null && <b>{nameOf(talk.authorAgentSessionId)}</b>}
-        {noteText(talk, view, nameOf)}
+        <ShortText text={noteText(talk, view, nameOf)} limit={60} />
         <span className="d-time">{clock(talk.createdAt)}</span>
       </div>
     );
@@ -756,7 +774,13 @@ function RoomRequest({
   const tag = handTag(handoff);
   const id = `room-request-${handoff.id}`;
   return (
-    <div className="d-them">
+    <div
+      className="d-them"
+      id={`ask-${handoff.id}`}
+      tabIndex={-1}
+      role="group"
+      aria-label="답할 요청"
+    >
       {requester !== undefined ? <Face agent={requester} /> : <span className="d-face" />}
       <div className="d-stack">
         <p className="d-name">
@@ -764,7 +788,7 @@ function RoomRequest({
           {clock(handoff.createdAt)}
         </p>
         <div className="d-bub">
-          <ChatMarkdown text={handoff.payload.reason} />
+          <p className="d-question">{requestPreview(handoff).lead}</p>
           <button
             className="d-link"
             type="button"
@@ -781,7 +805,7 @@ function RoomRequest({
             id={id}
             handoff={handoff}
             drafts={drafts}
-            withWords={false}
+            view={view}
             onTerminal={onTerminal}
           />
         )}
@@ -851,6 +875,9 @@ function RequestAnswer({
           onClick={() => answer(text.trim() ? option + "\n\n" + text.trim() : option, option)}
         >
           {option}
+          {option === handoff.payload.recommendation.trim() && (
+            <span className="d-warm"> · 추천</span>
+          )}
         </button>
       ))}
       {options.length === 0 && (
@@ -965,11 +992,15 @@ function RoomComposer({
   );
 }
 
-/** The room's work place (시안 D): its documents, terminal, preview and changes, as tabs. */
+/** The room's summary, terminal, preview, documents and changes (AP-D105). */
 function RoomWork({
   view,
   tab,
   onTab,
+  documentId,
+  changedTask,
+  onDocument,
+  onTurn,
   overlay,
   onClose,
   onChanged,
@@ -977,22 +1008,45 @@ function RoomWork({
   readonly view: RoomView;
   readonly tab: WorkTab;
   readonly onTab: (tab: WorkTab) => void;
+  readonly documentId: string | null;
+  readonly changedTask: string | null;
+  readonly onDocument: (id: string) => void;
+  readonly onTurn: (turn: Turn) => void;
   readonly overlay: boolean;
   readonly onClose: () => void;
   readonly onChanged: () => void;
 }): React.JSX.Element {
   const app = useAgentApp();
   const terminals = useRoomProcesses(view);
+  const selectedTab = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (overlay) selectedTab.current?.focus();
+  }, [overlay]);
+  const visitTab = (next: WorkTab) => {
+    onTab(next);
+    requestAnimationFrame(() => selectedTab.current?.focus());
+  };
   const asking = view.handoffs.some(
     (handoff) => handoff.status === "open" && handoff.kind === "terminal-control",
   );
   const [changes, setChanges] = useState<RoomChangesView | null>(null);
+  const [changesFailed, setChangesFailed] = useState(false);
   useEffect(() => {
     let live = true;
     const read = () =>
       void app.api.roomChanges(view.room.id).then(
-        (result) => live && setChanges(result),
-        () => undefined,
+        (result) => {
+          if (live) {
+            setChanges(result);
+            setChangesFailed(false);
+          }
+        },
+        () => {
+          if (live) {
+            setChanges(null);
+            setChangesFailed(true);
+          }
+        },
       );
     read();
     const timer = window.setInterval(read, 10_000);
@@ -1001,29 +1055,76 @@ function RoomWork({
       window.clearInterval(timer);
     };
   }, [app.api, view.room.id]);
-  const changed = changes?.places.reduce((count, place) => count + place.files.length, 0) ?? 0;
+
   const tabs: { readonly id: WorkTab; readonly label: string; readonly dot?: boolean }[] = [
-    { id: "doc", label: "문서" },
+    { id: "now", label: "지금" },
     { id: "terminal", label: "터미널", dot: asking },
     { id: "preview", label: "미리보기" },
-    { id: "changes", label: changed > 0 ? `변경 ${changed}` : "변경" },
+    { id: "doc", label: "문서" },
+    { id: "changes", label: "변경" },
   ];
   return (
-    <aside className="d-work" data-overlay={overlay ? "true" : undefined} aria-label="작업 자리">
-      <div className="d-tabs" role="tablist">
-        {tabs.map((each) => (
-          <button
-            key={each.id}
-            className="d-tab"
-            type="button"
-            role="tab"
-            aria-selected={tab === each.id}
-            onClick={() => onTab(each.id)}
-          >
-            {each.label}
-            {each.dot === true && <span className="d-dot" aria-label="사람 손 요청" />}
-          </button>
-        ))}
+    <aside
+      className="d-work"
+      data-overlay={overlay ? "true" : undefined}
+      aria-label="작업 자리"
+      onKeyDown={(event) => {
+        if (
+          overlay &&
+          event.key === "Escape" &&
+          !event.defaultPrevented &&
+          (tab !== "terminal" || event.target === selectedTab.current)
+        ) {
+          event.preventDefault();
+          onClose();
+        }
+      }}
+    >
+      <div className="d-tabs">
+        <div
+          className="d-work-tabs"
+          role="tablist"
+          aria-label="작업 자리"
+          onKeyDown={(event) => {
+            if (
+              !(event.target instanceof HTMLElement) ||
+              event.target.getAttribute("role") !== "tab"
+            )
+              return;
+            const index = tabs.findIndex((item) => item.id === tab);
+            const next =
+              event.key === "ArrowRight"
+                ? (index + 1) % tabs.length
+                : event.key === "ArrowLeft"
+                  ? (index + tabs.length - 1) % tabs.length
+                  : event.key === "Home"
+                    ? 0
+                    : event.key === "End"
+                      ? tabs.length - 1
+                      : null;
+            if (next !== null) {
+              event.preventDefault();
+              visitTab(tabs[next]!.id);
+            }
+          }}
+        >
+          {tabs.map((each) => (
+            <button
+              key={each.id}
+              className="d-tab"
+              type="button"
+              role="tab"
+              aria-controls={tab === each.id ? "room-work-panel" : undefined}
+              aria-selected={tab === each.id}
+              ref={tab === each.id ? selectedTab : null}
+              tabIndex={tab === each.id ? 0 : -1}
+              onClick={() => onTab(each.id)}
+            >
+              {each.label}
+              {each.dot === true && <span className="d-dot" aria-label="사람 손 요청" />}
+            </button>
+          ))}
+        </div>
         {overlay && (
           <button
             className="d-icon d-touch d-tabs-close"
@@ -1045,131 +1146,33 @@ function RoomWork({
           </button>
         )}
       </div>
-      <div className="d-work-body" role="tabpanel">
-        {tab === "doc" && <RoomDocuments view={view} />}
+      <div
+        key={tab}
+        className="d-work-body"
+        id="room-work-panel"
+        role="tabpanel"
+        aria-label={WORK_TAB_LABELS[tab]}
+      >
+        {tab === "now" && (
+          <RoomNow view={view} changes={changes} onTab={visitTab} onTurn={onTurn} />
+        )}
+        {tab === "doc" && (
+          <RoomDocuments view={view} chosen={documentId} setChosen={onDocument} onTurn={onTurn} />
+        )}
         {tab === "terminal" && (
           <RoomTerminal view={view} processes={terminals} onChanged={onChanged} />
         )}
         {tab === "preview" && <RoomPreview view={view} />}
-        {tab === "changes" && <RoomChanges view={view} changes={changes} />}
+        {tab === "changes" &&
+          (changesFailed ? (
+            <p className="d-work-empty" role="alert">
+              변경을 읽지 못했어요. 다시 확인 중이에요.
+            </p>
+          ) : (
+            <RoomChanges key={changedTask} view={view} changes={changes} first={changedTask} />
+          ))}
       </div>
     </aside>
-  );
-}
-
-function RoomDocuments({ view }: { readonly view: RoomView }): React.JSX.Element {
-  const app = useAgentApp();
-  const stream = useStream();
-  const [chosen, setChosen] = useState<string | null>(null);
-  const document = view.documents.find((each) => each.id === chosen) ?? view.documents[0];
-  const [text, setText] = useState<{ readonly key: string; readonly text: string } | null>(null);
-  const key = document === undefined ? null : `${document.id}:${document.updatedAt}`;
-  useEffect(() => {
-    if (document === undefined || key === null) return;
-    let live = true;
-    void app.api.roomDocument(view.room.id, document.id).then(
-      (result) => live && setText({ key, text: result.text }),
-      (error: unknown) =>
-        live &&
-        setText({
-          key,
-          text: `문서를 읽지 못했어요. ${error instanceof Error ? error.message : ""}`,
-        }),
-    );
-    return () => {
-      live = false;
-    };
-  }, [app.api, document, key, view.room.id]);
-  // A decision the worker asked about the plan comes with it (시안 D 4번).
-  const decision = view.handoffs.find(
-    (handoff) => handoff.status === "open" && handoff.kind === "product-decision",
-  );
-  const { drafts: decisionDrafts, refresh: refreshDecision } = useHandoffDrafts(decision ?? null);
-  if (document === undefined) {
-    return (
-      <p className="d-work-empty">
-        아직 문서가 없어요. 큰 일은 작업자가 계획 문서부터 써서 여기에 보여요. 작은 일은 문서 없이
-        만들어요.
-      </p>
-    );
-  }
-  const by = document.byAgentSessionId === null ? null : app.agentById(document.byAgentSessionId);
-  return (
-    <div className="d-doc">
-      {view.documents.length > 1 && (
-        <div className="d-doc-pick" role="group" aria-label="문서">
-          {view.documents.map((each) => (
-            <button
-              key={each.id}
-              className="d-to"
-              type="button"
-              aria-pressed={each.id === document.id}
-              onClick={() => setChosen(each.id)}
-            >
-              {each.title}
-            </button>
-          ))}
-        </div>
-      )}
-      <p className="d-doc-path">
-        <span className="d-mono">{document.path}</span> · {clock(document.updatedAt)}
-        {by !== null && by !== undefined && ` · ${by.nameWord ?? ""}`}
-      </p>
-      <div className="d-doc-body">
-        {text?.key === key ? (
-          <SafeMarkdown markdown={text.text} />
-        ) : (
-          <p className="d-faint">읽는 중…</p>
-        )}
-      </div>
-      {decision !== undefined && (
-        <div className="d-doc-decide">
-          <p>{oneLine(decision.payload.reason)}</p>
-          <MovedNotice drafts={decisionDrafts} />
-          <DecisionGuard
-            key={decision.id}
-            handoff={decision}
-            drafts={decisionDrafts}
-            refresh={refreshDecision}
-          >
-            <div className="d-acts">
-              {decision.payload.options.map((option, index) => (
-                <button
-                  key={option.label}
-                  className="d-chip"
-                  data-variant={index === 0 ? "primary" : undefined}
-                  type="button"
-                  onClick={() =>
-                    stream.guard(
-                      () =>
-                        void app
-                          .act("답했어요", () =>
-                            app.api.resolveHandoff(
-                              decision,
-                              option.label,
-                              option.label,
-                              seenDraftFor(decisionDrafts, decision),
-                            ),
-                          )
-                          .then((done) => {
-                            if (!done) refreshDecision();
-                            stream.refreshRooms();
-                          }),
-                    )
-                  }
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-          </DecisionGuard>
-          {decision.payload.recommendation !== "" &&
-            !decision.payload.options.some(
-              (option) => option.label === decision.payload.recommendation.trim(),
-            ) && <p className="d-faint">{oneLine(decision.payload.recommendation)}</p>}
-        </div>
-      )}
-    </div>
   );
 }
 
@@ -1280,7 +1283,7 @@ function RoomTerminal({
       </div>
       {asked !== undefined && !held && (
         <p className="d-term-ask">
-          {oneLine(asked.payload.reason)} ·{" "}
+          {asked.payload.reason} ·{" "}
           {(asked.round ?? 1) > 1 || asked.draftId != null
             ? "입력 후 방에서 현재 요청을 확인하고 답해 주세요."
             : "끼어들어 입력하고 놓으면 " + (owner?.nameWord ?? "작업자") + "가 이어 가요"}
@@ -1426,100 +1429,6 @@ function RoomPreview({ view }: { readonly view: RoomView }): React.JSX.Element {
         )}
       </div>
       <DraftStrip workProjectId={preview.workProjectId} name={preview.name} />
-    </div>
-  );
-}
-
-function RoomChanges({
-  view,
-  changes,
-}: {
-  readonly view: RoomView;
-  readonly changes: RoomChangesView | null;
-}): React.JSX.Element {
-  const app = useAgentApp();
-  const [open, setOpen] = useState<{ readonly taskId: string; readonly path: string } | null>(null);
-  const [diff, setDiff] = useState<{ readonly key: string; readonly text: string } | null>(null);
-  const key = open === null ? null : `${open.taskId}:${open.path}`;
-  useEffect(() => {
-    if (open === null || key === null) return;
-    let live = true;
-    void app.api.roomDiff(view.room.id, open.taskId, open.path).then(
-      (result) => live && setDiff({ key, text: result.diff }),
-      (error: unknown) =>
-        live &&
-        setDiff({ key, text: error instanceof Error ? error.message : "diff를 읽지 못했어요" }),
-    );
-    return () => {
-      live = false;
-    };
-  }, [app.api, key, open, view.room.id]);
-  if (changes === null) return <p className="d-work-empty">변경을 읽는 중…</p>;
-  if (changes.places.length === 0) {
-    return (
-      <p className="d-work-empty">
-        아직 이 방에 worktree가 없어요. 작업자가 만들기를 시작하면 바뀐 파일이 여기에 보여요.
-      </p>
-    );
-  }
-  return (
-    <div className="d-changes">
-      {changes.places.map((place) => (
-        <section key={place.taskId} className="d-change-box">
-          <p className="d-change-title">
-            <b>바뀌는 것 {place.files.length}</b> · {place.name}
-            {place.branch !== null && <span className="d-mono"> · {place.branch}</span>}
-          </p>
-          {place.error !== null && <p className="d-faint">{place.error}</p>}
-          <ul className="d-files">
-            {place.files.map((file) => {
-              const isOpen = open?.taskId === place.taskId && open.path === file.path;
-              return (
-                <li key={file.path}>
-                  <button
-                    className="d-file"
-                    type="button"
-                    aria-expanded={isOpen}
-                    onClick={() =>
-                      setOpen(isOpen ? null : { taskId: place.taskId, path: file.path })
-                    }
-                  >
-                    <span className="d-mono">{file.path}</span>
-                    {file.added !== null && <span className="d-plus">+{file.added}</span>}
-                    {file.removed !== null && file.removed > 0 && (
-                      <span className="d-minus">−{file.removed}</span>
-                    )}
-                    {file.added === null && <span className="d-faint">새 파일</span>}
-                  </button>
-                  {isOpen && (
-                    <pre className="d-diff">
-                      {diff?.key === key
-                        ? diff.text.split("\n").map((line, index) => (
-                            <span
-                              key={index}
-                              data-line={
-                                line.startsWith("+")
-                                  ? "add"
-                                  : line.startsWith("-")
-                                    ? "del"
-                                    : line.startsWith("@@")
-                                      ? "hunk"
-                                      : undefined
-                              }
-                            >
-                              {line}
-                              {"\n"}
-                            </span>
-                          ))
-                        : "읽는 중…"}
-                    </pre>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      ))}
     </div>
   );
 }

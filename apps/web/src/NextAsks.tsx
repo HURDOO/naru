@@ -9,6 +9,8 @@ import { useAgentApp } from "./agent-context";
 import { approvalKindLabel, handoffKindLabel } from "./agent-labels";
 import type { InboxItem } from "./agent-model";
 import type { AgentPendingApproval } from "./api";
+import { ShortText } from "./Reading";
+import { needsFullRequest } from "./reading-model";
 import { stallText } from "./jobs-model";
 import { useNextScreen } from "./next-context";
 import { useSpeaker } from "./next-speaker";
@@ -125,10 +127,29 @@ function QuestionAsk({ handoff }: { readonly handoff: Handoff }): React.JSX.Elem
   return (
     <div className="nx-ask">
       <div className="nx-bubble">
-        {handoff.payload.reason}
+        {needsFullRequest(handoff) ? (
+          handoff.payload.reason
+        ) : (
+          <ShortText
+            key={handoff.id + ":" + (handoff.round ?? 1)}
+            text={handoff.payload.reason}
+            label="질문 전체 보기"
+            linkClass="nx-link"
+          />
+        )}
+        {handoff.payload.urgentReason && <p>긴급 · {handoff.payload.urgentReason}</p>}
         {options.length === 0 && handoff.payload.recommendation !== "" && (
           <div className="nx-meta" style={{ marginTop: 6 }}>
-            추천 · {handoff.payload.recommendation}
+            추천 ·{" "}
+            {needsFullRequest(handoff) ? (
+              handoff.payload.recommendation
+            ) : (
+              <ShortText
+                text={handoff.payload.recommendation}
+                label="추천 전체 보기"
+                linkClass="nx-link"
+              />
+            )}
           </div>
         )}
       </div>

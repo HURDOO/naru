@@ -1,7 +1,8 @@
 import type { Handoff, StallCause } from "@naru/contracts/naru-agent/v1";
-import type { RoomView, MergeRequest } from "@naru/contracts/naru-agent/v1/room";
+import type { RoomView } from "@naru/contracts/naru-agent/v1/room";
 import type { WorkPreviewView } from "./api";
 import type { RoomTurn } from "./stream-model";
+import { excerpt, testResult } from "./reading-model";
 
 export const causeText: Record<StallCause, string> = {
   "orchestrator-down": "총괄 연결이 끊겼어요",
@@ -83,30 +84,22 @@ export function returnEvents(
       events.push({
         id: question.id,
         roomId,
-        title:
-          (view.room.title ?? "답변") +
-          " · " +
-          (words.length > 100 ? words.slice(0, 97) + "…" : words),
+        title: (view.room.title ?? "답변") + " · " + excerpt(words, 60),
         kind: receipt?.readAt ? "read" : receipt?.deliveredAt ? "delivered" : "answered",
         at: receipt?.readAt ?? receipt?.deliveredAt ?? question.resolvedAt,
       });
     }
     for (const { task, latestTest } of view.tasks) {
       if (latestTest) {
-        const result =
-          latestTest.exitCode === null
-            ? "결과 미기재"
-            : latestTest.exitCode === 0
-              ? "통과"
-              : "실패";
+        const result = testResult(latestTest);
         events.push({
           id: "test-" + task.id,
           roomId,
           title:
-            task.title +
-            " · " +
             result +
-            (latestTest.summary ? " · " + latestTest.summary.slice(0, 120) : ""),
+            " · " +
+            excerpt(task.title, 32) +
+            (latestTest.summary ? " · " + excerpt(latestTest.summary, 48) : ""),
           at: latestTest.createdAt,
           kind: "test",
         });
@@ -148,7 +141,7 @@ export function returnEvents(
         events.push({
           id: note.id,
           roomId,
-          title: name + " · " + causeText[note.cause] + " · " + who + "에게 알림",
+          title: excerpt(name, 28) + " · " + causeText[note.cause] + " · " + who + "에게 알림",
           at: note.lastNoteAt,
           kind: note.stage === "person" ? "check" : "waiting",
         });
@@ -179,22 +172,7 @@ export function returnEvents(
     );
 }
 
-export function mergePaused(view: RoomView, request: MergeRequest, asLead = false) {
-  return (
-    view.tasks
-      .find((row) => row.task.id === request.taskId)
-      ?.mergeReasons?.some(
-        (reason) =>
-          reason.startsWith("stale-") ||
-          reason.includes("-review") ||
-          reason.startsWith("open-handoff-") ||
-          reason === "room-closed" ||
-          (reason === "other-room-first" && (asLead || request.lead === "ok")),
-      ) ?? false
-  );
-}
-
-export function blockedSteps(view: RoomView, handoff: Handoff) {
+export function blockedTasks(view: RoomView, handoff: Handoff) {
   const blocked = new Set(handoff.payload.blockingTaskIds);
   for (let before = -1; before !== blocked.size;) {
     before = blocked.size;
@@ -205,5 +183,9 @@ export function blockedSteps(view: RoomView, handoff: Handoff) {
     .filter(
       ({ task }) => blocked.has(task.id) && task.status !== "done" && task.status !== "cancelled",
     )
-    .map(({ task }) => task.title);
+    .map(({ task }) => task);
+}
+
+export function blockedSteps(view: RoomView, handoff: Handoff) {
+  return blockedTasks(view, handoff).map((task) => task.title);
 }

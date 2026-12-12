@@ -4,7 +4,7 @@ import type { RoomTurn } from "./stream-model";
 import type { ConnectionSnapshot, TerminalConnection } from "./terminal-connection";
 
 /** The tabs of a room's work place (AP-D092). */
-export type WorkTab = "doc" | "terminal" | "preview" | "changes";
+export type WorkTab = "now" | "doc" | "terminal" | "preview" | "changes";
 
 /** The terminal connection App holds, for a room's terminal tab. */
 export interface StreamTerminal {
@@ -21,7 +21,7 @@ export interface StreamScreen {
   readonly guard: (run: () => void) => void;
   readonly takingControl: boolean;
   readonly openStream: (projectId?: string) => void;
-  readonly openRoom: (roomId: string, tab?: WorkTab) => void;
+  readonly openRoom: (roomId: string, tab?: WorkTab, targetId?: string) => void;
   readonly openProject: (projectId: string) => void;
   /** The room on screen, if any. */
   readonly currentRoomId: string | null;

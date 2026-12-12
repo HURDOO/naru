@@ -1,3 +1,7 @@
+import type { RoomView } from "@naru/contracts/naru-agent/v1/room";
+import { blockedSteps } from "./return-model";
+import { attachedDocument } from "./reading-model";
+import { useStream } from "./stream-context";
 import type { Handoff } from "@naru/contracts/naru-agent/v1";
 import { useAgentApp } from "./agent-context";
 import { ChatMarkdown } from "./agent-ui";
@@ -15,20 +19,23 @@ export function RequestDetails({
   id,
   handoff,
   drafts,
-  withWords = true,
+  view,
   onTerminal,
 }: {
   readonly id: string;
   readonly handoff: Handoff;
   readonly drafts: HandoffDrafts | null;
-  /** False where the request's whole words already show (the room's bubble). */
-  readonly withWords?: boolean;
+  readonly view: RoomView;
   /** Opens the room's terminal for a process the request attaches. */
   readonly onTerminal?: () => void;
 }): React.JSX.Element {
   const app = useAgentApp();
+  const stream = useStream();
   const details = requestDetails(handoff);
-  const full = withWords ? details.full : null;
+  const full = details.full;
+  const blocked = blockedSteps(view, handoff);
+  const original = view.goal.verbatim;
+  const observations = handoff.payload.observations ?? [];
   const version = drafts?.current ?? drafts?.asked ?? null;
   return (
     <div className="d-req-more" id={id}>
@@ -65,6 +72,22 @@ export function RequestDetails({
         <div className="d-req-full">
           <ChatMarkdown text={full} />
         </div>
+      )}
+      {original && original !== handoff.payload.reason && (
+        <Part title="처음 부탁">
+          <p className="d-original">{original}</p>
+        </Part>
+      )}
+      {observations.length > 0 && (
+        <Part title="작업자가 보고한 확인 결과">
+          <ul>
+            {observations.map((item, i) => (
+              <li key={i} className={item.outcome === "problem" ? "d-warning" : undefined}>
+                {item.check} · {item.result}
+              </li>
+            ))}
+          </ul>
+        </Part>
       )}
       {details.options.length > 0 && (
         <Part title="선택지">
@@ -131,9 +154,20 @@ export function RequestDetails({
                   </li>
                 );
               }
+              const document = attachedDocument(view, handoff, attachment.path);
               return (
                 <li key={key}>
-                  {attachment.label ?? attachment.path}
+                  {document ? (
+                    <button
+                      className="d-link"
+                      type="button"
+                      onClick={() => stream.openRoom(view.room.id, "doc", document.id)}
+                    >
+                      {attachment.label ?? document.title} 열기
+                    </button>
+                  ) : (
+                    (attachment.label ?? attachment.path)
+                  )}
                   {attachment.label !== undefined && (
                     <span className="d-mono d-faint"> {attachment.path}</span>
                   )}
@@ -151,6 +185,16 @@ export function RequestDetails({
       {details.risks.length > 0 && (
         <Part title="위험">
           <List entries={details.risks} />
+        </Part>
+      )}
+      {blocked.length > 0 && (
+        <Part title="답을 기다리는 일">
+          <List entries={blocked} />
+        </Part>
+      )}
+      {handoff.payload.resumeCondition && (
+        <Part title="다시 시작할 조건">
+          <p>{handoff.payload.resumeCondition}</p>
         </Part>
       )}
       {details.continuing.length > 0 && (

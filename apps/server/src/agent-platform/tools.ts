@@ -227,7 +227,9 @@ function requireRuntime<K extends keyof AgentToolRuntime>(
 
 const HandoffFields = {
   project_id: Id.nullable().describe("Project the question belongs to; null only for global work."),
-  reason: Text().describe("Why a human is needed now."),
+  reason: Text().describe(
+    "Ask one clear question first. Put context after a blank line and name risks explicitly.",
+  ),
   observations: z
     .array(HandoffObservationSchema)
     .max(6)
@@ -939,7 +941,9 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       run_id: Id.optional(),
       kind: ReviewKindSchema,
       verdict: ReviewVerdictSchema,
-      findings: Text(),
+      findings: Text().describe(
+        "Lead with the impact of an issue or what passed. Put evidence after a blank line.",
+      ),
       reviewed_commit: z
         .string()
         .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u)
@@ -1325,14 +1329,14 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
   writeTool(
     "request_merge",
     "Ask to merge your room's task once it is done, reviewed and committed in its worktree. " +
-      "First tell the person in the room what changed, how you got there and what you checked. " +
+      "Report the outcome and checks briefly in room chat first. " +
       "Naru keeps the branch's commit now. The person approves on their stream, your project's " +
       "orchestrator gives its OK, and you wake for each answer; then call merge_task. A new " +
       "commit needs a new ask.",
     z.strictObject({
       task_id: Id,
       note: Text(NARU_AGENT_LIMITS.listItemCharacters).describe(
-        "One or two lines for the person and the orchestrator: what merging brings in.",
+        "One short sentence naming what changes for the person and any important limitation. Keep logs and file lists out.",
       ),
     }),
     (_core, context, input, runtime) => {
@@ -1349,7 +1353,11 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
     z.strictObject({
       request_id: Id,
       ok: z.boolean(),
-      note: Text(NARU_AGENT_LIMITS.listItemCharacters).optional(),
+      note: Text(NARU_AGENT_LIMITS.listItemCharacters)
+        .describe(
+          "If held, say what blocks it and what would clear it in one line. Optional for approval.",
+        )
+        .optional(),
     }),
     (core, context, input) =>
       core.answerMerge(context, {

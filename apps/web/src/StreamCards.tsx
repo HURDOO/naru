@@ -3,7 +3,7 @@ import type { AgentSession, Handoff } from "@naru/contracts/naru-agent/v1";
 import { ROOM_LIMITS, type RoomView } from "@naru/contracts/naru-agent/v1/room";
 import { ApprovalAsk } from "./NextAsks";
 import { ReturnSummary, DecisionContext, DecisionGuard, MergeEvidence } from "./ReturnSummary";
-import { cardKey, decisionKey, mergePaused } from "./return-model";
+import { cardKey, decisionKey } from "./return-model";
 import { currentAppBasePath } from "./app-base-path";
 import { useAgentApp } from "./agent-context";
 import { autosize, submitOnEnter } from "./agent-dom";
@@ -11,7 +11,8 @@ import type { InboxItem } from "./agent-model";
 import type { HandoffDrafts } from "./api";
 import { useDraft } from "./draft-storage";
 import { seenDraftFor, useHandoffDrafts } from "./handoff-drafts";
-import { oneLine } from "./next-model";
+import { mergePaused, excerpt, mergeHeadline, requestPreview } from "./reading-model";
+import { ShortText } from "./Reading";
 import { openAddressInTab, opensThroughEntrance } from "./preview-open";
 import { RequestDetails } from "./RequestDetails";
 import { useStream } from "./stream-context";
@@ -65,7 +66,9 @@ export function StreamColumn({
     (item) => item.kind !== "approval" && !inRooms(item, roomIds),
   ).length;
   const reports = cards.filter((card) => card.turn.turn.kind === "report").length;
-  const count = cards.length - reports + approvals.length;
+  const count =
+    cards.filter(({ turn }) => turn.turn.kind !== "report" && !turn.paused).length +
+    approvals.length;
   const activeProject = app.projects.find((p) => p.id === stream.newRoomProject) ?? app.projects[0];
   const urgent = cards.filter(
     ({ turn }) => turn.turn.kind === "request" && turn.turn.handoff.payload.urgentReason,
@@ -143,8 +146,8 @@ export function StreamColumn({
               <StreamCard view={card.view} turn={card.turn} mode={mode} />
             </div>
           ))}
-          {count === 0 &&
-            reports === 0 &&
+          {cards.length === 0 &&
+            approvals.length === 0 &&
             folded.length === 0 &&
             (stream.rooms.length === 0 && activeProject && mode !== "column" ? (
               <section className="d-start">
@@ -230,7 +233,7 @@ function Running({
                 <button
                   className="d-run"
                   type="button"
-                  onClick={() => stream.openRoom(row.view.room.id)}
+                  onClick={() => stream.openRoom(row.view.room.id, "now")}
                 >
                   <b>{roomName(row.view)}</b>
                   <span>{app.identity(row.agent).name}</span>
@@ -252,7 +255,7 @@ function Running({
             key={row.view.room.id}
             className="d-run"
             type="button"
-            onClick={() => stream.openRoom(row.view.room.id)}
+            onClick={() => stream.openRoom(row.view.room.id, "now")}
           >
             <span className="d-pulse" />
             <b>
@@ -286,7 +289,7 @@ function FoldRow({
     .map((id) => (id === "all" ? "모두" : (app.agentById(id)?.nameWord ?? "작업자")))
     .join(", ");
   return (
-    <button className="d-fold" type="button" onClick={() => stream.openRoom(view.room.id)}>
+    <button className="d-fold" type="button" onClick={() => stream.openRoom(view.room.id, "now")}>
       <svg
         width="14"
         height="14"
@@ -303,7 +306,7 @@ function FoldRow({
         {roomName(view)}
       </b>
       <span className="d-fold-text">
-        {names}에게 보냈어요{compact ? "" : `: “${oneLine(text)}”`}
+        {names}에게 보냈어요{compact ? "" : ` · “${excerpt(text, 54)}”`}
       </span>
       <span className="d-time">{clock(at)}</span>
     </button>
@@ -331,8 +334,9 @@ export function StreamCard({
   const hand = turn.turn.kind === "request" ? handTag(turn.turn.handoff) : null;
   const urgent = turn.turn.kind === "request" && Boolean(turn.turn.handoff.payload.urgentReason);
   const page = mode === "page";
-  const label = `${app.projectName(view.room.projectId)} ${roomName(view)}, 내 차례${urgent ? ", 사람 손" : ""}`;
-  const said = cardText(turn, (id) => app.agentById(id));
+  const status = turn.paused ? "합치기 대기" : turn.turn.kind === "report" ? "새 소식" : "내 차례";
+  const label = `${app.projectName(view.room.projectId)} ${roomName(view)}, ${status}${urgent ? ", 긴급" : ""}`;
+  const said = cardText(view, turn);
   const handoff = turn.turn.kind === "request" ? turn.turn.handoff : null;
   const drafts = handoff === null ? [] : draftOptions(handoff);
   // The draft shown with the request goes with every answer from this card (AP-D079).
@@ -373,7 +377,7 @@ export function StreamCard({
         <CardHead view={view} tile={tile} at={turn.turn.at} hand={hand} />
         <p className="d-txt">
           <span className="d-spk">{speakerName}</span>
-          {oneLine(said)}
+          {said}
         </p>
         <div className="d-acts">
           <span className="d-viewing">
@@ -419,27 +423,25 @@ export function StreamCard({
               {speaker !== undefined &&
                 ` · ${roleLabel(speaker, view.room.projectId, (id) => app.projectName(id))}`}
             </span>
-            <p className="d-txt d-txt-big">{oneLine(said)}</p>
+            <p className="d-txt d-txt-big">{said}</p>
           </div>
         </div>
       ) : (
         <p className="d-txt">
           <span className="d-spk">{speakerName}</span>
-          {oneLine(said)}
+          {said}
         </p>
+      )}
+      {turn.turn.kind === "limit" && turn.turn.why.trim() && (
+        <ShortText text={turn.turn.why} label="이유 전체 보기" />
+      )}
+      {turn.turn.kind === "exchanges" && turn.turn.talk && (
+        <ShortText text={turn.turn.talk.text} label="마지막 말 전체 보기" markdown />
       )}
       {handoff !== null && <DecisionContext view={view} handoff={handoff} drafts={versions} />}
       {turn.turn.kind === "merge" && <MergeEvidence view={view} merge={turn.turn.merge} />}
       {drafts.length > 0 && (
         <DraftPictures drafts={drafts} mode={mode} versions={versions} onOpen={setSheet} />
-      )}
-      {details && handoff !== null && (
-        <RequestDetails
-          id={detailsId}
-          handoff={handoff}
-          drafts={versions}
-          onTerminal={() => stream.openRoom(view.room.id, "terminal")}
-        />
       )}
       {handoff !== null ? (
         <DecisionGuard handoff={handoff} drafts={versions} refresh={refreshVersions}>
@@ -461,6 +463,15 @@ export function StreamCard({
         </DecisionGuard>
       ) : (
         actions
+      )}
+      {details && handoff !== null && (
+        <RequestDetails
+          id={detailsId}
+          view={view}
+          handoff={handoff}
+          drafts={versions}
+          onTerminal={() => stream.openRoom(view.room.id, "terminal")}
+        />
       )}
     </section>
   );
@@ -510,35 +521,29 @@ function cardState(turn: RoomTurn): string | null {
       return drafts.length > 0 ? `시안 ${drafts.length}개 나옴` : null;
     }
     case "merge":
-      return "변경을 합치려 해요";
+      return null;
     case "limit":
-      return "작업자를 더 부르려 해요";
+      return null;
     case "exchanges":
-      return "작업자끼리 주고받다 멈춤";
+      return null;
     case "report":
       return null;
   }
 }
 
-function cardText(
-  turn: RoomTurn,
-  agentById: (id: string | null) => AgentSession | undefined,
-): string {
-  switch (turn.turn.kind) {
+function cardText(view: RoomView, turn: RoomTurn): string {
+  const item = turn.turn;
+  switch (item.kind) {
     case "request":
-      return turn.turn.handoff.payload.reason;
+      return requestPreview(item.handoff).lead;
     case "merge":
-      return `합칠까요? ${turn.turn.merge.note}`;
+      return mergeHeadline(view, item.merge);
     case "limit":
-      return `작업자를 하나 더 부르려 해요.${turn.turn.why === "" ? "" : ` ${turn.turn.why}`}`;
+      return "작업자 한 명 더 부를까요?";
     case "exchanges":
-      return `작업자끼리 ${ROOM_LIMITS.exchanges}번 주고받고 멈췄어요. 한마디 해 주시면 이어 가요.${
-        turn.turn.talk === null
-          ? ""
-          : ` 마지막 말: ${agentById(turn.turn.talk.authorAgentSessionId)?.nameWord ?? ""} “${oneLine(turn.turn.talk.text)}”`
-      }`;
+      return `작업자끼리 ${ROOM_LIMITS.exchanges}번 대화하고 멈췄어요. 한마디 하면 이어 가요.`;
     case "report":
-      return turn.turn.talk.text;
+      return excerpt(item.talk.text);
   }
 }
 
@@ -637,7 +642,7 @@ function DraftPictures({
               {draft.label}
               {draft.recommended && <span className="d-warm">· 추천</span>}
             </span>
-            <span className="d-round">{draft.description}</span>
+            <span className="d-round">{excerpt(draft.description, 36)}</span>
           </button>
         ))}
       </div>
@@ -701,14 +706,7 @@ function CardActions({
         stream.refreshRooms();
       });
     });
-  const end =
-    turn.turn.kind === "report" ? null : turn.here ? (
-      <span className="d-end" data-here="true">
-        카드에서 끝나요
-      </span>
-    ) : (
-      <span className="d-end">방에서 해야 해요</span>
-    );
+  const end = turn.here ? null : <span className="d-end">방에서 해야 해요</span>;
   const chips: React.JSX.Element[] = [];
   let reply: ((words: string) => Promise<unknown>) | null = null;
   const item = turn.turn;
@@ -859,7 +857,7 @@ function CardActions({
           key="changes"
           className="d-chip"
           type="button"
-          onClick={() => stream.openRoom(view.room.id, "changes")}
+          onClick={() => stream.openRoom(view.room.id, "changes", item.merge.taskId)}
         >
           변경 보기
         </button>,
@@ -1073,7 +1071,12 @@ function DraftSheet({
           <span className="d-who">
             <b>{speakerName}</b>
           </span>
-          <p className="d-txt">{oneLine(handoff.payload.reason)}</p>
+          <ShortText
+            key={handoff.id}
+            text={handoff.payload.reason}
+            label="질문 전체 보기"
+            markdown
+          />
         </div>
       </div>
       <p className="d-round">
@@ -1108,7 +1111,7 @@ function DraftSheet({
           <b>
             {index + 1} / {drafts.length}
           </b>
-          {shown.label} · {shown.description} ·{" "}
+          {shown.label} ·{" "}
           {versions?.options.find((item) => item.draft.id === shown.draftId)?.draft.seq ?? "–"}판
           {shown.recommended && <span className="d-warm">· 추천</span>}
           {versions?.options.some(
@@ -1124,6 +1127,9 @@ function DraftSheet({
             </a>
           )}
         </div>
+      )}
+      {shown?.description && (
+        <ShortText key={shown.draftId} text={shown.description} label="설명 전체 보기" />
       )}
       <div className="d-acts">
         {shown !== undefined && (

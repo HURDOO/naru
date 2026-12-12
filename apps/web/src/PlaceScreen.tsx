@@ -3,6 +3,9 @@ import type { ProjectPlaceView, Talk } from "@naru/contracts/naru-agent/v1/room"
 import { useAgentApp } from "./agent-context";
 import { autosize, submitOnEnter } from "./agent-dom";
 import { ChatMarkdown } from "./agent-ui";
+import { ShortText } from "./Reading";
+import { roomNow, turnTitle } from "./room-now";
+import { excerpt } from "./reading-model";
 import { useDraft } from "./draft-storage";
 import { useStream } from "./stream-context";
 import { clock, placementKey, projectTile, talkPlacement } from "./stream-model";
@@ -202,7 +205,11 @@ function Guidance({
         )}
       </div>
       {edit === null ? (
-        <p>{current?.text ?? "이 프로젝트에서 반복해서 지킬 기준을 직접 정할 수 있어요."}</p>
+        current?.text ? (
+          <ShortText text={current.text} key={current.revision} label="기준 전체 보기" />
+        ) : (
+          <p>작업마다 지킬 기준을 정할 수 있어요.</p>
+        )
       ) : (
         <form
           onSubmit={(event) => {
@@ -460,7 +467,9 @@ function PlaceSide({ place }: { readonly place: ProjectPlaceView }): React.JSX.E
     id: string,
     stoppedAt: string | null,
   ): { readonly label: string; readonly kind: string } => {
-    if (stream.turns.get(id) != null) return { label: "내 차례", kind: "mine" };
+    const turn = stream.turns.get(id);
+    if (turn?.turn.kind === "report") return { label: "새 소식", kind: "done" };
+    if (turn != null) return { label: "내 차례", kind: "mine" };
     if (stoppedAt !== null) return { label: "멈춤", kind: "stop" };
     const view = roomOf(id);
     if (
@@ -475,44 +484,6 @@ function PlaceSide({ place }: { readonly place: ProjectPlaceView }): React.JSX.E
   const roomTitle = (id: string) => place.rooms.find((room) => room.id === id)?.title ?? "방";
   return (
     <aside className="d-side" aria-label={`${app.projectName(place.projectId)}의 일과 총괄 기록`}>
-      <div className="d-sec">문서</div>
-      {place.documents.length === 0 && (
-        <p className="d-faint d-side-empty">방에서 쓴 계획 문서가 여기에 모여요.</p>
-      )}
-      {place.documents.map((document) => {
-        const by =
-          document.byAgentSessionId === null ? undefined : app.agentById(document.byAgentSessionId);
-        return (
-          <button
-            key={document.id}
-            className="d-job"
-            type="button"
-            onClick={() => stream.openRoom(document.roomId, "doc")}
-          >
-            <svg
-              width="18"
-              height="18"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              aria-hidden="true"
-            >
-              <path d="M7 3h7l5 5v13H7z" />
-              <path d="M14 3v5h5" />
-            </svg>
-            <span className="d-job-text">
-              <span className="d-jn">{document.title}</span>
-              <span className="d-jw">
-                {by?.nameWord ?? "작업자"} · {roomTitle(document.roomId)} 방에서 씀
-              </span>
-            </span>
-            <span className="d-st" data-kind="done">
-              {document.path.split("/").slice(0, -1).join("/") || "문서"}
-            </span>
-          </button>
-        );
-      })}
       <div className="d-sec">일</div>
       {open.length === 0 && <p className="d-faint d-side-empty">열린 방이 없어요.</p>}
       {open.map((room) => {
@@ -522,12 +493,15 @@ function PlaceSide({ place }: { readonly place: ProjectPlaceView }): React.JSX.E
             ? undefined
             : app.agentById(view.members[0].agentSessionId);
         const now = state(room.id, room.stoppedAt);
+        const brief = view && roomNow(view, app.working);
+        const row = brief?.featured[0];
+        const first = brief?.actions[0];
         return (
           <button
             key={room.id}
             className="d-job"
             type="button"
-            onClick={() => stream.openRoom(room.id)}
+            onClick={() => stream.openRoom(room.id, "now")}
           >
             {worker !== undefined ? (
               <Face agent={worker} small />
@@ -537,16 +511,13 @@ function PlaceSide({ place }: { readonly place: ProjectPlaceView }): React.JSX.E
             <span className="d-job-text">
               <span className="d-jn">{room.title}</span>
               <span className="d-jw">
-                {view?.members
-                  .map((member) => {
-                    const agent = app.agentById(member.agentSessionId);
-                    if (agent === undefined) return null;
-                    return agent.projectId === place.projectId
-                      ? agent.nameWord
-                      : `${agent.nameWord}(${app.projectName(agent.projectId)})`;
-                  })
-                  .filter((name) => name !== null)
-                  .join(" · ") ?? ""}
+                {view && first
+                  ? turnTitle(view, first)
+                  : row
+                    ? row.state + " · " + excerpt(row.row.task.title, 40)
+                    : brief?.report
+                      ? excerpt(brief.report.text, 40)
+                      : (worker?.nameWord ?? "")}
                 {room.projectId !== place.projectId
                   ? ` · ${app.projectName(room.projectId)}의 방`
                   : ""}
@@ -575,7 +546,7 @@ function PlaceSide({ place }: { readonly place: ProjectPlaceView }): React.JSX.E
             className="d-job"
             data-done="true"
             type="button"
-            onClick={() => stream.openRoom(room.id)}
+            onClick={() => stream.openRoom(room.id, "now")}
           >
             <span className="d-job-text">
               <span className="d-jn">{room.title}</span>
@@ -583,6 +554,44 @@ function PlaceSide({ place }: { readonly place: ProjectPlaceView }): React.JSX.E
             </span>
           </button>
         ))}
+      <div className="d-sec">문서</div>
+      {place.documents.length === 0 && (
+        <p className="d-faint d-side-empty">방에서 공유한 문서가 여기에 모여요.</p>
+      )}
+      {place.documents.map((document) => {
+        const by =
+          document.byAgentSessionId === null ? undefined : app.agentById(document.byAgentSessionId);
+        return (
+          <button
+            key={document.id}
+            className="d-job"
+            type="button"
+            onClick={() => stream.openRoom(document.roomId, "doc", document.id)}
+          >
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              aria-hidden="true"
+            >
+              <path d="M7 3h7l5 5v13H7z" />
+              <path d="M14 3v5h5" />
+            </svg>
+            <span className="d-job-text">
+              <span className="d-jn">{document.title}</span>
+              <span className="d-jw">
+                {by?.nameWord ?? "작업자"} · {roomTitle(document.roomId)} 방에서 씀
+              </span>
+            </span>
+            <span className="d-st" data-kind="done">
+              {clock(document.updatedAt)}
+            </span>
+          </button>
+        );
+      })}
       <div className="d-sec">총괄이 끼어든 기록</div>
       {place.interventions.length === 0 && (
         <p className="d-faint d-side-empty">아직 끼어든 적이 없어요.</p>
@@ -606,7 +615,7 @@ function PlaceSide({ place }: { readonly place: ProjectPlaceView }): React.JSX.E
               )
               .join(", ")}
           </span>
-          <span className="d-lt">{talk.text}</span>
+          <span className="d-lt">{talk.roomId ? excerpt(talk.text) : talk.text}</span>
         </button>
       ))}
     </aside>

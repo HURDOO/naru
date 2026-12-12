@@ -339,10 +339,6 @@ a.d-chip[data-variant="primary"] {
   color: var(--d-warm);
   background: var(--d-warm-bg);
 }
-.d-end[data-here="true"] {
-  color: var(--d-green);
-  background: var(--d-green-bg);
-}
 .d-tag {
   font-size: 11.5px;
   font-weight: 700;
@@ -1182,11 +1178,6 @@ a.d-chip[data-variant="primary"] {
     max-width: 180px;
   }
 }
-@container (max-width: 480px) {
-  .d-room-head .d-stage {
-    display: none;
-  }
-}
 @container (max-width: 400px) {
   .d-room-head .d-people {
     display: none;
@@ -1200,37 +1191,6 @@ a.d-chip[data-variant="primary"] {
 }
 .d-person-name {
   white-space: nowrap;
-}
-.d-stage {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--d-faint);
-  background: var(--d-bubble-side);
-  border-radius: 10px;
-  padding: 3px 10px;
-  white-space: nowrap;
-  flex: none;
-}
-.d-stage-step {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.d-stage i {
-  font-style: normal;
-  color: var(--d-dim);
-}
-.d-stage [data-state="done"] {
-  color: var(--d-green);
-}
-.d-stage [data-state="skip"] {
-  color: var(--d-dim);
-}
-.d-stage [data-state="now"] {
-  color: var(--d-warm);
-  font-weight: 700;
 }
 .d-watchers {
   display: inline-flex;
@@ -1620,6 +1580,11 @@ a.d-chip[data-variant="primary"] {
   padding: 0 12px;
   border-bottom: 1px solid var(--d-line-soft);
 }
+.d-work-tabs {
+  display: flex;
+  align-items: center;
+  gap: inherit;
+}
 .d-tabs-close {
   margin-left: auto;
 }
@@ -1694,18 +1659,6 @@ a.d-chip[data-variant="primary"] {
 .d-doc-body .document-markdown {
   color: inherit;
 }
-.d-doc-decide {
-  border: 1px solid var(--d-card-line);
-  border-radius: 12px;
-  padding: 12px 14px;
-  background: var(--d-card);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.d-doc-decide p {
-  margin: 0;
-}
 .d-term-head {
   display: flex;
   align-items: center;
@@ -1749,8 +1702,7 @@ a.d-chip[data-variant="primary"] {
 .d-preview-frame > * {
   flex: 1;
 }
-.d-preview .d-chip,
-.d-doc-decide .d-chip {
+.d-preview .d-chip {
   height: 32px;
   padding: 0 12px;
   font-size: 13px;
@@ -2472,5 +2424,348 @@ a.d-chip[data-variant="primary"] {
   .d-history-links .d-link,
   .d-guide .d-link {
     min-height: 32px;
+  }
+}
+
+/* Briefs and evidence (AP-D105). Keep the controls close to the question at every width. */
+.d-work .d-tabs {
+  padding-inline: 10px;
+  gap: 2px;
+}
+.d-work .d-tab {
+  padding-inline: clamp(7px, 2.1vw, 12px);
+  white-space: nowrap;
+}
+.d-work .d-tab[aria-selected="true"] {
+  color: var(--d-accent-hover);
+  background: var(--d-warm-bg);
+}
+.d-brief,
+.d-brief-tasks,
+.d-merge-detail,
+.d-doc-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.d-brief {
+  align-content: start;
+  flex: none;
+  padding: 16px;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.d-brief > div:not(.d-brief-attention) + div {
+  border-top: 1px solid var(--d-line);
+  padding-top: 14px;
+}
+.d-brief p,
+.d-brief h3,
+.d-question,
+.d-doc-summary p,
+.d-doc-heading,
+.d-change-box p,
+.d-brief-tasks {
+  margin: 0;
+}
+.d-brief h3,
+.d-doc-heading,
+.d-reading-head,
+.d-brief-links,
+.d-brief-live {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.d-brief h3,
+.d-doc-heading {
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--d-name);
+}
+.d-brief h3 {
+  margin-bottom: 6px;
+}
+.d-brief h3 span,
+.d-brief small,
+.d-brief time,
+.d-doc-heading time {
+  font-size: 12px;
+  color: var(--d-muted);
+  font-weight: 400;
+}
+.d-brief time,
+.d-doc-heading time {
+  white-space: nowrap;
+}
+.d-brief-attention {
+  padding: 12px 14px 4px;
+  border: 1px solid var(--d-warm-line);
+  border-radius: 12px;
+  background: var(--d-warm-bg);
+}
+.d-brief-attention h3,
+.d-brief-ask b,
+.d-brief-ask > :last-child,
+.d-brief-row[data-warning] > span,
+.d-brief small.d-warning {
+  color: var(--d-accent-hover);
+}
+.d-brief-attention h3 {
+  margin: 0;
+}
+.d-brief-ask {
+  display: grid;
+  width: 100%;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 10px;
+  min-height: 44px;
+  padding: 10px 0;
+  text-align: left;
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  color: var(--d-text);
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  font-size: 14px;
+}
+.d-brief-ask + .d-brief-ask {
+  border-top: 1px solid var(--d-warm-line);
+}
+.d-brief-ask b {
+  font-size: 12px;
+}
+.d-brief-ask:hover,
+.d-brief-links button:hover {
+  color: var(--d-accent-hover);
+}
+.d-brief-message {
+  padding-top: 9px;
+  color: var(--d-text-dim);
+}
+.d-brief-live {
+  align-items: center;
+  font-size: 13px;
+  color: var(--d-green);
+  margin: 6px 0;
+}
+.d-brief-live b {
+  color: var(--d-name);
+}
+.d-brief-row {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 6px;
+  padding-block: 4px;
+  font-size: 13px;
+}
+.d-brief-row > span {
+  font-size: 12px;
+  color: var(--d-muted);
+}
+.d-brief-tasks {
+  padding: 10px 12px;
+  list-style: none;
+  background: var(--d-bubble-side);
+  border-radius: 10px;
+}
+.d-brief-tasks li {
+  line-height: 1.5;
+  font-size: 13px;
+}
+.d-brief-tasks p.d-faint {
+  margin-top: 4px;
+  font-size: 12px;
+}
+.d-brief-test {
+  color: var(--d-text-dim);
+  font-size: 13px;
+}
+.d-brief-test b {
+  color: var(--d-name);
+}
+.d-brief-test[data-outcome="pass"] b {
+  color: var(--d-green);
+}
+.d-brief-links:empty,
+.d-reasons:empty {
+  display: none;
+}
+.d-brief-links {
+  flex-wrap: wrap;
+}
+.d-brief-links button {
+  background: var(--d-raise);
+  color: var(--d-text-dim);
+  border: 1px solid var(--d-box-line);
+  border-radius: 9px;
+  padding: 8px 12px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.d-brief-links span {
+  margin-left: 6px;
+}
+.d-brief-trigger {
+  min-height: 36px;
+  color: var(--d-accent-hover);
+}
+.d-excerpt,
+.d-reading,
+.d-reading-body,
+.d-merge .d-stack,
+.d-doc-heading,
+.d-doc-pick .d-to,
+.d-change-box {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.d-reading-head {
+  flex-wrap: wrap;
+  column-gap: 14px;
+  row-gap: 0;
+  align-items: center;
+}
+.d-reading-head .d-link,
+.d-excerpt .d-link {
+  min-height: 30px;
+  font-size: 13px;
+}
+.d-reading-body {
+  margin-top: 6px;
+}
+.d-merge .d-stack {
+  width: 100%;
+  gap: 6px;
+}
+.d-merge .d-reasons,
+.d-stack .d-reasons {
+  align-self: stretch;
+}
+.d-merge .d-acts {
+  padding-top: 2px;
+}
+.d-merge-evidence {
+  gap: 4px;
+}
+.d-merge-detail {
+  background: var(--d-col);
+  border: 1px solid var(--d-line);
+  border-radius: 10px;
+  padding: 12px;
+}
+.d-merge-detail code {
+  font-size: 12px;
+}
+.d-reading-body .ag-prose,
+.d-excerpt .ag-prose {
+  font-size: inherit;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.d-merge-detail .ag-prose > :first-child,
+.d-excerpt .ag-prose > :first-child {
+  margin-top: 0;
+}
+.d-merge-detail .ag-prose > :last-child,
+.d-excerpt .ag-prose > :last-child {
+  margin-bottom: 0;
+}
+.d-reading-body .ag-prose pre,
+.d-excerpt .ag-prose pre,
+.d-doc-body pre {
+  max-width: 100%;
+  overflow: auto;
+}
+.d-question,
+.d-original,
+.d-guide .d-excerpt,
+.d-txt {
+  white-space: pre-line;
+}
+.d-stack .d-question {
+  margin: 0;
+}
+.d-guide > div.d-excerpt {
+  display: block;
+}
+.d-work-hint {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 14px;
+  color: var(--d-muted);
+  font-size: 12px;
+}
+.d-work-hint b {
+  margin-right: 2px;
+}
+.d-doc-summary,
+.d-change-box {
+  color: var(--d-text-dim);
+  font-size: 14px;
+  line-height: 1.55;
+}
+.d-doc-heading {
+  font-size: 15px;
+  align-items: center;
+}
+.d-doc-heading select {
+  min-width: 0;
+  max-width: 100%;
+  background: var(--d-bubble);
+  border: 1px solid var(--d-chip-line);
+  border-radius: 9px;
+  color: var(--d-text);
+  padding: 7px 10px;
+  font: inherit;
+  min-height: 40px;
+  cursor: pointer;
+}
+.d-doc-pick .d-to {
+  white-space: normal;
+  height: auto;
+  min-height: 34px;
+}
+.d-doc-path {
+  margin-top: 6px;
+  font-size: 12px;
+}
+.d-doc-body {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.d-history :is(button, div) > span:not([data-status="check"], [data-status="waiting"]) + span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+@media (max-width: 440px) {
+  .d-work .d-tabs {
+    padding-inline: 6px;
+    gap: 0;
+  }
+  .d-work .d-tab {
+    padding-inline: 7px;
+    font-size: 13px;
+    min-height: 40px;
+  }
+  .d-brief {
+    padding: 14px;
+    gap: 12px;
+  }
+  .d-brief-row {
+    grid-template-columns: 64px minmax(0, 1fr) auto;
+  }
+  .d-brief .d-link,
+  .d-reading-head .d-link,
+  .d-excerpt .d-link {
+    min-height: 36px;
   }
 }

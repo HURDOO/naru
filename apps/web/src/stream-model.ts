@@ -9,18 +9,25 @@ import {
   TALK_ALL,
   TALK_PERSON,
   type MergeRequest,
-  type RoomStage,
   type RoomView,
   type Talk,
 } from "@naru/contracts/naru-agent/v1/room";
 import type { AgentWorking } from "./api";
-import { foldText, liveActivity } from "./next-model";
+import { liveActivity } from "./next-model";
+import { requestPreview, mergePaused } from "./reading-model";
 
 /** "13:54", or "방금" within a minute. */
 export function clock(at: string): string {
   const time = new Date(at);
   if (Number.isNaN(time.getTime())) return "";
-  if (Date.now() - time.getTime() < 60_000) return "방금";
+  const now = new Date();
+  if (now.getTime() - time.getTime() < 60_000) return "방금";
+  if (time.toDateString() !== now.toDateString())
+    return time.toLocaleDateString("ko-KR", {
+      month: "numeric",
+      day: "numeric",
+      ...(time.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
+    });
   return time.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
@@ -90,9 +97,11 @@ export interface RoomTurn {
   readonly turn: Turn;
   /** Other reasons it is the person's turn, behind the first. */
   readonly more: number;
+  /** Visible for context or deferral, but the person cannot approve it yet. */
+  readonly paused?: boolean;
   /** Who the card's input goes to; null when nobody (the whole room). */
   readonly speaker: string | null;
-  /** The card can end the turn ("카드에서 끝나요"); else the room is where it is done. */
+  /** Only a turn that needs a trip to the room carries a location hint. */
   readonly here: boolean;
 }
 
@@ -139,7 +148,7 @@ export function requestDetails(handoff: Handoff): RequestDetails {
   const said = (list: readonly string[] | undefined) =>
     (list ?? []).map((each) => each.trim()).filter((each) => each !== "");
   return {
-    full: foldText(payload.reason).folded ? payload.reason : null,
+    full: requestPreview(handoff).more ? payload.reason : null,
     round: handoff.round ?? 1,
     options: payload.options.map((option) => ({
       label: option.label,
@@ -209,7 +218,7 @@ export function roomTurn(
   view: RoomView,
   working: (agentSessionId: string) => boolean,
 ): RoomTurn | null {
-  const turns = roomTurns(view, working);
+  const turns = roomTurns(view, working).filter((turn) => !turn.paused);
   const first = turns[0];
   return first === undefined ? null : { ...first, more: turns.length - 1 };
 }
@@ -220,8 +229,7 @@ export function roomTurns(
   working: (agentSessionId: string) => boolean,
 ): RoomTurn[] {
   if (view.completedAt !== null || view.room.stoppedAt !== null) return [];
-  const turns: { readonly turn: Turn; readonly speaker: string | null; readonly here: boolean }[] =
-    [];
+  const turns: Omit<RoomTurn, "more">[] = [];
   for (const handoff of view.handoffs) {
     if (handoff.status !== "open") continue;
     turns.push({
@@ -234,6 +242,7 @@ export function roomTurns(
     if (merge.status !== "open" || merge.person !== null) continue;
     turns.push({
       turn: { kind: "merge", at: merge.createdAt, merge },
+      paused: mergePaused(view, merge),
       speaker: merge.requestedBy === TALK_PERSON ? null : merge.requestedBy,
       here: true,
     });
@@ -276,15 +285,16 @@ export function roomTurns(
 }
 
 export function compareTurns(a: RoomTurn, b: RoomTurn): number {
-  const priority = (turn: Turn) => {
-    if (turn.kind === "report") return 3;
+  const priority = ({ turn, paused }: RoomTurn) => {
+    if (turn.kind === "report") return 4;
+    if (paused) return 3;
     if (turn.kind !== "request") return 2;
     if (turn.handoff.payload.urgentReason) return 0;
     return turn.handoff.kind === "security-or-external" || turn.handoff.kind === "terminal-control"
       ? 1
       : 2;
   };
-  return priority(a.turn) - priority(b.turn) || a.turn.at.localeCompare(b.turn.at);
+  return priority(a) - priority(b) || a.turn.at.localeCompare(b.turn.at);
 }
 
 /** A room the person just answered, folded to one line (AP-D092): to whom and what. */
@@ -306,7 +316,12 @@ export function foldedRooms(
 ): FoldedRoom[] {
   const rows: FoldedRoom[] = [];
   for (const view of views) {
-    if (turns.get(view.room.id) != null || view.completedAt !== null) continue;
+    if (
+      turns.get(view.room.id) != null ||
+      view.completedAt !== null ||
+      view.mergeRequests.some((m) => m.status === "open" && m.person === null)
+    )
+      continue;
     const act = lastPersonAct(view);
     if (act === null || Date.parse(act.at) < since) continue;
     const { toPerson } = lastWords(view);
@@ -378,32 +393,6 @@ export function talkHeader(talk: Talk, nameOf: (agentSessionId: string) => strin
   };
 }
 
-/** The room's stage as the header shows it: 이야기 › 문서 › 만들기, a skipped document dim. */
-export function stageSteps(
-  stage: RoomStage,
-  documents: number,
-): readonly { readonly label: string; readonly state: "done" | "now" | "skip" | "next" }[] {
-  if (stage === "build") {
-    return [
-      { label: "이야기 ✓", state: "done" },
-      documents > 0 ? { label: "문서 ✓", state: "done" } : { label: "문서 생략", state: "skip" },
-      { label: "만들기", state: "now" },
-    ];
-  }
-  if (stage === "doc") {
-    return [
-      { label: "이야기 ✓", state: "done" },
-      { label: "문서", state: "now" },
-      { label: "만들기", state: "next" },
-    ];
-  }
-  return [
-    { label: "이야기", state: "now" },
-    { label: "문서", state: "next" },
-    { label: "만들기", state: "next" },
-  ];
-}
-
 /** What a note of Naru's in a room says to the person. */
 export function noteText(
   talk: Talk,
@@ -411,6 +400,15 @@ export function noteText(
   nameOf: (agentSessionId: string) => string,
 ): string {
   if (talk.text === "stopped") return "사람이 이 방을 멈췄어요";
+  const review =
+    /^(?:Naru called you to review task|Task) ([0-9a-f-]{36})(?:, which its worker moved to review\.| is in review again after its worker's changes\.)/u.exec(
+      talk.text,
+    );
+  if (review) {
+    const task = view.tasks.find((t) => t.task.id === review[1]);
+    const label = talk.text.startsWith("Task") ? "재검토 요청" : "검토 요청";
+    return task ? label + " · " + task.task.title : label;
+  }
   const doc = /^document:(.+)$/u.exec(talk.text);
   if (doc !== null) {
     const document = view.documents.find((each) => each.id === doc[1]);
@@ -419,7 +417,7 @@ export function noteText(
   const merge = /^merge:(.+)$/u.exec(talk.text);
   if (merge !== null) {
     const request = view.mergeRequests.find((each) => each.id === merge[1]);
-    return `합치기 부탁 · ${request?.note ?? ""}`.trim();
+    return request ? `합치기 요청 · ${request.note}` : "합치기 요청";
   }
   const answer = /^merge-(person|lead):(yes|no):/u.exec(talk.text);
   if (answer !== null) {
@@ -487,14 +485,22 @@ export function workRows(
           what =
             event.data.kind === "branch"
               ? `작업 자리 만듦 · ${task.title}`
-              : event.data.kind === "commit"
-                ? `커밋 · ${task.title}`
-                : `${String(event.data.kind)} 올림 · ${task.title}`;
+              : event.data.kind === "test-result"
+                ? `시험 보고 · ${task.title}`
+                : event.data.kind === "commit"
+                  ? `커밋 · ${task.title}`
+                  : `${String(event.data.kind)} 올림 · ${task.title}`;
         }
         break;
       case "review.submitted":
         if (task !== undefined) {
-          what = `리뷰 · ${String(event.data.kind ?? "")} ${event.data.verdict === "pass" ? "통과" : "고칠 것 있음"}`;
+          const label =
+            event.data.kind === "correctness"
+              ? "정확성"
+              : event.data.kind === "intent"
+                ? "의도"
+                : "작업";
+          what = `${label} 검토 · ${event.data.verdict === "pass" ? "통과" : "수정 필요"}`;
         }
         break;
       case "shared_process.started":

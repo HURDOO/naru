@@ -6,6 +6,7 @@ import { ago, type InboxItem, inboxKindLabel } from "./agent-model";
 import { Icon, Sheet } from "./agent-ui";
 import { HandoffDraftView } from "./HandoffDrafts";
 import { useHandoffDrafts } from "./handoff-drafts";
+import { excerpt, needsFullRequest, requestPreview } from "./reading-model";
 import { jobProgress, stallAge, stallText } from "./jobs-model";
 
 /** One thing that waits for the person, answerable in place when it is a yes/no (AP-D022). */
@@ -131,10 +132,10 @@ export function InboxCard({ item }: { readonly item: InboxItem }): React.JSX.Ele
           <span className="ag-inbox-kind">{inboxKindLabel(item)}</span>
           <span className="ag-inbox-when">{ago(item.job.goal.createdAt, app.now)} 맡김</span>
         </header>
-        <h3>{item.job.goal.verbatim ?? "잊은 지시"}</h3>
+        <h3>{excerpt(item.job.goal.verbatim ?? "잊은 지시")}</h3>
         {item.job.report ? (
           <p>
-            {firstLine(item.job.report.summary)}
+            {excerpt(item.job.report.summary)}
             <span className="ag-muted">
               {" "}
               · 확인할 곳과 테스트 순서
@@ -213,8 +214,18 @@ export function InboxCard({ item }: { readonly item: InboxItem }): React.JSX.Ele
         <span className="ag-inbox-when">{ago(item.handoff.createdAt, app.now)}</span>
       </header>
       <h3>{by(name)}</h3>
-      <p>{item.handoff.payload.reason}</p>
-      <p className="ag-inbox-recommend">추천: {item.handoff.payload.recommendation}</p>
+      <p>{requestPreview(item.handoff).lead}</p>
+      {item.handoff.payload.urgentReason && (
+        <p className="ag-issue">긴급 · {item.handoff.payload.urgentReason}</p>
+      )}
+      {item.handoff.payload.recommendation.trim() && (
+        <p className="ag-inbox-recommend">
+          추천 ·{" "}
+          {needsFullRequest(item.handoff)
+            ? item.handoff.payload.recommendation
+            : excerpt(item.handoff.payload.recommendation, 56)}
+        </p>
+      )}
       <div className="ag-inbox-actions">
         <button
           className="ag-button"
@@ -770,14 +781,5 @@ export function EmptyNote({
       <Icon name={icon} size={15} />
       {children}
     </p>
-  );
-}
-
-function firstLine(text: string): string {
-  return (
-    text
-      .split("\n")
-      .find((line) => line.trim() !== "")
-      ?.trim() ?? ""
   );
 }

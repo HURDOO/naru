@@ -5,6 +5,7 @@ import { messageOf } from "./agent-data";
 import { ago, clock } from "./agent-model";
 import { Avatar, Icon } from "./agent-ui";
 import type { JobRecord } from "./api";
+import { excerpt, readingPreview } from "./reading-model";
 import { SafeMarkdown } from "./document-markdown";
 import {
   jobTimeline,
@@ -308,6 +309,8 @@ function ReportCard({
 }): React.JSX.Element {
   const app = useAgentApp();
   const reporter = app.agentById(report.reportedBy);
+  const summary = readingPreview(report.summary, 110);
+  const [readAll, setReadAll] = useState(false);
   return (
     <section className="ag-result-report" aria-labelledby="ag-result-report-title">
       <header className="ag-result-report-head">
@@ -321,7 +324,21 @@ function ReportCard({
         </span>
       </header>
       <div className="ag-result-summary">
-        <SafeMarkdown markdown={report.summary} />
+        {!summary.more || readAll ? (
+          <SafeMarkdown markdown={report.summary} />
+        ) : (
+          <p>{summary.lead}</p>
+        )}
+        {summary.more && (
+          <button
+            className="ag-link"
+            type="button"
+            aria-expanded={readAll}
+            onClick={() => setReadAll(!readAll)}
+          >
+            {readAll ? "접기" : "보고 전체 보기"}
+          </button>
+        )}
       </div>
       <CheckRow report={report} />
       <section className="ag-result-block" aria-labelledby="ag-result-steps">
@@ -374,8 +391,8 @@ function ReportCard({
       )}
       {(report.changed.length > 0 || report.verified.length > 0) && (
         <div className="ag-result-columns">
-          <ResultList title="바뀐 것" items={report.changed} />
-          <ResultList title="에이전트가 확인한 것" items={report.verified} />
+          <ResultList title="바뀐 것" items={report.changed} compact />
+          <ResultList title="에이전트가 확인한 것" items={report.verified} compact />
         </div>
       )}
       <ResultList title="참고 · 남은 위험" items={report.notes} />
@@ -534,16 +551,31 @@ function Decision({
 function ResultList({
   title,
   items,
+  compact,
 }: {
   readonly title: string;
   readonly items: readonly string[];
+  readonly compact?: boolean;
 }): React.JSX.Element | null {
+  const [open, setOpen] = useState(false);
   if (items.length === 0) return null;
+  const preview = excerpt(items[0]!, 70);
+  const more = compact && (items.length > 1 || preview !== items[0]);
   return (
     <section className="ag-result-list">
       <h4>{title}</h4>
+      {more && (
+        <button
+          className="ag-link"
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+        >
+          {open ? "접기" : items.length > 1 ? `${items.length}개 모두 보기` : "전체 보기"}
+        </button>
+      )}
       <ul>
-        {items.map((item, index) => (
+        {(more && !open ? [preview] : items).map((item, index) => (
           <li key={`${index}-${item}`}>{item}</li>
         ))}
       </ul>

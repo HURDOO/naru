@@ -1,6 +1,9 @@
 import { useState, type ReactNode } from "react";
 import type { Handoff } from "@naru/contracts/naru-agent/v1";
 import type { MergeRequest, RoomView } from "@naru/contracts/naru-agent/v1/room";
+import { ChatMarkdown } from "./agent-ui";
+import { ReadMore } from "./Reading";
+import { excerpt, mergeSummary, needsFullRequest } from "./reading-model";
 import { useAgentApp } from "./agent-context";
 import { currentAppBasePath } from "./app-base-path";
 import type { HandoffDrafts } from "./api";
@@ -16,7 +19,7 @@ const badge: Record<ReturnEvent["kind"], string> = {
   delivered: "답변 전달",
   read: "답변 확인",
   done: "완료",
-  review: "검토 중",
+  review: "검토 요청",
   resumed: "진행 재개",
   preview: "자동 복구",
   check: "확인 필요",
@@ -106,10 +109,7 @@ export function ReturnSummary({
                       type="button"
                       title={roomName(view)}
                       onClick={() =>
-                        stream.openRoom(
-                          view.room.id,
-                          event.kind === "preview" ? "preview" : undefined,
-                        )
+                        stream.openRoom(view.room.id, event.kind === "preview" ? "preview" : "now")
                       }
                     >
                       {line}
@@ -159,6 +159,21 @@ export function DecisionContext({
   const current = drafts?.current;
   const original = view.goal.verbatim?.trim();
   const observations = payload.observations ?? [];
+  const issues = observations.filter((item) => item.outcome === "problem");
+  const evidence = issues[0] ?? observations.find((i) => i.outcome === "info") ?? observations[0];
+  const sensitive = needsFullRequest(handoff);
+  const risks = payload.risks.filter((r) => r.trim());
+  const propose = payload.recommendation.trim();
+  const showSuggestion =
+    propose !== "" &&
+    !payload.options.some((o) => o.label === propose) &&
+    propose !== payload.reason.trim();
+  const continuing = payload.independentWorkToContinue;
+  const showGoal = handoff.kind === "design-deviation" && original && original !== payload.reason;
+  const round = handoff.round ?? 1;
+  const showVersion =
+    current != null &&
+    (current.picture === "taken" || current.seq > 1 || payload.options.some((o) => o.draftId));
   return (
     <div className="d-reasons">
       {payload.urgentReason && (
@@ -166,62 +181,68 @@ export function DecisionContext({
           <b>긴급</b> · {payload.urgentReason}
         </p>
       )}
-      {original && original !== payload.reason && (
-        <p className="d-origin">
-          “{original.length > 155 ? original.slice(0, 152) + "…" : original}”
-        </p>
-      )}
-      {observations.length > 0 && (
+      {showGoal && <p className="d-origin">“{excerpt(original, 48)}”</p>}
+      {evidence && (
         <div className="d-proof" role="group" aria-label="작업자가 보고한 확인 결과">
-          <small className="d-round">작업자가 확인한 결과</small>
-          {observations.map((item, i) => (
-            <div key={i}>
-              <span>{item.check}</span>
-              <strong data-outcome={item.outcome}>{item.result}</strong>
-            </div>
-          ))}
+          <div>
+            <span>{excerpt(evidence.check, 26)}</span>
+            <strong data-outcome={evidence.outcome}>{excerpt(evidence.result, 40)}</strong>
+          </div>
+          {issues.length > 1 && (
+            <small className="d-warning">다른 문제 {issues.length - 1}건 더 있음</small>
+          )}
         </div>
       )}
-      {payload.risks.length > 0 && <p className="d-warning">{payload.risks[0]}</p>}
-      {payload.recommendation &&
-        !payload.options.some((o) => o.label === payload.recommendation) && (
-          <p>
-            <b>제안</b> · {payload.recommendation}
-          </p>
-        )}
-      {blocked.length > 0 && (
+      {(sensitive ? risks : risks.slice(0, 1)).map((risk, i) => (
+        <p className="d-warning" key={i}>
+          <b>주의</b> · {sensitive ? risk : excerpt(risk, 60)}
+          {!sensitive && risks.length > 1 && ` 외 ${risks.length - 1}건`}
+        </p>
+      ))}
+      {showSuggestion && (
         <p>
-          <b>답을 기다리는 일</b> · {blocked.join(", ")}
+          <b>제안</b> · {sensitive ? propose : excerpt(propose, 52)}
         </p>
       )}
-      {payload.independentWorkToContinue.length > 0 && (
-        <p>
-          <b>따로 진행할 일</b> · {payload.independentWorkToContinue.join(", ")}
+      {(blocked.length > 0 || continuing.length > 0) && (
+        <p className="d-work-hint">
+          {blocked.length > 0 && (
+            <span>
+              <b>대기</b> {blocked.length === 1 ? excerpt(blocked[0]!, 23) : blocked.length + "건"}
+            </span>
+          )}
+          {continuing.length > 0 && (
+            <span>
+              <b>계속</b>{" "}
+              {continuing.length === 1 ? excerpt(continuing[0]!, 23) : continuing.length + "건"}
+            </span>
+          )}
         </p>
       )}
-      <p className="d-round">
-        {handoff.round ?? 1}차 질문
-        {current != null && (
-          <>
-            {" "}
-            · 지금 {current.seq}판
-            {current.picture === "taken" && (
-              <>
-                {" "}
-                ·{" "}
-                <a
-                  className="d-link"
-                  href={app.api.draftPictureUrl(current.id)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  지금 판 열기 ↗
-                </a>
-              </>
-            )}
-          </>
-        )}
-      </p>
+      {(round > 1 || showVersion) && (
+        <p className="d-round">
+          {round > 1 && round + "차 질문"}
+          {showVersion && (
+            <>
+              {round > 1 && " · "}지금 {current.seq}판
+              {current.picture === "taken" && (
+                <>
+                  {" "}
+                  ·{" "}
+                  <a
+                    className="d-link"
+                    href={app.api.draftPictureUrl(current.id)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    판 열기 ↗
+                  </a>
+                </>
+              )}
+            </>
+          )}
+        </p>
+      )}
     </div>
   );
 }
@@ -282,89 +303,88 @@ export function MergeEvidence({
   readonly merge: MergeRequest;
 }): React.JSX.Element {
   const stream = useStream();
-  const row = view.tasks.find((r) => r.task.id === merge.taskId);
-  const reasons = row?.mergeReasons ?? [];
+  const { row, reviews, warnings, statuses, testStatus } = mergeSummary(view, merge);
+  const overlaps = merge.overlaps ?? [];
+  const first = overlaps.find((other) => other.lead === "ok") ?? overlaps[0];
+  const overlap = (other: (typeof overlaps)[number]) => {
+    const room = stream.rooms.find((item) => item.room.id === other.roomId);
+    return (
+      <p key={other.requestId} className="d-warning">
+        {room ? (
+          <button
+            type="button"
+            className="d-link"
+            onClick={() => stream.openRoom(room.room.id, "changes")}
+          >
+            {excerpt(roomName(room), 24)}
+          </button>
+        ) : (
+          "다른 방"
+        )}{" "}
+        작업과 파일 {other.files}개가 겹쳐요.{" "}
+        {other.lead === "ok"
+          ? "그쪽이 먼저 합쳐요."
+          : merge.lead === "ok"
+            ? "이쪽이 먼저 합쳐요."
+            : "총괄이 순서를 정해요."}
+      </p>
+    );
+  };
   return (
-    <div className="d-reasons">
-      <p>
-        <b>합칠 커밋</b> · <code title={merge.headCommit}>{merge.headCommit.slice(0, 12)}</code> ·{" "}
-        <button
-          type="button"
-          className="d-link"
-          onClick={() => stream.openRoom(view.room.id, "changes")}
-        >
-          변경 보기
-        </button>
-      </p>
-      <div className="d-proof">
-        {(["correctness", "intent"] as const).map((kind) => {
-          const review = row?.reviews?.find((r) => r.kind === kind);
-          const stale = reasons.some((r) => r.startsWith("stale-" + kind));
-          return (
-            <div key={kind}>
-              <span>
-                {kind === "intent" ? "사용자 의도" : "정확성"}
-                {review?.findings ? " · " + review.findings : ""}
-              </span>
-              <strong
-                data-outcome={
-                  stale
-                    ? "problem"
-                    : review === undefined
-                      ? "info"
-                      : review.verdict === "pass"
-                        ? "pass"
-                        : "problem"
-                }
-              >
-                {stale
-                  ? "재검토 필요"
-                  : !review
-                    ? "검토 전"
-                    : review.verdict === "pass"
-                      ? "통과"
-                      : "수정 필요"}
-              </strong>
-            </div>
-          );
-        })}
-      </div>
-      {reasons.some((r) => r.startsWith("stale-")) && (
-        <p className="d-warning">
-          검토한 커밋이나 지시가 달라졌어요. 새 검토와 합치기 요청이 필요해요.
+    <div className="d-reasons d-merge-evidence">
+      {warnings.map((warning) => (
+        <p className="d-warning" key={warning}>
+          {warning}
         </p>
+      ))}
+      {first && (
+        <div>
+          {overlap(first)}
+          {overlaps.length > 1 && (
+            <span className="d-warning">외 {overlaps.length - 1}개 방과 겹침</span>
+          )}
+        </div>
       )}
-      {reasons.some((r) => r.startsWith("open-handoff-")) && (
-        <p className="d-warning">이 작업에 걸린 질문이 남아 있어요.</p>
-      )}
-      {merge.overlaps?.map((other) => {
-        const room = stream.rooms.find((item) => item.room.id === other.roomId);
-        return (
-          <p key={other.requestId} className="d-warning">
-            {room ? (
-              <button
-                type="button"
-                className="d-link"
-                onClick={() => stream.openRoom(room.room.id, "changes")}
-              >
-                {roomName(room)}
-              </button>
-            ) : (
-              "다른 방"
-            )}{" "}
-            작업과 파일 {other.files}개가 겹쳐요.{" "}
-            {other.lead === "ok"
-              ? "그쪽이 먼저 합쳐요."
-              : merge.lead === "ok"
-                ? "이쪽이 먼저 합쳐요."
-                : "총괄이 순서를 정해요."}
+      <ReadMore
+        label="근거 보기"
+        before={statuses && <span className="d-merge-status">{statuses}</span>}
+      >
+        <div className="d-merge-detail">
+          <p>
+            <b>합칠 커밋</b> · <code>{merge.headCommit}</code>
           </p>
-        );
-      })}
-      <p>
-        총괄 · {merge.lead === "ok" ? "허락" : merge.lead === "wait" ? "보류" : "확인 중"}
-        {merge.leadNote ? " · " + merge.leadNote : ""}
-      </p>
+          {row && (
+            <p>
+              <b>작업</b> · {row.task.title}
+            </p>
+          )}
+          <div>
+            <b>작업자 설명</b>
+            <ChatMarkdown text={merge.note} />
+          </div>
+          {reviews.map((review) => (
+            <div key={review.kind}>
+              <b>
+                {review.label} · {review.status}
+              </b>
+              {review.findings && <ChatMarkdown text={review.findings} />}
+            </div>
+          ))}
+          {row?.latestTest && (
+            <div>
+              <b>최근 시험 보고 · {testStatus}</b>
+              {row.latestTest.summary && <ChatMarkdown text={row.latestTest.summary} />}
+            </div>
+          )}
+          {merge.leadNote && (
+            <div>
+              <b>총괄 의견</b>
+              <ChatMarkdown text={merge.leadNote} />
+            </div>
+          )}
+          {overlaps.filter((other) => other !== first).map(overlap)}
+        </div>
+      </ReadMore>
     </div>
   );
 }

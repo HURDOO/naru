@@ -1,6 +1,7 @@
 /**
  * AP-T39. After NARU_APP_BASE_PATH=/ pnpm build, run with Node 24:
  * node --import tsx tests/spikes/agent-platform/acceptance-return.ts
+ * Use --now for the AP-T40 room summary, document, changes and detailed evidence.
  * Disposable Host, server, browser profile and Git repository. No real model or public listener.
  */
 import { execFileSync } from "node:child_process";
@@ -12,6 +13,7 @@ import { startNaruStack } from "./naru-stack.js";
 const out = join(process.cwd(), ".local", "validation");
 mkdirSync(out, { recursive: true });
 const recovery = process.argv.includes("--recovery");
+const now = process.argv.includes("--now");
 const stack = await startNaruStack({
   stallMinutes: recovery ? 1 : 10,
   sdkSource:
@@ -35,11 +37,15 @@ const screenshot = async (name: string) => {
       requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
     );
   });
-  await page.screenshot({ path: join(out, "return-" + name + ".png"), animations: "disabled" });
+  await page.screenshot({
+    path: join(out, (now ? "now-" : "return-") + name + ".png"),
+    animations: "disabled",
+  });
 };
 const rail = page.locator(".d-rail");
 const home = async () => rail.getByRole("button", { name: /줄기/ }).click();
-const project = async () => rail.getByRole("button", { name: /점심 투표/ }).click();
+const projectName = now ? "알림 센터" : "점심 투표";
+const project = async () => rail.getByRole("button", { name: projectName }).click();
 const byName = (name: string) => page.getByRole("button", { name, exact: true });
 const open = async (text: string) => {
   const composer = page.locator("#newroom-page");
@@ -55,17 +61,23 @@ const getText = async () =>
     .catch(() => "");
 async function fit(width: number, height: number) {
   await page.setViewportSize({ width, height });
-  await expect(page.locator(".d-stream")).toHaveAttribute(
-    "data-mode",
-    width <= 760 ? "phone" : "page",
-  );
+  if (await page.locator(".d-room-layout").count()) {
+    await expect(page.locator(".d[data-view=room]")).toHaveCount(1);
+    await expect
+      .poll(() => page.locator(".d[data-view=room]").getAttribute("data-phone"))
+      .toBe(width <= 760 ? "true" : null);
+  } else
+    await expect(page.locator(".d-stream")).toHaveAttribute(
+      "data-mode",
+      width <= 760 ? "phone" : "page",
+    );
   await expect
     .poll(() =>
       page.evaluate(() =>
         [
           document.documentElement,
           ...document.querySelectorAll<HTMLElement>(
-            ".d-stream-list,.d-card,.d-sheet,.d-new-box,.d-return",
+            ".d-stream-list,.d-card,.d-sheet,.d-new-box,.d-return,.d-work-body,.d-brief,.d-room-head,.d-tabs,.d-doc,.d-change-box,.d-merge,.d-req-more",
           ),
         ]
           .filter((node) => node.clientWidth > 0 && node.scrollWidth > node.clientWidth + 1)
@@ -99,9 +111,23 @@ try {
   await page.getByLabel("Naru 비밀번호").fill(stack.password);
   await byName("작업공간 열기").click();
   await page.getByLabel("서버 절대 경로").fill(cwd);
-  await page.getByLabel(/표시 이름/).fill("점심 투표");
+  await page.getByLabel(/표시 이름/).fill(projectName);
   await byName("연결하기").click();
   await expect(page.locator(".d-return")).toContainText("기다리는 요청 없음", { timeout: 15000 });
+  if (now) {
+    const { checkNow } = await import("./acceptance-now.js");
+    await checkNow({ page, open, project, fit, screenshot });
+    expect(errors).toEqual([]);
+  } else await checkReturn();
+} catch (error) {
+  await recordFailure();
+  throw error;
+} finally {
+  await browser.close();
+  await stack.stop();
+}
+
+async function checkReturn() {
   await screenshot("empty");
   await project();
   await byName("기준 정하기").click();
@@ -313,7 +339,8 @@ try {
   await expect(byName("기준 정하기")).toBeVisible();
   expect(errors).toEqual([]);
   console.log("PASS persisted decision, comment, restart and preference withdrawal");
-} catch (error) {
+}
+async function recordFailure() {
   const body = await getText();
   console.log("stage", {
     loggedIn: await rail.count(),
@@ -331,8 +358,4 @@ try {
       .allInnerTexts()
       .then((all) => all.map((t) => t.slice(0, 55)).slice(0, 4)),
   );
-  throw error;
-} finally {
-  await browser.close();
-  await stack.stop();
 }

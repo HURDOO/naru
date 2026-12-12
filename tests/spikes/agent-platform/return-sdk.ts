@@ -7,8 +7,9 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
+import type * as BriefActors from "./now-sdk.js";
 
-interface Options {
+export interface Options {
   readonly resume?: string;
   readonly cwd: string;
   readonly mcpServers: { naru: { env: Record<string, string> } };
@@ -16,7 +17,7 @@ interface Options {
 }
 type Json = Record<string, unknown>;
 
-function call<T = Json>(
+export function call<T = Json>(
   options: Options,
   tool: string,
   input: Json = {},
@@ -104,7 +105,19 @@ let choice: string | null = null;
 let graphPlace: string | null = null;
 let independentId: string | null = null;
 
+// The standalone runner loads this SDK with Node's native TypeScript support.
+const briefActors = (): Promise<typeof BriefActors> =>
+  import(new URL("./now-sdk.ts", import.meta.url).href);
+
 async function react(options: Options, text: string) {
+  if (
+    options.systemPrompt?.append?.includes("Naru-managed reviewer agent") ||
+    options.systemPrompt?.append?.includes("Naru-managed project-orchestrator agent")
+  ) {
+    const { reviewBrief } = await briefActors();
+    await reviewBrief(call, options, text);
+    return;
+  }
   if (!options.systemPrompt?.append?.includes("Naru-managed worker agent")) return;
   const room = await call<{
     goal: string;
@@ -115,6 +128,11 @@ async function react(options: Options, text: string) {
   const project_id = room.room.projectId;
   if (!initialized && text.includes("The person opened room")) {
     initialized = true;
+    if (room.goal.includes("알림")) {
+      const { openBrief } = await briefActors();
+      await openBrief(call, options, room.room);
+      return;
+    }
     if (!text.includes("설치 예시는 pnpm") || room.projectGuidance?.text !== "설치 예시는 pnpm") {
       await call(options, "say", { to: ["person"], text: "프로젝트 기준 전달 실패" });
       return;
@@ -200,6 +218,11 @@ async function react(options: Options, text: string) {
         resume_condition: "복구 후 재확인",
       });
     }
+    return;
+  }
+  if (room.goal.includes("알림") && text.includes("아침 알림은 주말에도 보내 줘.")) {
+    const { weekendCheck } = await briefActors();
+    await weekendCheck(call, options, room.room);
     return;
   }
   if (independentId && text.includes("Naru noticed no progress on task " + independentId)) {

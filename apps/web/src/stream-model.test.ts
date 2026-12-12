@@ -1,3 +1,12 @@
+import {
+  excerpt,
+  readingPreview,
+  requestPreview,
+  mergeHeadline,
+  mergeSummary,
+  testResult,
+} from "./reading-model";
+import { roomNow, turnTitle, type TaskRow } from "./room-now";
 import { describe, expect, it } from "vitest";
 import type { AgentSession, Handoff, Instruction } from "@naru/contracts/naru-agent/v1";
 import { ROOM_LIMITS, type RoomView, type Talk } from "@naru/contracts/naru-agent/v1/room";
@@ -11,7 +20,6 @@ import {
   roomName,
   roomTurn,
   roomTurns,
-  stageSteps,
   talkHeader,
   talkPlacement,
 } from "./stream-model";
@@ -111,6 +119,24 @@ function room(overrides: Partial<RoomView> = {}): RoomView {
 const nameOf = (id: string) => (id === BIRCH ? "birch" : id === FLINT ? "flint" : "cabin");
 const idle = () => false;
 
+const merge = {
+  id: "m1",
+  taskId: "t1",
+  roomId: ROOM,
+  requestedBy: BIRCH,
+  headCommit: "abc1234",
+  note: "쿠키 만료 30일",
+  person: null,
+  personAt: null,
+  lead: null,
+  leadBy: null,
+  leadNote: null,
+  leadAt: null,
+  status: "open" as const,
+  createdAt: at(50),
+  closedAt: null,
+};
+
 describe("the stream (AP-D092)", () => {
   it("names a room by its worker's title, else the first line of the person's words", () => {
     expect(roomName(room())).toBe("Pi에 TURN 서버 붙여 줘. 폰끼리 P2P가 자꾸 끊겨.");
@@ -171,23 +197,6 @@ describe("the stream (AP-D092)", () => {
   });
 
   it("asks the person about a merge, more workers and agents stopped at their limit", () => {
-    const merge = {
-      id: "m1",
-      taskId: "t1",
-      roomId: ROOM,
-      requestedBy: BIRCH,
-      headCommit: "abc1234",
-      note: "쿠키 만료 30일",
-      person: null,
-      personAt: null,
-      lead: null,
-      leadBy: null,
-      leadNote: null,
-      leadAt: null,
-      status: "open" as const,
-      createdAt: at(50),
-      closedAt: null,
-    };
     expect(roomTurn(room({ mergeRequests: [merge] }), idle)!.turn.kind).toBe("merge");
     expect(roomTurn(room({ mergeRequests: [{ ...merge, person: "approved" }] }), idle)).toBeNull();
     const limit = roomTurn(
@@ -224,16 +233,6 @@ describe("the stream (AP-D092)", () => {
       to: "모두",
       mine: true,
     });
-  });
-
-  it("shows the stage, a skipped document dim", () => {
-    expect(stageSteps("build", 0).map((step) => [step.label, step.state])).toEqual([
-      ["이야기 ✓", "done"],
-      ["문서 생략", "skip"],
-      ["만들기", "now"],
-    ]);
-    expect(stageSteps("doc", 1)[1]).toEqual({ label: "문서", state: "now" });
-    expect(stageSteps("talk", 0)[0]).toEqual({ label: "이야기", state: "now" });
   });
 
   it("reads Naru's notes for the person", () => {
@@ -311,6 +310,27 @@ describe("the person's words wait for a busy agent (AP-D095)", () => {
   });
 });
 
+const step = (id: string, dependsOn: string[] = []) => ({
+  task: {
+    id,
+    projectId: PROJECT,
+    planId: null,
+    title: id,
+    purpose: "",
+    completionCriteria: [],
+    status: "running" as const,
+    priority: 1,
+    assigneeAgentSessionId: BIRCH,
+    originInstructionId: ROOM,
+    intentContractId: null,
+    dependsOn,
+    revision: 1,
+    createdAt: at(1),
+    updatedAt: at(2),
+  },
+  workProjectId: null,
+});
+
 describe("a request's details (F3)", () => {
   const ask = (payload: Partial<Handoff["payload"]>, round?: number): Handoff =>
     ({
@@ -333,6 +353,21 @@ describe("a request's details (F3)", () => {
       },
     }) as unknown as Handoff;
 
+  it("keeps urgent, external and terminal instructions intact when ordinary evidence folds", () => {
+    const reason =
+      "아침에 몇 시에 보낼까요?\n\n" + "긴 근거 ".repeat(60) + "매일 두 번은 보내지 않아요.";
+    const item = ask({ reason });
+    expect(requestPreview(item)).toEqual({ lead: "아침에 몇 시에 보낼까요?", more: true });
+    expect(requestDetails(item).full).toBe(reason);
+    for (const kind of ["security-or-external", "terminal-control"] as const) {
+      expect(requestPreview({ ...item, kind })).toEqual({ lead: reason, more: false });
+    }
+    expect(requestPreview(ask({ reason, urgentReason: "먼저 확인" }))).toEqual({
+      lead: reason,
+      more: false,
+    });
+  });
+
   it("keeps urgent actions addressable with stable keys and distinct draft input per revision", () => {
     const first = ask({ options: [{ label: "A", description: "상단" }] }, 1);
     const second = { ...ask({ urgentReason: "마감 임박" }), id: "h2", createdAt: at(11) };
@@ -351,26 +386,6 @@ describe("a request's details (F3)", () => {
 
   it("lists only blocked dependants, and reading history never clears a pending intervention", () => {
     const question = ask({ blockingTaskIds: ["criteria"] });
-    const step = (id: string, dependsOn: string[] = []) => ({
-      task: {
-        id,
-        projectId: PROJECT,
-        planId: null,
-        title: id,
-        purpose: "",
-        completionCriteria: [],
-        status: "running" as const,
-        priority: 1,
-        assigneeAgentSessionId: BIRCH,
-        originInstructionId: ROOM,
-        intentContractId: null,
-        dependsOn,
-        revision: 1,
-        createdAt: at(1),
-        updatedAt: at(2),
-      },
-      workProjectId: null,
-    });
     const view = room({
       handoffs: [question],
       tasks: [
@@ -401,6 +416,19 @@ describe("a request's details (F3)", () => {
       { kind: "check", id: "wait" },
     ]);
     expect(roomTurns(view, idle)).toHaveLength(1);
+    const brief = roomNow(view, new Map());
+    expect(brief.rows.map((r) => r.state)).toEqual([
+      "답변 대기",
+      "답변 대기",
+      "답변 대기",
+      "진행 기록",
+    ]);
+    expect(brief.featured.map((r) => r.phase)).toEqual(["idle", "answer"]);
+    expect(brief.actions).toHaveLength(1);
+    expect(brief.counts).toBe("3개 대기");
+    expect(brief.recovery?.kind).toBe("check");
+    const waiting = room({ handoffs: [question], tasks: [step("criteria")] });
+    expect(roomNow(waiting, new Map()).featured[0]?.state).toBe("답변 대기");
     expect(returnEvents([{ ...view, completedAt: at(35) }], [], Date.parse(at(26)))).toEqual([]);
   });
 
@@ -489,5 +517,154 @@ describe("a request's details (F3)", () => {
       { label: "B", description: "카드형", recommended: false },
     ]);
     expect(details.attachments).toEqual([]);
+  });
+});
+
+describe("returning to a room (AP-D105)", () => {
+  it("previews the author's lead without splitting a version, path or grapheme", () => {
+    expect(excerpt("# 안내\n\n**v1.2** 파일 a.test.ts 수정\n\n뒷부분")).toBe(
+      "v1.2 파일 a.test.ts 수정",
+    );
+    expect(excerpt("옮김👩🏽‍💻다음", 3)).toBe("옮김👩🏽‍💻…");
+    expect(readingPreview("짧은 글")).toEqual({ lead: "짧은 글", more: false });
+    expect(readingPreview("한".repeat(1000)).more).toBe(true);
+    expect(excerpt("")).toBe("");
+  });
+
+  const task = step("t1");
+  const reviews = (["correctness", "intent"] as const).map((kind) => ({
+    id: kind,
+    taskId: "t1",
+    runId: null,
+    reviewerAgentSessionId: FLINT,
+    kind,
+    verdict: "pass" as const,
+    findings: kind + " 검사 세부 근거".repeat(100),
+    createdAt: at(31),
+  }));
+  const latestTest = { summary: "통과했다고 적은 보고", exitCode: null, createdAt: at(32) };
+  const row: TaskRow = {
+    ...task,
+    task: { ...task.task, title: "읽은 알림 숨기기" },
+    reviews,
+    latestTest,
+    mergeReasons: ["missing-person-approval"],
+  };
+  const request = {
+    ...merge,
+    note: "뒤에 놓일 긴 검토 내용".repeat(32),
+    lead: "ok" as const,
+    leadNote: "긴 허락 이유".repeat(80),
+  };
+  const view = room({ tasks: [row], mergeRequests: [request] });
+
+  it("uses a short task name for old walls of text, and keeps the original evidence available", () => {
+    expect(mergeHeadline(view, request)).toBe("합칠까요? 읽은 알림 숨기기");
+    expect(mergeHeadline(view, { ...request, note: "한 번만 알려요.\n\n검사 내용" })).toBe(
+      "합칠까요? 한 번만 알려요.",
+    );
+    const evidence = mergeSummary(view, request);
+    expect(evidence.statuses).toBe("정확성·의도 통과 · 총괄 허락");
+    expect(evidence.warnings).toEqual([]);
+    expect(evidence.testStatus).toBe("결과 미기재");
+    expect(evidence.reviews[0]?.findings).toBe(reviews[0]?.findings);
+    const now = roomNow(view, new Map());
+    expect(now.featured[0]?.state).toBe("합치기 대기");
+    expect(turnTitle(view, now.actions[0]!)).toBe("읽은 알림 숨기기");
+    expect(now.progress).toEqual([]);
+    expect(now.counts).toBe("1개 대기");
+  });
+
+  it("shows holds, failing tests, nonpass and stale reviews before opening details", () => {
+    const withIssues = room({
+      tasks: [
+        {
+          ...row,
+          latestTest: { ...latestTest, exitCode: 2 },
+          reviews: [
+            reviews[0]!,
+            { ...reviews[1]!, verdict: "needs-changes", findings: "두 번 표시돼요.\n\n근거" },
+          ],
+          mergeReasons: [
+            "stale-correctness-commit",
+            "intent-review-needs-changes",
+            "open-handoff-product-decision",
+            "other-room-first",
+            "lead-wait",
+          ],
+        },
+      ],
+    });
+    const evidence = mergeSummary(withIssues, {
+      ...request,
+      lead: "wait",
+      leadNote: "앞선 변경 대기\n\n상세",
+    });
+    expect(evidence.statuses).not.toContain("통과");
+    expect(evidence.warnings.join(" ")).toContain("두 번 표시돼요.");
+    expect(evidence.warnings.join(" ")).toContain("다시 검토");
+    expect(evidence.warnings.join(" ")).toContain("총괄 보류 · 앞선 변경 대기");
+    expect(evidence.warnings.join(" ")).toContain("먼저 답할 질문");
+    expect(evidence.warnings.join(" ")).toContain("다른 방이 먼저");
+    expect(evidence.warnings.join(" ")).toContain("시험 보고 실패");
+    expect(mergeSummary(room(), request).statuses).not.toContain("통과");
+    expect(roomNow(withIssues, new Map()).featured[0]?.state).toBe("재검토 필요");
+    expect(testResult({ exitCode: 0 })).toBe("통과");
+    const pending = room({ ...withIssues, mergeRequests: [request] });
+    expect(mergeHeadline(pending, request)).toBe("합치기 대기 · 읽은 알림 숨기기");
+    expect(roomTurns(pending, idle)).toMatchObject([{ paused: true }]);
+    expect(roomTurn(pending, idle)).toBeNull();
+    expect(roomNow(pending, new Map()).actions).toHaveLength(0);
+    const withLimit = room({
+      ...pending,
+      room: { ...pending.room, limitAsk: { by: BIRCH, why: "추가 작업자", at: at(55) } },
+    });
+    expect(roomTurn(withLimit, idle)).toMatchObject({ more: 0, turn: { kind: "limit" } });
+  });
+
+  it("separates recent activity, latest report to the person, their response and work that can start", () => {
+    const live = new Map(
+      [BIRCH, CABIN].map((id) => [
+        id,
+        { agentSessionId: id, turnStartedAt: at(41), activity: null },
+      ]),
+    );
+    const done = step("done");
+    const ready = step("ready", ["done"]);
+    const fixture = room({
+      talk: [
+        talk(BIRCH, ["person"], "첫 보고", 39),
+        talk(BIRCH, ["person"], "새 보고", 40),
+        talk(null, [BIRCH], "아침 여덟 시", 41),
+        talk(FLINT, [BIRCH], "작업자끼리만", 42),
+      ],
+      tasks: [
+        { ...row, latestTest: { ...latestTest, exitCode: 1 } },
+        {
+          ...done,
+          task: { ...done.task, status: "done" },
+          latestTest: { ...latestTest, exitCode: 0, createdAt: at(33) },
+        },
+        { ...ready, task: { ...ready.task, status: "ready" } },
+      ],
+    });
+    const brief = roomNow(fixture, live);
+    expect(brief.active.map((a) => a.agent.id)).toEqual([BIRCH]);
+    expect(brief.actions).toEqual([]);
+    expect(brief.person?.text).toBe("아침 여덟 시");
+    expect(brief.report?.text).toBe("새 보고");
+    expect(brief.featured.map((r) => r.state)).toEqual(["작업 중", "완료", "시작 가능"]);
+    expect(brief.recentTest?.test.exitCode).toBe(0);
+    expect(brief.failed.map((item) => item.task.id)).toEqual(["t1"]);
+    expect(roomNow(room(), live).featured).toEqual([]);
+    for (const closed of [
+      { ...fixture, room: { ...fixture.room, stoppedAt: at(51) } },
+      { ...fixture, completedAt: at(52) },
+    ]) {
+      const ended = roomNow(closed, live);
+      expect(ended.active).toHaveLength(0);
+      expect(ended.actions).toHaveLength(0);
+      expect(ended.rows.some((r) => r.phase === "running" || r.phase === "ready")).toBe(false);
+    }
   });
 });

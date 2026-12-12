@@ -29,6 +29,7 @@ type View =
       readonly kind: "room";
       readonly roomId: string;
       readonly tab: WorkTab | null;
+      readonly targetId: string | null;
       readonly at: number;
     }
   | { readonly kind: "project"; readonly projectId: string };
@@ -156,8 +157,8 @@ export default function StreamApp(props: StreamAppProps): React.JSX.Element {
     if (projectId !== undefined) setNewRoomProject(projectId);
     setView({ kind: "stream" });
   }, []);
-  const openRoom = useCallback((roomId: string, tab?: WorkTab) => {
-    setView({ kind: "room", roomId, tab: tab ?? null, at: Date.now() });
+  const openRoom = useCallback((roomId: string, tab?: WorkTab, targetId?: string) => {
+    setView({ kind: "room", roomId, tab: tab ?? null, targetId: targetId ?? null, at: Date.now() });
   }, []);
   const openProject = useCallback((projectId: string) => {
     setView({ kind: "project", projectId });
@@ -280,7 +281,12 @@ export default function StreamApp(props: StreamAppProps): React.JSX.Element {
               </main>
             )}
             {view.kind === "room" && (
-              <RoomScreen key={`${view.roomId}:${view.at}`} roomId={view.roomId} tab={view.tab} />
+              <RoomScreen
+                key={`${view.roomId}:${view.at}`}
+                roomId={view.roomId}
+                tab={view.tab}
+                targetId={view.targetId}
+              />
             )}
             {view.kind === "project" && (
               <PlaceScreen key={view.projectId} projectId={view.projectId} />
