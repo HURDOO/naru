@@ -207,6 +207,7 @@ describe("Agent workspace tools (AP-D004 L5/L6, AP-D016)", () => {
     approve(a.request.id);
     person(a.request.id);
     expect(() => approve(b.request.id)).toThrow(/another room/i);
+    expect(() => person(b.request.id)).toThrow(/another room/i);
     expect(core.mergeGate(HUMAN, b.taskId).reasons).toContain("other-room-first");
     approve(c.request.id);
     const latest = a.commit("additional change");

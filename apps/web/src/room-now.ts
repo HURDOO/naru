@@ -1,7 +1,7 @@
-import type { RoomView } from "@naru/contracts/naru-agent/v1/room";
+import { ROOM_LIMITS, type RoomView } from "@naru/contracts/naru-agent/v1/room";
 import type { AgentWorking } from "./api";
 import { liveActivity } from "./next-model";
-import { excerpt, mergeSubject } from "./reading-model";
+import { excerpt, mergeDecision, mergeSubject } from "./reading-model";
 import { blockedTasks, returnEvents } from "./return-model";
 import { lastPersonAct, roomTurns, type Turn } from "./stream-model";
 
@@ -19,8 +19,6 @@ export function actionLabel(turn: Turn): string {
       return "합치기";
     case "limit":
       return "인원";
-    case "exchanges":
-      return "대화";
     case "report":
       return "보고";
   }
@@ -34,8 +32,6 @@ export function turnTitle(view: RoomView, item: Turn): string {
       return mergeSubject(view, item.merge) || "변경을 합칠까요?";
     case "limit":
       return "작업자 한 명 더 부를까요?";
-    case "exchanges":
-      return "대화를 이어 갈 말이 필요해요.";
     case "report":
       return excerpt(item.talk.text);
   }
@@ -51,6 +47,8 @@ const states = {
   blocked: "막힘",
   stale: "재검토 필요",
   order: "순서 대기",
+  leadHold: "총괄 보류",
+  checking: "총괄 확인 중",
   merge: "합치기 대기",
   held: "내가 보류",
   review: "검토",
@@ -74,11 +72,15 @@ function taskState(
   if (waiting.has(task.id)) return "answer";
   if (task.status === "blocked") return "blocked";
   if (mergeReasons?.some((reason) => reason.startsWith("stale-"))) return "stale";
-  if (mergeReasons?.includes("lead-wait") || mergeReasons?.includes("other-room-first"))
-    return "order";
   const merge = view.mergeRequests.find((m) => m.status === "open" && m.taskId === task.id);
   if (merge?.person === "declined") return "held";
-  if (merge) return "merge";
+  if (merge) {
+    const { lead } = mergeDecision(view, merge);
+    if (lead === "held") return "leadHold";
+    if (lead === "checking") return "checking";
+    if (lead === "queued") return "order";
+    return "merge";
+  }
   if (task.status === "review") return "review";
   if (
     task.dependsOn.some(
@@ -128,7 +130,9 @@ export function roomNow(view: RoomView, working: ReadonlyMap<string, AgentWorkin
     .sort((a, b) => b.at.localeCompare(a.at));
   const important = rows.filter((r) => r.problem);
   const current = rows.filter((r) =>
-    ["running", "review", "order", "merge", "held", "idle"].includes(r.phase),
+    ["running", "review", "order", "leadHold", "checking", "merge", "held", "idle"].includes(
+      r.phase,
+    ),
   );
   const done = rows.filter((r) => r.phase === "done");
   const ready = rows.find((r) => r.phase === "ready");
@@ -148,6 +152,8 @@ export function roomNow(view: RoomView, working: ReadonlyMap<string, AgentWorkin
       r.phase === "answer" ||
       r.phase === "merge" ||
       r.phase === "order" ||
+      r.phase === "leadHold" ||
+      r.phase === "checking" ||
       r.phase === "dependency",
   ).length;
   const counts = [
@@ -168,6 +174,7 @@ export function roomNow(view: RoomView, working: ReadonlyMap<string, AgentWorkin
   );
   return {
     actions,
+    atExchangeLimit: !closed && view.exchanges >= ROOM_LIMITS.exchanges,
     active,
     rows,
     important,

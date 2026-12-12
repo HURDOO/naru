@@ -2,6 +2,7 @@
  * AP-T39. After NARU_APP_BASE_PATH=/ pnpm build, run with Node 24:
  * node --import tsx tests/spikes/agent-platform/acceptance-return.ts
  * Use --now for the AP-T40 room summary, document, changes and detailed evidence.
+ * Use --holds for a lead hold alongside an exhausted agent message allowance.
  * Disposable Host, server, browser profile and Git repository. No real model or public listener.
  */
 import { execFileSync } from "node:child_process";
@@ -13,7 +14,8 @@ import { startNaruStack } from "./naru-stack.js";
 const out = join(process.cwd(), ".local", "validation");
 mkdirSync(out, { recursive: true });
 const recovery = process.argv.includes("--recovery");
-const now = process.argv.includes("--now");
+const holds = process.argv.includes("--holds");
+const now = holds || process.argv.includes("--now");
 const stack = await startNaruStack({
   stallMinutes: recovery ? 1 : 10,
   sdkSource:
@@ -115,8 +117,9 @@ try {
   await byName("연결하기").click();
   await expect(page.locator(".d-return")).toContainText("기다리는 요청 없음", { timeout: 15000 });
   if (now) {
-    const { checkNow } = await import("./acceptance-now.js");
-    await checkNow({ page, open, project, fit, screenshot });
+    const { checkNow, checkHolds } = await import("./acceptance-now.js");
+    if (holds) await checkHolds({ page, open, project, fit, screenshot }, home);
+    else await checkNow({ page, open, project, fit, screenshot });
     expect(errors).toEqual([]);
   } else await checkReturn();
 } catch (error) {

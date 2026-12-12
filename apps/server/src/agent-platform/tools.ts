@@ -1217,7 +1217,8 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
       "is for in `to`: `person`, `all` (everyone in the room) or agents by name word. Words wake " +
       "only whom they are for, and everyone in the room sees them, the person too. Write to the " +
       "person as in a direct conversation, in their language: first paragraph the point. Words " +
-      "between agents stop after a limit until the person speaks; then tell the person.",
+      "between agents have a limit. Continue independent work and report concrete blockers. " +
+      "Do not ask for a message to reset the limit.",
     z.strictObject({
       room_id: Id.optional().describe("The room (its job id). Leave out for your project's place."),
       to: z
@@ -1330,9 +1331,9 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
     "request_merge",
     "Ask to merge your room's task once it is done, reviewed and committed in its worktree. " +
       "Report the outcome and checks briefly in room chat first. " +
-      "Naru keeps the branch's commit now. The person approves on their stream, your project's " +
-      "orchestrator gives its OK, and you wake for each answer; then call merge_task. A new " +
-      "commit needs a new ask.",
+      "Naru keeps the current commit and asks the person after the orchestrator's OK. " +
+      "Do not ask in chat or repeat a held request. After both approvals call merge_task. " +
+      "A new commit needs a new ask.",
     z.strictObject({
       task_id: Id,
       note: Text(NARU_AGENT_LIMITS.listItemCharacters).describe(
@@ -1349,7 +1350,8 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
     "answer_merge",
     "As the project orchestrator, answer a room's merge ask: look at what other rooms change and " +
       "run now (get_changes, list_tasks), then say OK, or say to wait and why (the order, an " +
-      "overlap, a shared resource). Several asks at once: answer in the order to merge.",
+      "overlap, a shared resource). Release a hold by answering that same request when clear. " +
+      "Several asks at once: answer in the order to merge.",
     z.strictObject({
       request_id: Id,
       ok: z.boolean(),

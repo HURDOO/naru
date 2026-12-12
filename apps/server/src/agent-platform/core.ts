@@ -5562,8 +5562,9 @@ export class AgentPlatformCore {
         ) {
           throw new AgentPlatformError(
             "AGENT_INVALID_STATE",
-            `Agents said ${ROOM_LIMITS.exchanges} things to each other here since the person last ` +
-              "spoke, the room's limit. Tell the person where it stands (to: person) and wait.",
+            `Limit of ${ROOM_LIMITS.exchanges} agent messages reached. Stop sending to agents. ` +
+              "Continue independent work. Report only a real blocker or result to the person. " +
+              "Do not ask them to send a message just to reset the limit.",
           );
         }
         if (agent === null && room.stoppedAt !== null) {
@@ -5868,11 +5869,15 @@ export class AgentPlatformCore {
           throw new AgentPlatformError("AGENT_INVALID_STATE", "This merge ask is no longer open.");
         }
         const problems = this.mergeGate(context.actor, current.taskId).reasons;
-        if (
-          input.approve &&
-          problems.includes("other-room-first") &&
-          (input.as === "lead" || current.lead === "ok")
-        ) {
+        // The person may stand in for a missing answer, never overwrite a lead's explicit hold.
+        // Reject clicks from a card rendered before the hold arrived, including a proxy OK.
+        if (input.approve && current.lead === "wait" && agent === null) {
+          throw new AgentPlatformError(
+            "AGENT_INVALID_STATE",
+            "총괄이 합치기를 보류했어요. 보류가 풀리면 승인할 수 있어요.",
+          );
+        }
+        if (input.approve && problems.includes("other-room-first")) {
           throw new AgentPlatformError(
             "AGENT_INVALID_STATE",
             "Another room has permission to merge the same files first. Recheck the order after it finishes.",

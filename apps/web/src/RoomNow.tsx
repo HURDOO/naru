@@ -130,6 +130,15 @@ export function RoomNow({
           <p className="d-warning">실패·막힘·재검토 {now.important.length}건</p>
         )}
         {now.progress.map(line)}
+        {now.atExchangeLimit && (
+          <ReadMore label="한도 안내" before={<small>작업자 간 메시지 한도 도달</small>}>
+            <p>
+              반복 대화를 막으려고 작업자 간 메시지를 {view.exchanges}개로 제한했어요. 작업과 보고는
+              계속할 수 있어요.
+            </p>
+            <p>방에 글을 쓰면 한도가 초기화돼요. 새 지시로 기록돼서 재검토가 필요해요.</p>
+          </ReadMore>
+        )}
         {failed && (
           <p className="d-warning">
             시험 실패 · {excerpt(failed.task.title, 32)}

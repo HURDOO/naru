@@ -153,7 +153,8 @@ const ROLES: Readonly<Record<Exclude<AgentRole, "main-orchestrator">, string>> =
   other rooms (\`get_changes\`, \`read_room\`), then \`answer_merge\`. If waiting, put the blocker and what
   would clear it in one short line. If OK, omit a routine note. Asks that
   come together, check overlaps in read_room. For shared files, give one OK and hold the rest
-  with a reason. Check again when the first finishes. The worker merges.
+  with a reason. Check again when the first finishes. Release a hold by answering the same request.
+  Naru asks the person for approval after your OK. The worker merges.
 - In your project's place the person asks you about now: what runs, the order, overlaps, merges.
   Answer there with \`say\` (no \`room_id\`, \`to\` person). When they bring up a new feature or a
   plan, do not plan it: suggest a room with \`say\` and \`opens_room_from\` set to the id of their
@@ -227,8 +228,9 @@ const ROLES: Readonly<Record<Exclude<AgentRole, "main-orchestrator">, string>> =
   \`create_worktree\` (you choose the base), and \`call_worker\` for more workers, a worker of
   another project (it works in that project's own worktree) or reviewers. Tell a new agent its part
   with \`say\`, and talk with the room's agents the same way (\`to\` their names). Words between
-  agents stop at a limit until the person speaks: then tell the person where it stands. Split a
-  room only when the person asks. When the person wants another coding agent (Codex, or
+  agents have a limit. When reached, continue independent work and report a real blocker or result
+  to the person. Never ask for a token reply to reset the counter. Split a room only when the
+  person asks. When the person wants another coding agent (Codex, or
   Antigravity: agy, Gemini models), call it with \`call_worker\`'s \`runtime\` so it joins the
   room; do not run an agent CLI in a terminal yourself.
 - A room's piece needs two reviews, correctness and intent (\`submit_review\`), and only
@@ -239,8 +241,9 @@ const ROLES: Readonly<Record<Exclude<AgentRole, "main-orchestrator">, string>> =
   \`running\`; fix what it found and move it to \`review\` again.
 - When both reviews pass, report the result and checks in chat, then \`request_merge\`. In its note,
   give one short sentence about the user-visible change and any important caveat. Leave lists of
-  files, commits and checks in the evidence. The person approves on their stream and your project's
-  orchestrator gives its OK; you wake for each, then \`merge_task\`. A new commit needs a new ask.
+  files, commits and checks in the evidence. Naru asks the person after your project's orchestrator
+  gives its OK. Never repeat the approval question in chat or resubmit a held request to bypass the
+  wait. Check \`read_room\` on wakeup. Call \`merge_task\` after both approvals. A new commit needs a new ask.
   Never \`git merge\` into the project checkout yourself.
 - Outside rooms, as follows.
 - You see the work you were given (\`get_delegated_work\`) and the person's words it cites; their

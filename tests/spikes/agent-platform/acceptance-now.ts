@@ -254,3 +254,126 @@ export async function checkNow({
   expect(count.answer).toBe(1);
   console.log("PASS empty files, missing document and retry after simulated read errors");
 }
+
+/** --holds exercises real socket answers from the lead. The person does not speak in the room until the last step. */
+export async function checkHolds(
+  { page, open, project, fit, screenshot }: Parameters<typeof checkNow>[0],
+  home: () => Promise<void>,
+) {
+  const brief = page.locator(".d-brief");
+  const status = page.getByRole("group", { name: "합치기 상태" });
+  const choice = page.locator(".d-card").filter({ hasText: "밤에 쌓인 알림을" });
+  const decision = page.locator(".d-card").filter({ hasText: "합칠까요?" });
+  const trigger = page.locator(".d-brief-trigger");
+  const input = page.locator(".d-place .d-say-box textarea");
+  const answers: string[] = [];
+  page.on("request", (req) => {
+    const path = new URL(req.url()).pathname;
+    if (path.endsWith("/answer") || path.endsWith("/resolve") || /\/rooms\/[^/]+\/say$/u.test(path))
+      answers.push(req.method());
+  });
+  const noPrompt = async () => {
+    await expect(page.getByRole("button", { name: /합쳐도 돼요|총괄 대신 허락/ })).toHaveCount(0);
+    await expect(page.getByText(/합칠까요\?|한마디 하면|대화하고 멈췄어요/u)).toHaveCount(0);
+    await expect(page.getByRole("group", { name: "합치기 요청" })).toHaveCount(0);
+  };
+  const tellLead = async (text: string) => {
+    await project();
+    await expect(page.locator(".d-place .d-talk")).toContainText(
+      "알림 작업 순서를 확인하고 있어요.",
+      { timeout: 20000 },
+    );
+    await input.fill(text);
+    await input.press("Enter");
+    await expect(page.locator(".d-place .d-bub").filter({ hasText: text })).toBeVisible();
+    await home();
+  };
+  await open("알림 중복을 없애고, 합칠 순서도 확인해 줘.");
+  await choice.locator(".d-ch-title").click({ timeout: 30000 });
+  await expect(status).toContainText("총괄 확인 중", { timeout: 30000 });
+  await expect(brief).toContainText("작업자 간 메시지 한도 도달");
+  await expect(brief).toContainText("중복 알림 검사를 마쳤어요.");
+  await expect(brief).toContainText("내 차례 1건");
+  await noPrompt();
+  const fallback = status.getByRole("button", { name: "총괄 응답이 없을 때" });
+  await fallback.focus();
+  await page.keyboard.press("Enter");
+  await expect(status.getByRole("button", { name: "총괄 대신 허락" })).toBeEnabled();
+  await page.keyboard.press("Space");
+  await noPrompt();
+  console.log("PASS lead pending and worker message quota never produce a merge or reset prompt");
+  await tellLead("겹치는 작업을 확인해 줘.");
+  await choice.locator(".d-ch-title").click();
+  await expect(status).toContainText("총괄 보류 · 설정 화면을 먼저 반영해야 해요.", {
+    timeout: 20000,
+  });
+  await expect(fallback).toHaveCount(0);
+  await expect(brief).toContainText("총괄 보류");
+  await expect(page.locator(".d-stream-head")).toContainText("내 차례 1");
+  await noPrompt();
+  await status.getByRole("button", { name: "근거 보기" }).click();
+  await expect(status.locator(".d-merge-detail")).toContainText("총괄 의견");
+  await status.getByRole("button", { name: "접기", exact: true }).click();
+  await status.scrollIntoViewIfNeeded();
+  await screenshot("held-1440");
+  for (const [w, h] of [
+    [768, 960],
+    [360, 780],
+    [360, 530],
+  ] as const) {
+    await fit(w, h);
+    await status.scrollIntoViewIfNeeded();
+    await expect(status).toContainText("총괄 보류");
+    await noPrompt();
+    if (h === 780) await screenshot("held-room-360");
+    await trigger.click();
+    await expect(brief).toContainText("내 차례 1건");
+    await expect(brief.getByRole("button", { name: /합치기/ })).toHaveCount(0);
+    await expect(brief).toContainText("총괄 보류");
+    const about = brief.getByRole("button", { name: "한도 안내" });
+    await about.focus();
+    await expect(about).toBeFocused();
+    if (h === 780) await screenshot("held-now-360");
+    await page.keyboard.press("Enter");
+    await expect(brief).toContainText("12개");
+    await expect(brief).toContainText("새 지시");
+    await fit(w, h);
+    if (h === 780) await screenshot("held-limit-360");
+    await page.keyboard.press("Space");
+    await expect(about).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+  }
+  await page.getByRole("button", { name: "줄기로", exact: true }).click();
+  await expect(page.locator(".d-return-count")).toHaveText("내 차례 1건");
+  await expect(page.locator(".d-history")).toContainText("총괄 보류");
+  await expect(page.locator(".d-history")).not.toContainText("검토 요청");
+  await expect(page.locator(".d-card")).toHaveCount(1);
+  await noPrompt();
+  await fit(360, 780);
+  await screenshot("held-stream-360");
+  console.log(
+    "PASS held merge off stream, no override, independent question preserved across viewports",
+  );
+  await fit(1440, 940);
+  await tellLead("선행 작업이 끝났어. 다시 확인해 줘.");
+  await expect(decision).toHaveCount(1, { timeout: 20000 });
+  await expect(decision.getByRole("button", { name: "합쳐도 돼요" })).toBeEnabled();
+  await expect(page.locator(".d-return-count")).toHaveText("내 차례 2건");
+  await decision.locator(".d-ch-title").click();
+  await expect(brief).toContainText("내 차례 2건");
+  await expect(brief).toContainText("작업자 간 메시지 한도 도달");
+  expect(answers).toEqual([]);
+  const composer = page.locator(".d-room .d-say-box textarea");
+  await composer.fill("알림은 평일에만 모아서 보내 줘.");
+  await composer.press("Enter");
+  await expect(brief).toContainText("재검토 필요");
+  await expect(brief).not.toContainText("작업자 간 메시지 한도 도달");
+  await expect(
+    page.locator(".d-merge").getByRole("button", { name: "합쳐도 돼요" }),
+  ).toBeDisabled();
+  expect(answers).toEqual(["POST"]);
+  console.log(
+    "PASS one decision on release, no auto answers, fresh instruction resets quota and invalidates prior reviews",
+  );
+}

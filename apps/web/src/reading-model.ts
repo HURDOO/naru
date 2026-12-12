@@ -39,31 +39,49 @@ export function testResult(test: { readonly exitCode: number | null }): string {
 }
 
 export function mergeSubject(view: RoomView, merge: MergeRequest): string {
-  const note = oneLine(merge.note);
   const title = view.tasks.find(({ task }) => task.id === merge.taskId)?.task.title;
+  if (mergeDecision(view, merge).lead !== "ready") return excerpt(title?.trim() || "작업 변경", 64);
+  const note = oneLine(merge.note);
   // Older notes can be an entire report in one paragraph. Use the task's own name in that case.
   const what = note && note.length <= 64 ? note : excerpt(title?.trim() || merge.note, 64);
   return what;
 }
 
-export function mergePaused(view: RoomView, request: MergeRequest, asLead = false) {
-  return (
-    view.tasks
-      .find((row) => row.task.id === request.taskId)
-      ?.mergeReasons?.some(
-        (reason) =>
-          reason.startsWith("stale-") ||
-          reason.includes("-review") ||
-          reason.startsWith("open-handoff-") ||
-          reason === "room-closed" ||
-          (reason === "other-room-first" && (asLead || request.lead === "ok")),
-      ) ?? false
-  );
+/** A worker's proposal is for the lead first. Only an unanswered lead can be stood in for. */
+export function mergeDecision(view: RoomView, request: MergeRequest) {
+  const reasons = view.tasks.find(({ task }) => task.id === request.taskId)?.mergeReasons ?? [];
+  const lead =
+    request.lead === "wait" || reasons.includes("lead-wait")
+      ? "held"
+      : reasons.includes("other-room-first") || request.overlaps?.some((m) => m.lead === "ok")
+        ? "queued"
+        : request.lead !== "ok" || reasons.includes("missing-lead-ok")
+          ? "checking"
+          : "ready";
+  const blocked =
+    view.completedAt !== null ||
+    view.room.stoppedAt !== null ||
+    request.status !== "open" ||
+    request.person === "declined" ||
+    reasons.some(
+      (reason) =>
+        reason.startsWith("stale-") ||
+        reason.includes("-review") ||
+        reason.startsWith("open-handoff-") ||
+        reason === "room-closed",
+    );
+  const forPerson = request.status === "open" && request.person === null && lead === "ready";
+  return {
+    lead,
+    forPerson,
+    canApprove: forPerson && !blocked,
+    canStandIn: request.lead === null && lead === "checking" && !blocked,
+  };
 }
 
 export function mergeHeadline(view: RoomView, merge: MergeRequest): string {
   const what = mergeSubject(view, merge);
-  if (mergePaused(view, merge)) return what ? "합치기 대기 · " + what : "합치기 대기";
+  if (!mergeDecision(view, merge).canApprove) return what ? "합치기 대기 · " + what : "합치기 대기";
   return what ? "합칠까요? " + what : "합칠까요?";
 }
 
@@ -89,8 +107,7 @@ export function mergeSummary(view: RoomView, merge: MergeRequest) {
   });
   const pending = reviews.filter((r) => r.status !== "통과");
   const stale = reasons.some((r) => r.startsWith("stale-"));
-  const lead =
-    merge.lead === "ok" ? "총괄 허락" : merge.lead === "wait" ? "총괄 보류" : "총괄 확인 중";
+  const { lead } = mergeDecision(view, merge);
   const person =
     merge.person === "approved" ? "내 승인 완료" : merge.person === "declined" ? "내가 보류" : null;
   const test = row?.latestTest;
@@ -109,11 +126,11 @@ export function mergeSummary(view: RoomView, merge: MergeRequest) {
   }
   if (testStatus === "실패")
     warnings.push("최근 시험 보고 실패" + (test?.summary ? " · " + excerpt(test.summary, 56) : ""));
-  if (merge.lead === "wait")
-    warnings.push(lead + (merge.leadNote ? " · " + excerpt(merge.leadNote, 56) : ""));
+  if (lead === "held")
+    warnings.push("총괄 보류" + (merge.leadNote ? " · " + excerpt(merge.leadNote, 56) : ""));
   const statuses = [
     !pending.length && !stale ? "정확성·의도 통과" : null,
-    merge.lead === "wait" ? null : lead,
+    lead === "ready" ? "총괄 허락" : lead === "checking" ? "총괄 확인 중" : null,
     person,
   ]
     .filter(Boolean)

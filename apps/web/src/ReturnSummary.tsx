@@ -20,6 +20,9 @@ const badge: Record<ReturnEvent["kind"], string> = {
   read: "답변 확인",
   done: "완료",
   review: "검토 요청",
+  "lead-hold": "총괄 보류",
+  "lead-check": "총괄 확인 중",
+  "merge-order": "순서 대기",
   resumed: "진행 재개",
   preview: "자동 복구",
   check: "확인 필요",
@@ -298,9 +301,11 @@ export function DecisionGuard({
 export function MergeEvidence({
   view,
   merge,
+  onChanges,
 }: {
   readonly view: RoomView;
   readonly merge: MergeRequest;
+  readonly onChanges?: (() => void) | null;
 }): React.JSX.Element {
   const stream = useStream();
   const { row, reviews, warnings, statuses, testStatus } = mergeSummary(view, merge);
@@ -347,7 +352,16 @@ export function MergeEvidence({
       )}
       <ReadMore
         label="근거 보기"
-        before={statuses && <span className="d-merge-status">{statuses}</span>}
+        before={
+          <>
+            {statuses && <span className="d-merge-status">{statuses}</span>}
+            {onChanges && (
+              <button type="button" className="d-link" onClick={onChanges}>
+                변경 보기
+              </button>
+            )}
+          </>
+        }
       >
         <div className="d-merge-detail">
           <p>

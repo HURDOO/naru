@@ -5,7 +5,6 @@ import type {
   HandoffAttachment,
 } from "@naru/contracts/naru-agent/v1";
 import {
-  ROOM_LIMITS,
   TALK_ALL,
   TALK_PERSON,
   type MergeRequest,
@@ -14,7 +13,7 @@ import {
 } from "@naru/contracts/naru-agent/v1/room";
 import type { AgentWorking } from "./api";
 import { liveActivity } from "./next-model";
-import { requestPreview, mergePaused } from "./reading-model";
+import { requestPreview, mergeDecision } from "./reading-model";
 
 /** "13:54", or "방금" within a minute. */
 export function clock(at: string): string {
@@ -90,7 +89,6 @@ export type Turn =
   | { readonly kind: "request"; readonly at: string; readonly handoff: Handoff }
   | { readonly kind: "merge"; readonly at: string; readonly merge: MergeRequest }
   | { readonly kind: "limit"; readonly at: string; readonly by: string; readonly why: string }
-  | { readonly kind: "exchanges"; readonly at: string; readonly talk: Talk | null }
   | { readonly kind: "report"; readonly at: string; readonly talk: Talk };
 
 export interface RoomTurn {
@@ -211,7 +209,7 @@ export function lastPersonAct(view: RoomView): PersonAct | null {
 
 /**
  * Whether a room is the person's turn (AP-D092): an open request, a merge waiting for them, a
- * worker's ask past the limit, agents stopped at their limit of words, or every agent resting
+ * worker's ask past the staffing limit, or every agent resting
  * after words to the person newer than the person's last.
  */
 export function roomTurn(
@@ -239,10 +237,11 @@ export function roomTurns(
     });
   }
   for (const merge of view.mergeRequests) {
-    if (merge.status !== "open" || merge.person !== null) continue;
+    const decision = mergeDecision(view, merge);
+    if (!decision.forPerson) continue;
     turns.push({
       turn: { kind: "merge", at: merge.createdAt, merge },
-      paused: mergePaused(view, merge),
+      paused: !decision.canApprove,
       speaker: merge.requestedBy === TALK_PERSON ? null : merge.requestedBy,
       here: true,
     });
@@ -257,14 +256,6 @@ export function roomTurns(
   }
   const { toPerson } = lastWords(view);
   const person = lastPersonAct(view);
-  if (view.exchanges >= ROOM_LIMITS.exchanges) {
-    const last = [...view.talk].reverse().find((talk) => talk.kind === "say") ?? null;
-    turns.push({
-      turn: { kind: "exchanges", at: last?.createdAt ?? view.room.createdAt, talk: last },
-      speaker: null,
-      here: true,
-    });
-  }
   const agents = view.agents.filter(
     (agent) => agent.role !== "project-orchestrator" && agent.role !== "main-orchestrator",
   );

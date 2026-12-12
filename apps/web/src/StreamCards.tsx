@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentSession, Handoff } from "@naru/contracts/naru-agent/v1";
-import { ROOM_LIMITS, type RoomView } from "@naru/contracts/naru-agent/v1/room";
+import type { RoomView } from "@naru/contracts/naru-agent/v1/room";
 import { ApprovalAsk } from "./NextAsks";
 import { ReturnSummary, DecisionContext, DecisionGuard, MergeEvidence } from "./ReturnSummary";
 import { cardKey, decisionKey } from "./return-model";
@@ -11,7 +11,7 @@ import type { InboxItem } from "./agent-model";
 import type { HandoffDrafts } from "./api";
 import { useDraft } from "./draft-storage";
 import { seenDraftFor, useHandoffDrafts } from "./handoff-drafts";
-import { mergePaused, excerpt, mergeHeadline, requestPreview } from "./reading-model";
+import { excerpt, mergeHeadline, requestPreview } from "./reading-model";
 import { ShortText } from "./Reading";
 import { openAddressInTab, opensThroughEntrance } from "./preview-open";
 import { RequestDetails } from "./RequestDetails";
@@ -435,9 +435,6 @@ export function StreamCard({
       {turn.turn.kind === "limit" && turn.turn.why.trim() && (
         <ShortText text={turn.turn.why} label="이유 전체 보기" />
       )}
-      {turn.turn.kind === "exchanges" && turn.turn.talk && (
-        <ShortText text={turn.turn.talk.text} label="마지막 말 전체 보기" markdown />
-      )}
       {handoff !== null && <DecisionContext view={view} handoff={handoff} drafts={versions} />}
       {turn.turn.kind === "merge" && <MergeEvidence view={view} merge={turn.turn.merge} />}
       {drafts.length > 0 && (
@@ -524,8 +521,6 @@ function cardState(turn: RoomTurn): string | null {
       return null;
     case "limit":
       return null;
-    case "exchanges":
-      return null;
     case "report":
       return null;
   }
@@ -540,8 +535,6 @@ function cardText(view: RoomView, turn: RoomTurn): string {
       return mergeHeadline(view, item.merge);
     case "limit":
       return "작업자 한 명 더 부를까요?";
-    case "exchanges":
-      return `작업자끼리 ${ROOM_LIMITS.exchanges}번 대화하고 멈췄어요. 한마디 하면 이어 가요.`;
     case "report":
       return excerpt(item.talk.text);
   }
@@ -829,11 +822,10 @@ function CardActions({
     }
     case "merge": {
       const merge = item.merge;
-      const paused = mergePaused(view, merge);
       chips.push(
         <button
           key="yes"
-          disabled={paused || stream.takingControl}
+          disabled={turn.paused || stream.takingControl}
           className="d-chip"
           data-variant="primary"
           type="button"
@@ -862,21 +854,6 @@ function CardActions({
           변경 보기
         </button>,
       );
-      if (merge.lead === null && mode === "page") {
-        chips.push(
-          <button
-            key="lead"
-            disabled={mergePaused(view, merge, true) || stream.takingControl}
-            className="d-chip"
-            type="button"
-            onClick={() =>
-              run("총괄 대신 허락했어요", () => app.api.answerMerge(merge.id, "lead", true))
-            }
-          >
-            총괄 대신 허락
-          </button>,
-        );
-      }
       if (turn.speaker !== null)
         reply = (words) => app.api.sayInRoom(view.room.id, [turn.speaker!], words);
       break;
@@ -909,9 +886,6 @@ function CardActions({
       );
       reply = (words) => app.api.sayInRoom(view.room.id, [item.by], words);
       break;
-    case "exchanges":
-      reply = (words) => app.api.sayInRoom(view.room.id, ["all"], words);
-      break;
     case "report":
       if (turn.speaker !== null)
         reply = (words) => app.api.sayInRoom(view.room.id, [turn.speaker!], words);
@@ -927,7 +901,7 @@ function CardActions({
       );
       break;
   }
-  const to = item.kind === "exchanges" ? "모두" : speakerName;
+  const to = speakerName;
   const placeholder =
     item.kind === "request" && item.handoff.payload.options.length
       ? "선택에 덧붙일 말 · 직접 답하기"

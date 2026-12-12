@@ -2,7 +2,7 @@ import type { Handoff, StallCause } from "@naru/contracts/naru-agent/v1";
 import type { RoomView } from "@naru/contracts/naru-agent/v1/room";
 import type { WorkPreviewView } from "./api";
 import type { RoomTurn } from "./stream-model";
-import { excerpt, testResult } from "./reading-model";
+import { excerpt, mergeDecision, testResult } from "./reading-model";
 
 export const causeText: Record<StallCause, string> = {
   "orchestrator-down": "총괄 연결이 끊겼어요",
@@ -57,6 +57,9 @@ export interface ReturnEvent {
     | "read"
     | "done"
     | "review"
+    | "lead-hold"
+    | "lead-check"
+    | "merge-order"
     | "resumed"
     | "preview"
     | "check"
@@ -103,6 +106,28 @@ export function returnEvents(
           at: latestTest.createdAt,
           kind: "test",
         });
+      }
+      if (task.status === "review") {
+        // The task can stay in review while the lead decides. A ready proposal has its own card.
+        const merge = view.mergeRequests.find((m) => m.taskId === task.id && m.status === "open");
+        if (merge) {
+          const { lead } = mergeDecision(view, merge);
+          if (
+            lead !== "ready" &&
+            merge.person !== "declined" &&
+            !view.completedAt &&
+            !view.room.stoppedAt
+          )
+            events.push({
+              id: "order-" + merge.id,
+              roomId,
+              title: task.title,
+              at: merge.leadAt ?? merge.createdAt,
+              kind:
+                lead === "held" ? "lead-hold" : lead === "queued" ? "merge-order" : "lead-check",
+            });
+          continue;
+        }
       }
       if (task.status === "done" || task.status === "review") {
         events.push({

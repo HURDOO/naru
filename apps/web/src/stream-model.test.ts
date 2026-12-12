@@ -2,6 +2,7 @@ import {
   excerpt,
   readingPreview,
   requestPreview,
+  mergeDecision,
   mergeHeadline,
   mergeSummary,
   testResult,
@@ -196,8 +197,10 @@ describe("the stream (AP-D092)", () => {
     expect(handTag(rollback)).toBe("사람 손");
   });
 
-  it("asks the person about a merge, more workers and agents stopped at their limit", () => {
-    expect(roomTurn(room({ mergeRequests: [merge] }), idle)!.turn.kind).toBe("merge");
+  it("asks the person after the lead's OK and separately for an extra worker", () => {
+    expect(roomTurn(room({ mergeRequests: [merge] }), idle)).toBeNull();
+    const allowed = { ...merge, lead: "ok" as const };
+    expect(roomTurn(room({ mergeRequests: [allowed] }), idle)!.turn.kind).toBe("merge");
     expect(roomTurn(room({ mergeRequests: [{ ...merge, person: "approved" }] }), idle)).toBeNull();
     const limit = roomTurn(
       room({ room: { ...room().room, limitAsk: { by: BIRCH, why: "PDF", at: at(51) } } }),
@@ -205,9 +208,30 @@ describe("the stream (AP-D092)", () => {
     )!;
     expect(limit.turn.kind).toBe("limit");
     expect(limit.speaker).toBe(BIRCH);
-    expect(roomTurn(room({ exchanges: ROOM_LIMITS.exchanges }), idle)!.turn.kind).toBe("exchanges");
     // A stopped or completed room is nobody's turn.
-    expect(roomTurn(room({ mergeRequests: [merge], completedAt: at(59) }), idle)).toBeNull();
+    expect(roomTurn(room({ mergeRequests: [allowed], completedAt: at(59) }), idle)).toBeNull();
+  });
+
+  it("records the message limit as context without inventing a question or burying a report", () => {
+    const limited = room({
+      exchanges: ROOM_LIMITS.exchanges,
+      talk: [talk(BIRCH, [FLINT], "내부 확인", 45)],
+    });
+    expect(roomTurns(limited, idle)).toEqual([]);
+    expect(roomTurn(limited, () => true)).toBeNull();
+    expect(roomNow(limited, new Map())).toMatchObject({ actions: [], atExchangeLimit: true });
+    const report = talk(BIRCH, ["person"], "독립 작업을 마쳤어요.", 46);
+    const reported = { ...limited, talk: [...limited.talk, report] };
+    expect(roomTurns(reported, idle)).toMatchObject([{ turn: { kind: "report", talk: report } }]);
+    expect(roomNow(reported, new Map()).actions).toEqual([]);
+    expect(
+      roomNow({ ...limited, exchanges: ROOM_LIMITS.exchanges - 1 }, new Map()).atExchangeLimit,
+    ).toBe(false);
+    expect(roomNow({ ...limited, completedAt: at(57) }, new Map()).atExchangeLimit).toBe(false);
+    expect(
+      roomNow({ ...limited, room: { ...limited.room, stoppedAt: at(55) } }, new Map())
+        .atExchangeLimit,
+    ).toBe(false);
   });
 
   it("folds a room the person just answered to one line", () => {
@@ -575,6 +599,85 @@ describe("returning to a room (AP-D105)", () => {
     expect(now.counts).toBe("1개 대기");
   });
 
+  it("keeps pending, held and queued proposals out of decisions until the lead releases them", () => {
+    const waiting = {
+      ...request,
+      lead: "wait" as const,
+      leadNote: "선행 작업 대기",
+      note: "합칠까요?",
+    };
+    const pending = { ...waiting, lead: null, leadNote: null };
+    const cases = [
+      [pending, ["missing-lead-ok"], "checking", "총괄 확인 중", true],
+      [waiting, ["lead-wait"], "held", "총괄 보류", false],
+      [waiting, [], "held", "총괄 보류", false],
+      [pending, ["other-room-first"], "queued", "순서 대기", false],
+      [request, ["lead-wait"], "held", "총괄 보류", false],
+      [
+        { ...pending, overlaps: [{ roomId: "other", requestId: "m2", files: 1, lead: "ok" }] },
+        [],
+        "queued",
+        "순서 대기",
+        false,
+      ],
+    ] as const;
+    for (const [proposal, reasons, lead, state, canStandIn] of cases) {
+      const check = room({
+        mergeRequests: [proposal],
+        tasks: [{ ...row, mergeReasons: ["missing-person-approval", ...reasons] }],
+        exchanges: ROOM_LIMITS.exchanges,
+      });
+      expect(mergeDecision(check, proposal)).toEqual({
+        lead,
+        canStandIn,
+        forPerson: false,
+        canApprove: false,
+      });
+      expect(mergeHeadline(check, proposal)).not.toContain("합칠까요?");
+      expect(roomTurns(check, idle)).toEqual([]);
+      expect(roomTurn(check, idle)).toBeNull();
+      expect(roomNow(check, new Map())).toMatchObject({
+        actions: [],
+        progress: [{ state }],
+        counts: "1개 대기",
+        atExchangeLimit: true,
+      });
+    }
+    expect(mergeDecision(view, request)).toMatchObject({
+      forPerson: true,
+      canApprove: true,
+      canStandIn: false,
+    });
+    expect(roomTurns(view, idle)).toMatchObject([{ turn: { kind: "merge" }, paused: false }]);
+    const another = room({
+      ...view,
+      mergeRequests: [waiting],
+      room: { ...view.room, limitAsk: { by: FLINT, at: at(50), why: "자료" } },
+    });
+    expect(roomTurn(another, idle)).toMatchObject({ more: 0, turn: { kind: "limit" } });
+  });
+
+  it("replaces a superseded review label with the current order without adding a second prompt", () => {
+    const inReview = { ...row, task: { ...row.task, status: "review" as const } };
+    const history = (proposal: RoomView["mergeRequests"][number], reasons: string[] = []) =>
+      returnEvents(
+        [room({ tasks: [{ ...inReview, mergeReasons: reasons }], mergeRequests: [proposal] })],
+        [],
+        Date.parse(at(40)),
+      );
+    expect(history({ ...request, lead: null })).toMatchObject([
+      { kind: "lead-check", at: request.createdAt },
+    ]);
+    expect(history({ ...request, lead: "wait", leadAt: at(52) })).toMatchObject([
+      { kind: "lead-hold", at: at(52) },
+    ]);
+    expect(history({ ...request, lead: null }, ["other-room-first"])).toMatchObject([
+      { kind: "merge-order" },
+    ]);
+    expect(history(request)).toEqual([]);
+    expect(history({ ...request, lead: "wait", person: "declined" })).toEqual([]);
+  });
+
   it("shows holds, failing tests, nonpass and stale reviews before opening details", () => {
     const withIssues = room({
       tasks: [
@@ -610,7 +713,16 @@ describe("returning to a room (AP-D105)", () => {
     expect(mergeSummary(room(), request).statuses).not.toContain("통과");
     expect(roomNow(withIssues, new Map()).featured[0]?.state).toBe("재검토 필요");
     expect(testResult({ exitCode: 0 })).toBe("통과");
-    const pending = room({ ...withIssues, mergeRequests: [request] });
+    const pending = room({
+      ...withIssues,
+      tasks: [
+        {
+          ...withIssues.tasks[0]!,
+          mergeReasons: ["stale-correctness-commit", "intent-review-needs-changes"],
+        },
+      ],
+      mergeRequests: [request],
+    });
     expect(mergeHeadline(pending, request)).toBe("합치기 대기 · 읽은 알림 숨기기");
     expect(roomTurns(pending, idle)).toMatchObject([{ paused: true }]);
     expect(roomTurn(pending, idle)).toBeNull();

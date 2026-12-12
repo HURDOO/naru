@@ -12,9 +12,15 @@ import { seenDraftFor, useHandoffDrafts } from "./handoff-drafts";
 import { EndJob } from "./NextEnd";
 import { useNextScreen } from "./next-context";
 import { foldText, liveActivity } from "./next-model";
-import { mergePaused, excerpt, mergeHeadline, requestPreview, mergeSubject } from "./reading-model";
+import {
+  mergeDecision,
+  excerpt,
+  mergeHeadline,
+  requestPreview,
+  mergeSubject,
+} from "./reading-model";
 import { RoomNow } from "./RoomNow";
-import { ShortText } from "./Reading";
+import { ReadMore, ShortText } from "./Reading";
 import { PreviewFrame } from "./PreviewFrame";
 import { RequestDetails } from "./RequestDetails";
 import { useStream, type WorkTab } from "./stream-context";
@@ -385,16 +391,14 @@ function otherRoomTurn(
   for (const view of stream.rooms) {
     if (view.room.id === roomId) continue;
     const turn = stream.turns.get(view.room.id);
-    if (turn == null) continue;
+    if (turn == null || turn.turn.kind === "report") continue;
     if (found !== null && found.at >= turn.turn.at) continue;
     const line =
       turn.turn.kind === "request"
         ? turn.turn.handoff.payload.reason
-        : turn.turn.kind === "report"
-          ? turn.turn.talk.text
-          : turn.turn.kind === "merge"
-            ? mergeHeadline(view, turn.turn.merge)
-            : "내 차례예요";
+        : turn.turn.kind === "merge"
+          ? mergeHeadline(view, turn.turn.merge)
+          : "내 차례예요";
     found = { view, at: turn.turn.at, line: excerpt(line, 52) };
   }
   return found;
@@ -527,93 +531,109 @@ function RoomTalk({
             onTerminal={() => onOpenWork("terminal")}
           />
         ))}
-        {openMerges.map((merge) => (
-          <div
-            key={merge.id}
-            id={`merge-${merge.id}`}
-            tabIndex={-1}
-            role="group"
-            aria-label="합치기 요청"
-            className="d-watch d-merge"
-          >
-            <div className="d-stack">
-              <p className="d-name">
-                <b>{merge.requestedBy === "person" ? "나" : nameOf(merge.requestedBy)}</b> · 합치기
-                부탁 · {clock(merge.createdAt)}
-              </p>
-              <p className="d-merge-title">
-                {merge.person === null ? mergeHeadline(view, merge) : mergeSubject(view, merge)}
-              </p>
-              <MergeEvidence view={view} merge={merge} />
-              <div className="d-acts">
-                {merge.person === null && (
-                  <>
-                    <button
-                      className="d-chip"
-                      data-variant="primary"
-                      type="button"
-                      disabled={stream.takingControl || mergePaused(view, merge)}
-                      onClick={() =>
-                        stream.guard(
-                          () =>
-                            void app
-                              .act("합치기를 허락했어요", () =>
-                                app.api.answerMerge(merge.id, "person", true),
-                              )
-                              .then(stream.refreshRooms),
-                        )
-                      }
-                    >
-                      합쳐도 돼요
-                    </button>
-                    <button
-                      className="d-chip"
-                      type="button"
-                      onClick={() =>
-                        stream.guard(
-                          () =>
-                            void app
-                              .act("합치기를 미뤘어요", () =>
-                                app.api.answerMerge(merge.id, "person", false),
-                              )
-                              .then(stream.refreshRooms),
-                        )
-                      }
-                    >
-                      아직
-                    </button>
-                  </>
+        {openMerges.map((merge) => {
+          const decision = mergeDecision(view, merge);
+          return (
+            <div
+              key={merge.id}
+              id={`merge-${merge.id}`}
+              tabIndex={-1}
+              role="group"
+              aria-label={decision.forPerson ? "합치기 요청" : "합치기 상태"}
+              data-actionable={decision.canApprove || undefined}
+              className="d-watch d-merge"
+            >
+              <div className="d-stack">
+                {decision.forPerson && (
+                  <p className="d-name">
+                    <b>{merge.requestedBy === "person" ? "나" : nameOf(merge.requestedBy)}</b> ·
+                    합치기 부탁 · {clock(merge.createdAt)}
+                  </p>
                 )}
-                {merge.lead !== "ok" && merge.person !== "declined" && (
-                  <button
-                    disabled={stream.takingControl || mergePaused(view, merge, true)}
-                    className="d-chip"
-                    type="button"
-                    onClick={() =>
-                      stream.guard(
-                        () =>
-                          void app
-                            .act("총괄 대신 허락했어요", () =>
-                              app.api.answerMerge(merge.id, "lead", true),
+                <p className="d-merge-title">
+                  {decision.forPerson ? mergeHeadline(view, merge) : mergeSubject(view, merge)}
+                </p>
+                <MergeEvidence
+                  view={view}
+                  merge={merge}
+                  onChanges={decision.forPerson ? null : () => onOpenWork("changes", merge.taskId)}
+                />
+                {(decision.forPerson || decision.canStandIn) && (
+                  <div className="d-acts">
+                    {decision.forPerson && (
+                      <>
+                        <button
+                          className="d-chip"
+                          data-variant="primary"
+                          type="button"
+                          disabled={stream.takingControl || !decision.canApprove}
+                          onClick={() =>
+                            stream.guard(
+                              () =>
+                                void app
+                                  .act("합치기를 허락했어요", () =>
+                                    app.api.answerMerge(merge.id, "person", true),
+                                  )
+                                  .then(stream.refreshRooms),
                             )
-                            .then(stream.refreshRooms),
-                      )
-                    }
-                  >
-                    총괄 대신 허락
-                  </button>
+                          }
+                        >
+                          합쳐도 돼요
+                        </button>
+                        <button
+                          className="d-chip"
+                          type="button"
+                          onClick={() =>
+                            stream.guard(
+                              () =>
+                                void app
+                                  .act("합치기를 미뤘어요", () =>
+                                    app.api.answerMerge(merge.id, "person", false),
+                                  )
+                                  .then(stream.refreshRooms),
+                            )
+                          }
+                        >
+                          아직
+                        </button>
+                      </>
+                    )}
+                    {decision.canStandIn && (
+                      <ReadMore label="총괄 응답이 없을 때">
+                        <button
+                          disabled={stream.takingControl}
+                          className="d-chip"
+                          type="button"
+                          onClick={() =>
+                            stream.guard(
+                              () =>
+                                void app
+                                  .act("총괄 대신 허락했어요", () =>
+                                    app.api.answerMerge(merge.id, "lead", true),
+                                  )
+                                  .then(stream.refreshRooms),
+                            )
+                          }
+                        >
+                          총괄 대신 허락
+                        </button>
+                      </ReadMore>
+                    )}
+                    {decision.forPerson && (
+                      <button
+                        className="d-chip"
+                        type="button"
+                        onClick={() => onOpenWork("changes", merge.taskId)}
+                      >
+                        변경 보기
+                      </button>
+                    )}
+                  </div>
                 )}
-                <button
-                  className="d-chip"
-                  type="button"
-                  onClick={() => onOpenWork("changes", merge.taskId)}
-                >
-                  변경 보기
-                </button>
               </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
         {live.map((agent) => (
           <div key={agent.id} className="d-tool d-tool-live">
             <span className="d-pulse" />
@@ -657,6 +677,16 @@ function TalkLine({
         {agent?.nameWord ?? "에이전트"}
         {where}가 들어왔어요 · {clock(talk.createdAt)}
         {talk.text && <ShortText text={talk.text} limit={52} />}
+      </div>
+    );
+  }
+  if (talk.kind === "watch" && /^merge-lead:(?:yes|no):[0-9a-f-]{36}$/u.test(talk.text)) {
+    return (
+      <div className="d-tool">
+        {talk.text.startsWith("merge-lead:yes:")
+          ? "총괄이 합치기를 허락했어요"
+          : "총괄이 합치기를 보류했어요"}
+        <span className="d-time">{clock(talk.createdAt)}</span>
       </div>
     );
   }

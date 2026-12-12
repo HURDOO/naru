@@ -495,6 +495,10 @@ describe("words in a room (AP-D088, AP-D091)", () => {
     );
     // Telling the person is never stopped; the person speaking starts the count again.
     f.core.say(f.ctx(as(birch)), { roomId: room.id, to: ["person"], text: "여기까지 왔어요" });
+    expect(f.core.getRoomView(HUMAN, room.id)).toMatchObject({
+      room: { stoppedAt: null },
+      exchanges: ROOM_LIMITS.exchanges,
+    });
     f.core.say(f.ctx(HUMAN), { roomId: room.id, to: ["all"], text: "계속해" });
     expect(f.core.getRoomView(HUMAN, room.id).exchanges).toBe(0);
     f.core.say(f.ctx(as(birch)), { roomId: room.id, to: [flintName], text: "다시" });
@@ -840,6 +844,48 @@ describe("merging a room's task (AP-D090)", () => {
     const view = f.core.getRoomView(HUMAN, f.room.id);
     expect(view.mergeRequests.at(-1)?.status).toBe("merged");
     expect(view.tasks[0]?.task.status).toBe("done");
+  });
+
+  it("rejects late approval and a proxy override during a lead hold, then reuses the same ask", () => {
+    const f = merging();
+    const request = f.core.requestMerge(f.ctx(as(f.worker)), {
+      taskId: f.task.id,
+      note: "쿠키",
+      headCommit: "abc1234def5678".padEnd(40, "0"),
+    });
+    const answer = (approve: boolean) =>
+      f.core.answerMerge(f.ctx(as(f.cabin)), {
+        requestId: request.id,
+        as: "lead",
+        approve,
+        note: approve ? "검토 완료" : "다른 작업 대기",
+      });
+    answer(true);
+    answer(false);
+    for (const role of ["person", "lead"] as const) {
+      expectCode(
+        () =>
+          f.core.answerMerge(f.ctx(HUMAN), {
+            requestId: request.id,
+            as: role,
+            approve: true,
+          }),
+        "AGENT_INVALID_STATE",
+      );
+    }
+    const held = f.core.getRoomView(HUMAN, f.room.id);
+    expect(held.mergeRequests).toMatchObject([
+      { id: request.id, lead: "wait", person: null, leadNote: "다른 작업 대기" },
+    ]);
+    expect(f.core.mergeGate(HUMAN, f.task.id).reasons).toEqual([
+      "missing-person-approval",
+      "lead-wait",
+    ]);
+    expectCode(() => f.core.authorizeMerge(as(f.worker), f.task.id), "AGENT_INVALID_STATE");
+    answer(true);
+    expect(f.core.mergeGate(HUMAN, f.task.id).reasons).toEqual(["missing-person-approval"]);
+    f.core.answerMerge(f.ctx(HUMAN), { requestId: request.id, as: "person", approve: true });
+    expect(f.core.mergeGate(HUMAN, f.task.id).open).toBe(true);
   });
 
   it("lets the person answer for an orchestrator that is down, and a decline keeps it closed", () => {

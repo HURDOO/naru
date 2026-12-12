@@ -139,6 +139,18 @@ export async function openBrief(
       true,
     );
     if (detail.reviews.filter((r) => r.verdict === "pass").length === 2) {
+      const snapshot = await call<{
+        goal: string;
+        limits: { exchanges: number };
+        exchanges: number;
+        members: { name: string; role: string }[];
+      }>(options, "read_room", {}, true);
+      if (snapshot.goal.includes("순서")) {
+        const reviewer = snapshot.members.find((member) => member.role === "reviewer")!;
+        for (let i = snapshot.exchanges; i < snapshot.limits.exchanges; i++)
+          await call(options, "say", { to: [reviewer.name], text: "알림 묶음 확인 " + (i + 1) });
+        await call(options, "say", { to: ["person"], text: "중복 알림 검사를 마쳤어요." });
+      }
       await call(options, "request_merge", {
         task_id: work.id,
         note: details + "\n\n작업자 기록 끝.",
@@ -151,6 +163,7 @@ export async function openBrief(
 }
 
 let reviewed = false;
+let checking: string | null = null;
 export async function reviewBrief(call: typeof invoke, options: Options, text: string) {
   type Snapshot = {
     goal: string;
@@ -182,10 +195,25 @@ export async function reviewBrief(call: typeof invoke, options: Options, text: s
     reviewed = true;
     return;
   }
+  if (checking && text.includes("your project's place")) {
+    const ok = text.includes("선행 작업이 끝났어");
+    await call(options, "answer_merge", {
+      request_id: checking,
+      ok,
+      note: ok ? "선행 작업 완료" : "설정 화면을 먼저 반영해야 해요.",
+    });
+    if (ok) checking = null;
+    return;
+  }
   for (const match of text.matchAll(/room "[^"]*" \(job ([0-9a-f-]{36})\):\nMerge request /gu)) {
     const snapshot = await call<Snapshot>(options, "read_room", { room_id: match[1] }, true);
     if (!snapshot.goal.includes("알림")) continue;
     for (const request of snapshot.mergeRequests) {
+      if (snapshot.goal.includes("순서")) {
+        checking = request.id;
+        await call(options, "say", { to: ["person"], text: "알림 작업 순서를 확인하고 있어요." });
+        continue;
+      }
       if (request.lead === null)
         await call(options, "answer_merge", {
           request_id: request.id,

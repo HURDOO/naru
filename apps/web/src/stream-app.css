@@ -1390,7 +1390,7 @@ a.d-chip[data-variant="primary"] {
   margin-top: 3px;
   color: var(--d-muted);
 }
-.d-merge {
+.d-merge[data-actionable="true"] {
   border-color: var(--d-accent);
 }
 .d-tool {
