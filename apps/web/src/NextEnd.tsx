@@ -14,10 +14,12 @@ import { useSpeaker } from "./next-speaker";
  * and what happened after. The person ends a job; agents never do. 총괄 stays.
  */
 export function EndJob({
+  room = false,
   job,
   unanswered,
   onClose,
 }: {
+  readonly room?: boolean;
   readonly job: AgentJob;
   /** The job's questions and checks still waiting for the person; ending does not close them. */
   readonly unanswered: number;
@@ -91,6 +93,11 @@ export function EndJob({
     const { result, stopped } = ended;
     const removed = result.worktrees.filter((item) => item.removed);
     const stayed = result.worktrees.filter((item) => !item.removed);
+    const preserved = room
+      ? (plan?.worktrees ?? []).filter(
+          (w) => !w.merged && !result.worktrees.some((r) => r.branch === w.branch),
+        )
+      : [];
     return (
       <Sheet title="끝냈어요" onClose={onClose}>
         <p className="ag-sheet-lead">{jobTitle(job)}</p>
@@ -111,13 +118,21 @@ export function EndJob({
             )}
           </ul>
         </section>
-        {(result.kept.length > 0 || stayed.length > 0 || result.panesKept > 0) && (
+        {(preserved.length > 0 ||
+          result.kept.length > 0 ||
+          stayed.length > 0 ||
+          result.panesKept > 0) && (
           <section className="ag-sheet-section">
             <h3>남긴 것</h3>
             <ul className="ag-plain-list">
               {result.kept.map((item) => (
                 <li key={item.agent.id}>
                   {speaker(item.agent).name} · {keepReason(item.keep)}
+                </li>
+              ))}
+              {preserved.map((item) => (
+                <li key={item.branch}>
+                  <code>{item.branch}</code> · 워크트리에 보관했어요
                 </li>
               ))}
               {stayed.map((item) => (
@@ -129,7 +144,13 @@ export function EndJob({
             </ul>
           </section>
         )}
-        <p className="ag-muted">대화는 남아 있어요. 이어서 쓰면 이 일이 다시 열려요.</p>
+        <p className="ag-muted">
+          {room
+            ? preserved.length
+              ? "남긴 분기는 줄기의 워크트리에서 다시 볼 수 있어요."
+              : "방의 대화는 계속 볼 수 있어요."
+            : "대화는 남아 있어요. 이어서 쓰면 이 일이 다시 열려요."}
+        </p>
         <div className="ag-sheet-actions">
           <button className="ag-button" data-variant="primary" type="button" onClick={onClose}>
             확인
@@ -144,8 +165,9 @@ export function EndJob({
     <Sheet title="이 일 끝내기" onClose={onClose}>
       <p className="ag-sheet-lead">{jobTitle(job)}</p>
       <p className="ag-muted">
-        끝내면 끝난 일로 옮기고, 이 일에만 쓴 것을 정리해요. 대화는 남고, 이어서 쓰면 다시 열려요.
-        총괄은 그대로 있어요.
+        {room
+          ? "방을 끝내도 대화와 따로 둔 분기는 남아요. 나중에 워크트리 지도에서 합칠 수 있어요."
+          : "끝내면 끝난 일로 옮기고, 이 일에만 쓴 것을 정리해요. 대화는 남고, 이어서 쓰면 다시 열려요. 총괄은 그대로 있어요."}
       </p>
       {issue !== null && (
         <p className="ag-issue" role="status">
@@ -217,7 +239,9 @@ export function EndJob({
                     <code>{item.branch}</code> ·{" "}
                     {item.merged
                       ? "합쳤으니 워크트리와 브랜치를 지워요"
-                      : "합친 기록이 없어 남겨요"}
+                      : room
+                        ? "별도 워크트리로 보관해요"
+                        : "합친 기록이 없어 남겨요"}
                   </li>
                 ))}
               </ul>

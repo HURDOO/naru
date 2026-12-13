@@ -158,6 +158,7 @@ const READ_TOOLS = new Set([
   "list_previews",
   "list_conversations",
   "read_room",
+  "get_task_detail",
   "get_changes",
 ]);
 
@@ -643,7 +644,7 @@ async function work(options, goal) {
 //   TERM: a terminal asking for a password, handed over with terminal-control
 //   ROLLBACK: a person-only step (security-or-external) with a done option and a dashboard link
 //   DOC: a task and worktree, a plan in docs/plans shared with the room, and a decision on it
-//   MERGE: a task and worktree, a commit, and a merge ask (AP-D090)
+//   MERGE: a task and a reviewed commit kept in a worktree (AP-D108)
 //   ALTS: two alternatives stacked as drafts, then a decision with them as options (AP-D079)
 //   CHECK: a check whose words run past one paragraph, with a checklist, things to open, what
 //   was prepared and a risk (F3)
@@ -878,15 +879,22 @@ async function openedRoom(options, room) {
       "src/cookies.ts",
       "export const COOKIE_MAX_AGE_DAYS = 30;\n",
     );
-    if (work?.task?.id !== undefined) {
+    if (work?.task?.id !== undefined && work.place) {
       await act(options, "name_room", { stage: "build" });
+      const head = git(work.place.path, ["rev-parse", "HEAD"]).trim();
+      await act(options, "publish_artifact", {
+        task_id: work.task.id,
+        kind: "commit",
+        reference: head,
+      });
+      await act(options, "update_task", {
+        task_id: work.task.id,
+        expected_revision: work.task.revision,
+        status: "review",
+      });
       await act(options, "say", {
         to: ["person"],
-        text: "다 했어요. 쿠키 만료를 30일로 바꿨고, 테스트를 돌려 확인했어요. 합쳐도 될지 물을게요.",
-      });
-      await act(options, "request_merge", {
-        task_id: work.task.id,
-        note: "쿠키 만료 30일 · src/cookies.ts",
+        text: "쿠키 만료를 30일로 바꾸고 워크트리에 남겼어요.",
       });
     }
   }
@@ -897,6 +905,23 @@ async function inRoom(options, text) {
   const room = await act(options, "read_room", {});
   if (room?.room === undefined) {
     answer("방을 읽지 못했어요.");
+    return;
+  }
+  if (roleOf(options) === "reviewer" && room.goal.includes("MERGE")) {
+    const task = room.tasks.find((t) => t.status === "review");
+    if (!task) return;
+    const detail = await act(options, "get_task_detail", { task_id: task.id });
+    const commit = detail?.artifacts.findLast((a) => a.kind === "commit");
+    if (!commit) return;
+    for (const kind of ["correctness", "intent"])
+      await act(options, "submit_review", {
+        task_id: task.id,
+        verdict: "pass",
+        kind,
+        findings: "격리된 예시 변경 확인",
+        intent_version: task.intentVersion,
+        reviewed_commit: commit.reference,
+      });
     return;
   }
   if (text.includes("The person opened room") && !handled.has(`room:${room.room.id}`)) {
@@ -936,7 +961,7 @@ async function watching(options, text) {
       ...(plan && talk !== undefined ? { opens_room_from: talk } : {}),
     });
   }
-  const asks = [...text.matchAll(/room "[^"]*" \(job ([0-9a-f-]{36})\):\nAsks to merge/gu)].map(
+  const asks = [...text.matchAll(/room "[^"]*" \(job ([0-9a-f-]{36})\):\nMerge request /gu)].map(
     (match) => match[1],
   );
   for (const roomId of new Set(asks)) {

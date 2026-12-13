@@ -7,7 +7,13 @@ import type {
   Artifact,
   HandoffAttachment,
 } from "@naru/contracts/naru-agent/v1";
-import type { MergeRequest, RoomChangesView } from "@naru/contracts/naru-agent/v1/room";
+import { checkBranchPair, readBranchMap, verifyBranchEnds } from "./room-branches.js";
+import type {
+  BranchPair,
+  MergeRequest,
+  RoomChangesView,
+  RoomBranch,
+} from "@naru/contracts/naru-agent/v1/room";
 import {
   AgentPlatformError,
   type AgentPlatformCore,
@@ -56,6 +62,13 @@ export interface RoomWorkPlace {
   readonly parentProjectId: string;
 }
 
+export interface BranchAction {
+  readonly roomCompletedAt?: string | undefined;
+  readonly workProjectId: string;
+  readonly pair: BranchPair;
+  readonly requestId: string | null;
+}
+
 /** Characters of one file's diff the room's screen gets. */
 const DIFF_CHARACTERS = 200_000;
 
@@ -73,40 +86,51 @@ export class AgentWorkspace {
     this.#options = options;
   }
 
-  /**
-   * A room's worker asks to merge its task (AP-D090): Naru keeps the branch's commit now, which the
-   * person approves and the merge later must still be at.
-   */
-  async requestMerge(
+  async compareBranches(projectId: string, sources: readonly RoomBranch[]) {
+    return (await readBranchMap(this.#options, projectId, sources)).map;
+  }
+
+  /** Only a person using the map can reserve a place in the merge order. */
+  async prepareBranch(
     context: CommandContext,
-    input: { readonly taskId: string; readonly note: string },
+    input: BranchAction,
+    control: () => void,
   ): Promise<MergeRequest> {
     const { core } = this.#options;
-    const { task, branch } = core.taskBranch(context.actor, input.taskId);
-    const project = this.#project(task.projectId);
-    const root = this.#approvedRoot(project.path);
-    const head = await this.#branchHead(project.path, root, branch);
-    // Renames must meet changes on both the old and the new path. Never trust agent-supplied paths.
-    const files = await this.#git(project.path, root, [
-      "diff",
-      "--no-ext-diff",
-      "--no-textconv",
-      "--name-only",
-      "--no-renames",
-      "-z",
-      "HEAD..." + head,
-      "--",
-    ]);
-    const fileDigests = files
-      .split("\0")
-      .filter(Boolean)
-      .map((name) => createHash("sha256").update(name).digest("hex"));
-    return core.requestMerge(context, {
-      taskId: task.id,
-      note: input.note,
-      headCommit: head,
-      fileDigests,
+    const { task, branch } = core.selectedWorktree(context.actor, input.workProjectId);
+    return this.#inOrder(task.projectId, async () => {
+      const fileDigests = await checkBranchPair(
+        this.#options,
+        task.projectId,
+        { workProjectId: input.workProjectId, branch },
+        input.pair,
+      );
+      control();
+      return core.requestMerge(context, { ...input, fileDigests });
     });
+  }
+
+  /** A final, distinct human action. Never enqueue a delayed merge on receipt of a lead's OK. */
+  async mergeBranch(
+    context: CommandContext,
+    input: BranchAction,
+    control: () => void,
+  ): Promise<Artifact> {
+    const { core } = this.#options;
+    const { task } = core.selectedWorktree(context.actor, input.workProjectId);
+    return this.#inOrder(task.projectId, () =>
+      this.#merge(context, task.id, { ...input, control }),
+    );
+  }
+
+  #inOrder<T>(projectId: string, operation: () => Promise<T>): Promise<T> {
+    const line = this.#mergeLines.get(projectId) ?? Promise.resolve();
+    const run = line.then(operation);
+    this.#mergeLines.set(
+      projectId,
+      run.catch(() => undefined),
+    );
+    return run;
   }
 
   /**
@@ -262,18 +286,32 @@ export class AgentWorkspace {
     // Refused at once when the gate is closed; otherwise it takes its place in the project's line,
     // where the gate is checked again (AP-D090).
     const { task } = core.authorizeMerge(context.actor, input.taskId);
-    const line = this.#mergeLines.get(task.projectId) ?? Promise.resolve();
-    const run = line.then(() => this.#merge(context, input.taskId));
-    this.#mergeLines.set(
-      task.projectId,
-      run.catch(() => undefined),
-    );
-    return run;
+    if (core.roomOfTask(task.id) !== null)
+      throw new AgentPlatformError(
+        "AGENT_ROLE_DENIED",
+        "방의 합치기는 사람이 워크트리에서 실행해요.",
+      );
+    return this.#inOrder(task.projectId, () => this.#merge(context, input.taskId));
   }
 
-  async #merge(context: CommandContext, taskId: string): Promise<Artifact> {
+  async #merge(
+    context: CommandContext,
+    taskId: string,
+    action?: BranchAction & { control: () => void },
+  ): Promise<Artifact> {
     const { core } = this.#options;
-    const { task, branch } = core.authorizeMerge(context.actor, taskId);
+    const { task, branch } = action
+      ? core.selectedWorktree(context.actor, action.workProjectId)
+      : core.authorizeMerge(context.actor, taskId);
+    if (task.id !== taskId)
+      throw new AgentPlatformError("AGENT_REVISION_STALE", "작업이 바뀌었어요.");
+    if (action)
+      await checkBranchPair(
+        this.#options,
+        task.projectId,
+        { workProjectId: action.workProjectId, branch },
+        action.pair,
+      );
     const project = this.#project(task.projectId);
     const root = this.#approvedRoot(project.path);
     if (!/^[A-Za-z0-9._/-]+$/u.test(branch) || branch.startsWith("-") || branch.includes("..")) {
@@ -309,10 +347,60 @@ export class AgentWorkspace {
     const config = [...MERGE_CONFIG, ...(await this.#identity(project.path, root))];
     // Revalidate after async preparation. Git receives the exact object, never a moving branch.
     const latest = await this.#branchHead(project.path, root, branch);
-    core.authorizeMerge(context.actor, taskId);
-    core.assertMergeHead(task.id, latest);
     if (head !== latest)
       throw new AgentPlatformError("AGENT_REVISION_STALE", "The branch changed before merging.");
+    let receipt = context;
+    if (action) {
+      const { pair, workProjectId, requestId } = action;
+      // Never abort a merge the person already started in their checkout.
+      const inProgress = await this.#options.git
+        .run(project.path, root, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])
+        .then(
+          () => true,
+          (err: unknown) =>
+            !(err instanceof GitCommandError && err.reason === "exit" && err.exitCode === 1),
+        );
+      if (inProgress)
+        throw new AgentPlatformError(
+          "AGENT_INVALID_STATE",
+          "기준 브랜치에서 진행 중인 합치기를 먼저 확인해 주세요.",
+        );
+      await verifyBranchEnds(this.#options, task.projectId, { workProjectId, branch }, pair);
+      action.control();
+      const selected = core.selectedWorktree(context.actor, workProjectId);
+      const request = selected.request;
+      if (
+        !request ||
+        request.id !== requestId ||
+        request.workProjectId !== workProjectId ||
+        request.roomCompletedAt !== action.roomCompletedAt ||
+        request.person === "declined" ||
+        request.lead !== "ok" ||
+        request.targetBranch !== target ||
+        request.targetCommit !== before ||
+        pair.targetCommit !== before ||
+        pair.targetBranch !== target ||
+        pair.headCommit !== latest ||
+        !["done", "review"].includes(selected.task.status) ||
+        selected.branch !== branch
+      )
+        throw new AgentPlatformError(
+          "AGENT_REVISION_STALE",
+          "합치기 대상이나 허락이 바뀌었어요. 워크트리에서 다시 확인해 주세요.",
+        );
+      // Reserve the caller's key before touching Git. Keep the result key separate from the vote.
+      receipt = {
+        ...context,
+        idempotencyKey: createHash("sha256")
+          .update("branch-result:" + request.id)
+          .digest("hex"),
+      };
+      if (core.commandRecorded(context.actor, receipt.idempotencyKey))
+        throw new AgentPlatformError("AGENT_INVALID_STATE", "이미 처리한 요청이에요.");
+      core.answerMerge(context, { requestId: request.id, as: "person", approve: true });
+    }
+    core.authorizeMerge(context.actor, taskId);
+    core.assertMergeHead(task.id, latest);
     try {
       await this.#git(
         project.path,
@@ -331,10 +419,12 @@ export class AgentWorkspace {
         { config },
       );
     } catch (error) {
-      throw await this.#refuseMerge(project.path, root, branch, target, error);
+      const refusal = await this.#refuseMerge(project.path, root, branch, target, error, !!action);
+      if (action?.requestId) core.closeFailedMerge(receipt, action.requestId);
+      throw refusal;
     }
     const commit = (await this.#git(project.path, root, ["rev-parse", "HEAD"])).trim();
-    return core.recordMerge(context, {
+    return core.recordMerge(receipt, {
       taskId: task.id,
       commit,
       summary:
@@ -424,6 +514,7 @@ export class AgentWorkspace {
     branch: string,
     target: string,
     error: unknown,
+    onMap: boolean,
   ): Promise<unknown> {
     const merging = await this.#git(cwd, root, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]).then(
       () => true,
@@ -443,6 +534,13 @@ export class AgentWorkspace {
       conflicted.length === 0
         ? ""
         : ` (${conflicted.slice(0, 20).join(", ")}${conflicted.length > 20 ? ", …" : ""})`;
+    if (onMap)
+      return new AgentPlatformError(
+        "AGENT_INVALID_STATE",
+        restored
+          ? `변경이 충돌해 ${target}을 원래대로 돌렸어요. 작업 분기에서 충돌을 풀고 다시 검토해 주세요.`
+          : `충돌로 합치기를 멈췄어요. 자동으로 되돌리지 못해 ${target}의 상태를 확인해야 해요.`,
+      );
     return new AgentPlatformError(
       "AGENT_INVALID_STATE",
       restored

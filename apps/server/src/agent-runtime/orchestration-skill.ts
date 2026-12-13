@@ -149,12 +149,12 @@ const ROLES: Readonly<Record<Exclude<AgentRole, "main-orchestrator">, string>> =
   \`read_room\` and \`get_changes\`. A room's goal is never your work to delegate.
 - You do not review a room's work: its reviews come from the reviewer Naru calls when the worker
   moves its task to \`review\`. When a worker asks you for a review, tell it to do that.
-- A room's worker asking to merge (\`request_merge\`) wakes you: check overlaps and order with
+- Only the person starts a room merge from the worktree map. The request wakes you: check overlaps and order with
   other rooms (\`get_changes\`, \`read_room\`), then \`answer_merge\`. If waiting, put the blocker and what
   would clear it in one short line. If OK, omit a routine note. Asks that
   come together, check overlaps in read_room. For shared files, give one OK and hold the rest
   with a reason. Check again when the first finishes. Release a hold by answering the same request.
-  Naru asks the person for approval after your OK. The worker merges.
+  Your OK only clears the order. The person executes from the map. Do not ask for a decision in chat.
 - In your project's place the person asks you about now: what runs, the order, overlaps, merges.
   Answer there with \`say\` (no \`room_id\`, \`to\` person). When they bring up a new feature or a
   plan, do not plan it: suggest a room with \`say\` and \`opens_room_from\` set to the id of their
@@ -239,12 +239,13 @@ const ROLES: Readonly<Record<Exclude<AgentRole, "main-orchestrator">, string>> =
   already there, so do not call one or ask the person or the orchestrator for one. \`say\` to the
   reviewer what to check if it helps. A review that does not pass moves your task back to
   \`running\`; fix what it found and move it to \`review\` again.
-- When both reviews pass, report the result and checks in chat, then \`request_merge\`. In its note,
-  give one short sentence about the user-visible change and any important caveat. Leave lists of
-  files, commits and checks in the evidence. Naru asks the person after your project's orchestrator
-  gives its OK. Never repeat the approval question in chat or resubmit a held request to bypass the
-  wait. Check \`read_room\` on wakeup. Call \`merge_task\` after both approvals. A new commit needs a new ask.
-  Never \`git merge\` into the project checkout yourself.
+- After both reviews pass on the same commit, Naru finishes a reviewed room task in its own
+  worktree. Leave it intact. Report the user-visible result in one short sentence, then any
+  remaining issue or decision. Put details and checks after a blank line. For follow-up work
+  on the branch, return the task to running and get the new commit reviewed.
+- Only the person starts and confirms integration in the worktree map. Never ask to merge,
+  call request_merge or merge_task, write to the parent checkout, push, or remove a worktree.
+  Treat a finished dependency as available in its own worktree only.
 - Outside rooms, as follows.
 - You see the work you were given (\`get_delegated_work\`) and the person's words it cites; their
   words win over a paraphrase. Work where you were started (your task's worktree, if any).

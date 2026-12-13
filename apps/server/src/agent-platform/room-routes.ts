@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { Actor, AgentSession } from "@naru/contracts/naru-agent/v1";
 import {
+  BranchActionSchema,
   CreateRoomRequestSchema,
   MergeDecisionRequestSchema,
   PlaceSayRequestSchema,
@@ -13,6 +14,7 @@ import {
   type RoomChangesView,
   type StopResult,
 } from "@naru/contracts/naru-agent/v1/room";
+import type { AgentWorkspace } from "../agent-runtime/workspace.js";
 import type { CommandContext } from "./core.js";
 import { AgentPlatformError, type AgentPlatformCore } from "./core.js";
 import { runtimeCall, type AgentRouteGuards } from "./http-routes.js";
@@ -20,11 +22,16 @@ import { runtimeCall, type AgentRouteGuards } from "./http-routes.js";
 const HUMAN: Actor = { kind: "human" };
 const SYSTEM: Actor = { kind: "system" };
 const IdParamsSchema = z.strictObject({ id: z.string().uuid() });
+const TalkScopeSchema = z.union([
+  z.strictObject({ roomId: z.string().uuid() }),
+  z.strictObject({ projectId: z.string().uuid() }),
+]);
 const DocumentParamsSchema = z.strictObject({
   id: z.string().uuid(),
   documentId: z.string().uuid(),
 });
 const DiffQuerySchema = z.strictObject({
+  workProjectId: z.string().uuid().optional(),
   taskId: z.string().uuid(),
   path: z.string().min(1).max(1_024),
 });
@@ -63,7 +70,10 @@ export interface RoomProcesses {
 }
 
 /** A room's work places' git and files (AgentWorkspace). */
-export interface RoomWorkspace {
+export interface RoomWorkspace extends Pick<
+  AgentWorkspace,
+  "compareBranches" | "prepareBranch" | "mergeBranch"
+> {
   roomChanges(
     places: ReturnType<AgentPlatformCore["roomWorkPlaces"]>,
   ): Promise<RoomChangesView["places"]>;
@@ -155,6 +165,12 @@ export function registerRoomRoutes(
   app.get("/api/agent/rooms", (request) => {
     guards.requireSession(request);
     return { rooms: core.listRoomViews(HUMAN) };
+  });
+
+  app.get("/api/agent/talk/:id/next", (request) => {
+    guards.requireSession(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    return { talk: core.conversationFrom(HUMAN, id, TalkScopeSchema.parse(request.query)) };
   });
 
   app.get("/api/agent/rooms/:id", (request) => {
@@ -263,11 +279,46 @@ export function registerRoomRoutes(
     );
   });
 
-  /** The person approves a merge ask, or answers it for an orchestrator that is down (AP-D090). */
+  app.get("/api/agent/room-worktrees", (request) => {
+    guards.requireSession(request);
+    return { branches: core.roomBranches(HUMAN) };
+  });
+
+  app.get("/api/agent/projects/:id/branches", async (request) => {
+    guards.requireSession(request);
+    const { id } = IdParamsSchema.parse(request.params);
+    const sources = core.roomBranches(HUMAN).filter((source) => source.projectId === id);
+    if (!sources.length)
+      throw new AgentPlatformError("AGENT_NOT_FOUND", "이 프로젝트에 방의 워크트리가 없어요.");
+    return requireWorkspace().compareBranches(id, sources);
+  });
+
+  for (const action of ["prepare", "merge"] as const) {
+    app.post("/api/agent/room-worktrees/:id/" + action, async (request) => {
+      mutate(request);
+      const { id } = IdParamsSchema.parse(request.params);
+      const { idempotencyKey, ...fields } = BranchActionSchema.parse(request.body);
+      const workspace = requireWorkspace();
+      const context = { actor: HUMAN, idempotencyKey };
+      const input = { workProjectId: id, ...fields };
+      const control = () => guards.requireSurfaceController(request);
+      return action === "prepare"
+        ? workspace.prepareBranch(context, input, control)
+        : workspace.mergeBranch(context, input, control);
+    });
+  }
+
+  /** The person can leave work separate or stand in for a missing lead. */
   app.post("/api/agent/merge-requests/:id/answer", (request) => {
     mutate(request);
     const { id } = IdParamsSchema.parse(request.params);
     const input = MergeDecisionRequestSchema.parse(request.body);
+    if (input.as === "person" && input.approve) {
+      throw new AgentPlatformError(
+        "AGENT_INVALID_STATE",
+        "워크트리에서 변경과 대상을 확인하고 합쳐 주세요.",
+      );
+    }
     return core.answerMerge(
       { actor: HUMAN, idempotencyKey: input.idempotencyKey },
       { requestId: id, as: input.as, approve: input.approve },
@@ -295,7 +346,13 @@ export function registerRoomRoutes(
     guards.requireSession(request);
     const { id } = IdParamsSchema.parse(request.params);
     const query = DiffQuerySchema.parse(request.query);
-    const place = core.roomWorkPlaces(id).find((each) => each.taskId === query.taskId);
+    const place = core
+      .roomWorkPlaces(id)
+      .find(
+        (each) =>
+          each.taskId === query.taskId &&
+          (!query.workProjectId || each.workProjectId === query.workProjectId),
+      );
     if (place === undefined) {
       throw new AgentPlatformError("AGENT_NOT_FOUND", "The task has no work place in this room.");
     }

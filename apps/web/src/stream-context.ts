@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { RoomView } from "@naru/contracts/naru-agent/v1/room";
+import type { useReadingHistory } from "./conversation-reading";
 import type { RoomTurn } from "./stream-model";
 import type { ConnectionSnapshot, TerminalConnection } from "./terminal-connection";
 
@@ -22,6 +23,9 @@ export interface StreamScreen {
   readonly takingControl: boolean;
   readonly openStream: (projectId?: string) => void;
   readonly openRoom: (roomId: string, tab?: WorkTab, targetId?: string) => void;
+  readonly openBranches: (projectId?: string, workProjectId?: string) => void;
+  readonly mapOpen: boolean;
+  readonly history: ReturnType<typeof useReadingHistory>;
   readonly openProject: (projectId: string) => void;
   /** The room on screen, if any. */
   readonly currentRoomId: string | null;

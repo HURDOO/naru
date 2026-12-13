@@ -14,18 +14,24 @@ export async function openBrief(
   call: typeof invoke,
   options: Options,
   room: { id: string; projectId: string },
+  goal: string,
 ) {
+  const archive = goal.includes("보관");
+  const variant = goal.includes("색상");
+  const title = archive ? "주간 알림" : variant ? "알림 색상 구분" : "하루 한 번만 알림";
   const project_id = room.projectId;
   const task = async (title: string) =>
     call<{ id: string; revision: number }>(options, "create_task", {
       project_id,
       title,
-      purpose: "하루 한 번만 알림",
+      purpose: title,
       completion_criteria: ["중복 없음"],
       origin_instruction_id: room.id,
     });
-  const choice = await task("아침 알림 시간 설정");
-  const work = await task("읽은 알림 중복 표시 방지");
+  const choice = archive ? null : await task("아침 알림 시간 설정");
+  const work = await task(
+    archive ? "주간 알림 묶음" : variant ? "읽지 않은 알림 색상 변경" : "읽은 알림 중복 표시 방지",
+  );
   const current = await call<{ revision: number }>(options, "update_task", {
     task_id: work.id,
     expected_revision: work.revision,
@@ -33,9 +39,9 @@ export async function openBrief(
   });
   const place = await call<{ projectId: string; path: string }>(options, "create_worktree", {
     task_id: work.id,
-    slug: "notifications",
+    slug: archive ? "weekly" : variant ? "appearance" : "notifications",
   });
-  await call(options, "name_room", { title: "하루 한 번만 알림", stage: "build" });
+  await call(options, "name_room", { title, stage: "build" });
   const docs = [
     {
       path: "docs/summary.md",
@@ -60,10 +66,14 @@ export async function openBrief(
       work_project_id: place.projectId,
     });
   }
+  if (archive) writeFileSync(join(place.path, "weekly.json"), JSON.stringify({ period: 7 }) + "\n");
   const unique = (ids: number[]) => [...new Set(ids)];
   writeFileSync(
     join(place.path, "notifications.js"),
-    "export const unique = " + unique.toString() + ";\n",
+    "export const unique = " +
+      unique.toString() +
+      ";\n" +
+      (variant ? "export const unread = 1;\n" : ""),
   );
   for (const name of ["morning", "day", "unread"])
     writeFileSync(
@@ -84,6 +94,7 @@ export async function openBrief(
       },
     });
   git("add", "--", "docs", "notifications.js", "morning.json", "day.json", "unread.json");
+  if (archive) git("add", "weekly.json");
   git("commit", "--quiet", "-m", "Deduplicate notices");
   if (unique([1, 1, 2]).join() !== "1,2" || unique([]).length !== 0)
     throw new Error("Invalid fixture");
@@ -94,32 +105,47 @@ export async function openBrief(
     exit_code: 0,
     summary: "중복과 빈 목록을 확인했어요.\n\n" + details + " 시험 기록 끝.",
   });
-  await call(options, "request_human_handoff", {
-    kind: "product-decision",
-    project_id,
-    blocking_task_ids: [choice.id],
-    independent_work_to_continue: ["읽은 알림 중복 표시 방지"],
-    reason: "밤에 쌓인 알림을 몇 시에 보낼까요?\n\n" + details + " 질문의 마지막 문단.",
-    observations: [
-      { check: "같은 항목이 두 번 도착", result: "한 번만 표시", outcome: "pass" },
-      { check: "휴일", result: "발송 시각 미정", outcome: "problem" },
-    ],
-    options: [
-      { label: "오전 8시", description: "출근 전" },
-      { label: "오전 10시", description: "업무 시간" },
-    ],
-    recommendation: "오전 10시",
-    risks: ["휴일에는 다음 평일로 넘겨요."],
-    prepared_environment: [],
-    resume_condition: "선택한 시각에 반영해요.",
-    attachments: [{ kind: "doc", path: docs[1]!.path, label: docs[1]!.title }],
-  });
+  if (choice)
+    await call(options, "request_human_handoff", {
+      kind: "product-decision",
+      project_id,
+      blocking_task_ids: [choice.id],
+      independent_work_to_continue: ["읽은 알림 중복 표시 방지"],
+      reason: "밤에 쌓인 알림을 몇 시에 보낼까요?\n\n" + details + " 질문의 마지막 문단.",
+      observations: [
+        { check: "같은 항목이 두 번 도착", result: "한 번만 표시", outcome: "pass" },
+        { check: "휴일", result: "발송 시각 미정", outcome: "problem" },
+      ],
+      options: [
+        { label: "오전 8시", description: "출근 전" },
+        { label: "오전 10시", description: "업무 시간" },
+      ],
+      recommendation: "오전 10시",
+      risks: ["휴일에는 다음 평일로 넘겨요."],
+      prepared_environment: [],
+      resume_condition: "선택한 시각에 반영해요.",
+      attachments: [{ kind: "doc", path: docs[1]!.path, label: docs[1]!.title }],
+    });
+  if (goal.includes("여러 단계")) {
+    for (const text of [
+      "재현할 수 있는 항목을 찾았어요.",
+      "같은 알림이 복제되는 조건을 확인했어요.",
+      "이미 읽은 항목을 걸러냈어요.",
+      "날짜가 바뀌는 경우를 확인했어요.",
+      "빈 목록을 검사했어요.",
+      "모든 검사를 마쳤어요.",
+    ])
+      await call(options, "say", { to: ["person"], text });
+  }
   await call(options, "say", {
     to: ["person"],
-    text:
-      "읽은 알림이 또 뜨는 문제를 고쳤어요. 아침에 몇 시에 보낼지만 정해주세요.\n\n" +
-      details +
-      " 보고 원문 끝.",
+    text: archive
+      ? "주간 알림을 묶어 뒀어요."
+      : variant
+        ? "읽지 않은 알림을 다른 색으로 구분했어요."
+        : "읽은 알림이 또 뜨는 문제를 고쳤어요. 아침에 몇 시에 보낼지만 정해주세요.\n\n" +
+          details +
+          " 보고 원문 끝.",
   });
   await call(options, "publish_artifact", {
     task_id: work.id,
@@ -151,10 +177,7 @@ export async function openBrief(
           await call(options, "say", { to: [reviewer.name], text: "알림 묶음 확인 " + (i + 1) });
         await call(options, "say", { to: ["person"], text: "중복 알림 검사를 마쳤어요." });
       }
-      await call(options, "request_merge", {
-        task_id: work.id,
-        note: details + "\n\n작업자 기록 끝.",
-      });
+      // Both reviews already finished this task. Leave the branch for a human selection.
       return;
     }
     await delay(150);

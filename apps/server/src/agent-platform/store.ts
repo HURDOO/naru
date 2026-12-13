@@ -1997,6 +1997,17 @@ export class AgentPlatformStore {
       .all() as string[];
   }
 
+  /** Newest checkout of each task comes first on the project map. */
+  listWorktrees(): AgentWorktree[] {
+    return (
+      this.#database
+        .prepare(
+          "SELECT * FROM agent_worktrees WHERE task_id IS NOT NULL ORDER BY created_at DESC, rowid DESC",
+        )
+        .all() as WorktreeRow[]
+    ).map(worktreeFromRow);
+  }
+
   /** Worktrees Naru made for these tasks (AP-D016). */
   listTaskWorktrees(taskIds: readonly string[]): AgentWorktree[] {
     if (taskIds.length === 0) return [];
@@ -2004,7 +2015,7 @@ export class AgentPlatformStore {
       this.#database
         .prepare(
           `SELECT * FROM agent_worktrees WHERE task_id IN (${taskIds.map(() => "?").join(", ")})
-           ORDER BY created_at`,
+           ORDER BY created_at, rowid`,
         )
         .all(...taskIds) as WorktreeRow[]
     ).map(worktreeFromRow);

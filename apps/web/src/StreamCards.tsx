@@ -2,7 +2,7 @@ import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentSession, Handoff } from "@naru/contracts/naru-agent/v1";
 import type { RoomView } from "@naru/contracts/naru-agent/v1/room";
 import { ApprovalAsk } from "./NextAsks";
-import { ReturnSummary, DecisionContext, DecisionGuard, MergeEvidence } from "./ReturnSummary";
+import { ReturnSummary, DecisionContext, DecisionGuard } from "./ReturnSummary";
 import { cardKey, decisionKey } from "./return-model";
 import { currentAppBasePath } from "./app-base-path";
 import { useAgentApp } from "./agent-context";
@@ -11,10 +11,11 @@ import type { InboxItem } from "./agent-model";
 import type { HandoffDrafts } from "./api";
 import { useDraft } from "./draft-storage";
 import { seenDraftFor, useHandoffDrafts } from "./handoff-drafts";
-import { excerpt, mergeHeadline, requestPreview } from "./reading-model";
+import { excerpt, requestPreview } from "./reading-model";
 import { ShortText } from "./Reading";
 import { openAddressInTab, opensThroughEntrance } from "./preview-open";
 import { RequestDetails } from "./RequestDetails";
+import { incoming } from "./catch-up";
 import { useStream } from "./stream-context";
 import {
   clock,
@@ -45,10 +46,19 @@ export function StreamColumn({
     () =>
       stream.rooms
         .flatMap((view) =>
-          roomTurns(view, (id) => app.working.has(id)).map((turn) => ({ view, turn })),
+          roomTurns(view, (id) => app.working.has(id))
+            .filter(
+              ({ turn }) =>
+                turn.kind !== "report" ||
+                (mode === "column" &&
+                  incoming(view.talk, stream.history.read(view.room.id), app.now).some(
+                    (t) => t.id === turn.talk.id,
+                  )),
+            )
+            .map((turn) => ({ view, turn })),
         )
         .sort((left, right) => compareTurns(left.turn, right.turn)),
-    [stream.rooms, app.working],
+    [stream.rooms, stream.history, app.working, app.now, mode],
   );
   // Answered rooms fold to one line for six hours (AP-D092).
   const folded = useMemo(
@@ -66,9 +76,7 @@ export function StreamColumn({
     (item) => item.kind !== "approval" && !inRooms(item, roomIds),
   ).length;
   const reports = cards.filter((card) => card.turn.turn.kind === "report").length;
-  const count =
-    cards.filter(({ turn }) => turn.turn.kind !== "report" && !turn.paused).length +
-    approvals.length;
+  const count = cards.filter(({ turn }) => turn.turn.kind !== "report").length + approvals.length;
   const activeProject = app.projects.find((p) => p.id === stream.newRoomProject) ?? app.projects[0];
   const urgent = cards.filter(
     ({ turn }) => turn.turn.kind === "request" && turn.turn.handoff.payload.urgentReason,
@@ -88,6 +96,25 @@ export function StreamColumn({
           {mode === "column" ? "내 차례 " + count : "진행 중 " + running.length}
           {reports > 0 ? " · 새 소식 " + reports : ""}
         </span>
+        {mode !== "column" && (
+          <button type="button" className="d-chip d-map-open" onClick={() => stream.openBranches()}>
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 20 20"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              aria-hidden="true"
+            >
+              <circle cx="5" cy="4" r="2" />
+              <circle cx="5" cy="16" r="2" />
+              <circle cx="15" cy="5" r="2" />
+              <path d="M5 6v8m0-1c0-5 10-1 10-6" />
+            </svg>
+            워크트리
+          </button>
+        )}
         {mode === "column" && onFold !== undefined && (
           <button className="d-icon" type="button" aria-label="줄기 칸 접기" onClick={onFold}>
             <svg
@@ -169,9 +196,7 @@ export function StreamColumn({
                 </div>
               </section>
             ) : (
-              <p className="d-empty-line">
-                지금은 내 차례가 없어요. 작업자가 보고할 게 생기면 여기에 와요.
-              </p>
+              <p className="d-empty-line">지금은 답을 기다리는 일이 없어요.</p>
             ))}
           {folded.map((row) => (
             <FoldRow
@@ -334,9 +359,9 @@ export function StreamCard({
   const hand = turn.turn.kind === "request" ? handTag(turn.turn.handoff) : null;
   const urgent = turn.turn.kind === "request" && Boolean(turn.turn.handoff.payload.urgentReason);
   const page = mode === "page";
-  const status = turn.paused ? "합치기 대기" : turn.turn.kind === "report" ? "새 소식" : "내 차례";
+  const status = turn.turn.kind === "report" ? "새 소식" : "내 차례";
   const label = `${app.projectName(view.room.projectId)} ${roomName(view)}, ${status}${urgent ? ", 긴급" : ""}`;
-  const said = cardText(view, turn);
+  const said = cardText(turn);
   const handoff = turn.turn.kind === "request" ? turn.turn.handoff : null;
   const drafts = handoff === null ? [] : draftOptions(handoff);
   // The draft shown with the request goes with every answer from this card (AP-D079).
@@ -436,7 +461,6 @@ export function StreamCard({
         <ShortText text={turn.turn.why} label="이유 전체 보기" />
       )}
       {handoff !== null && <DecisionContext view={view} handoff={handoff} drafts={versions} />}
-      {turn.turn.kind === "merge" && <MergeEvidence view={view} merge={turn.turn.merge} />}
       {drafts.length > 0 && (
         <DraftPictures drafts={drafts} mode={mode} versions={versions} onOpen={setSheet} />
       )}
@@ -517,8 +541,6 @@ function cardState(turn: RoomTurn): string | null {
       );
       return drafts.length > 0 ? `시안 ${drafts.length}개 나옴` : null;
     }
-    case "merge":
-      return null;
     case "limit":
       return null;
     case "report":
@@ -526,13 +548,11 @@ function cardState(turn: RoomTurn): string | null {
   }
 }
 
-function cardText(view: RoomView, turn: RoomTurn): string {
+function cardText(turn: RoomTurn): string {
   const item = turn.turn;
   switch (item.kind) {
     case "request":
       return requestPreview(item.handoff).lead;
-    case "merge":
-      return mergeHeadline(view, item.merge);
     case "limit":
       return "작업자 한 명 더 부를까요?";
     case "report":
@@ -818,44 +838,6 @@ function CardActions({
         );
       }
       reply = (words) => app.api.resolveHandoff(handoff, words, null, seen);
-      break;
-    }
-    case "merge": {
-      const merge = item.merge;
-      chips.push(
-        <button
-          key="yes"
-          disabled={turn.paused || stream.takingControl}
-          className="d-chip"
-          data-variant="primary"
-          type="button"
-          onClick={() =>
-            run("합치기를 허락했어요", () => app.api.answerMerge(merge.id, "person", true))
-          }
-        >
-          합쳐도 돼요
-        </button>,
-        <button
-          key="no"
-          className="d-chip"
-          type="button"
-          onClick={() =>
-            run("합치기를 미뤘어요", () => app.api.answerMerge(merge.id, "person", false))
-          }
-        >
-          아직
-        </button>,
-        <button
-          key="changes"
-          className="d-chip"
-          type="button"
-          onClick={() => stream.openRoom(view.room.id, "changes", item.merge.taskId)}
-        >
-          변경 보기
-        </button>,
-      );
-      if (turn.speaker !== null)
-        reply = (words) => app.api.sayInRoom(view.room.id, [turn.speaker!], words);
       break;
     }
     case "limit":

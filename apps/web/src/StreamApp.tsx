@@ -6,6 +6,8 @@ import { useMedia } from "./agent-dom";
 import type { NaruApi, WorkPreviewView } from "./api";
 import { NextScreenContext, type NextScreen } from "./next-context";
 import { PlaceScreen } from "./PlaceScreen";
+import { useReadingHistory } from "./conversation-reading";
+import { WorktreeMap } from "./WorktreeMap";
 import { RoomScreen } from "./RoomScreen";
 import {
   StreamContext,
@@ -57,7 +59,16 @@ export default function StreamApp(props: StreamAppProps): React.JSX.Element {
   const { api, projects, currentProjectId, mutationAllowed, onTakeControl } = props;
   const data = useAgentData({ api, projects, currentProjectId, mutationAllowed });
   const phone = useMedia(PHONE);
+  const history = useReadingHistory();
   const [view, setView] = useState<View>({ kind: "stream" });
+  const [branches, setBranches] = useState<{
+    projectId: string | undefined;
+    workProjectId: string | undefined;
+  } | null>(null);
+  const openBranches = useCallback(
+    (projectId?: string, workProjectId?: string) => setBranches({ projectId, workProjectId }),
+    [],
+  );
   const [newRoomProject, setNewRoomProject] = useState(currentProjectId);
 
   // A press made while another screen controls Naru runs here once this device has control.
@@ -158,6 +169,7 @@ export default function StreamApp(props: StreamAppProps): React.JSX.Element {
     setView({ kind: "stream" });
   }, []);
   const openRoom = useCallback((roomId: string, tab?: WorkTab, targetId?: string) => {
+    setBranches(null);
     setView({ kind: "room", roomId, tab: tab ?? null, targetId: targetId ?? null, at: Date.now() });
   }, []);
   const openProject = useCallback((projectId: string) => {
@@ -194,6 +206,9 @@ export default function StreamApp(props: StreamAppProps): React.JSX.Element {
       openStream,
       openRoom,
       openProject,
+      openBranches,
+      history,
+      mapOpen: branches !== null,
       currentRoomId: view.kind === "room" ? view.roomId : null,
       refreshRooms,
       newRoomProject,
@@ -207,6 +222,9 @@ export default function StreamApp(props: StreamAppProps): React.JSX.Element {
     [
       guard,
       newRoomProject,
+      openBranches,
+      branches,
+      history,
       openProject,
       openRoom,
       openStream,
@@ -291,6 +309,7 @@ export default function StreamApp(props: StreamAppProps): React.JSX.Element {
             {view.kind === "project" && (
               <PlaceScreen key={view.projectId} projectId={view.projectId} />
             )}
+            {branches && <WorktreeMap initial={branches} close={() => setBranches(null)} />}
             {toast !== null && (
               <p className="d-toast" role="status">
                 {toast}

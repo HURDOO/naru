@@ -47,7 +47,7 @@ export function mergeSubject(view: RoomView, merge: MergeRequest): string {
   return what;
 }
 
-/** A worker's proposal is for the lead first. Only an unanswered lead can be stood in for. */
+/** The lead checks order before the person can confirm the selection. */
 export function mergeDecision(view: RoomView, request: MergeRequest) {
   const reasons = view.tasks.find(({ task }) => task.id === request.taskId)?.mergeReasons ?? [];
   const lead =
@@ -59,7 +59,7 @@ export function mergeDecision(view: RoomView, request: MergeRequest) {
           ? "checking"
           : "ready";
   const blocked =
-    view.completedAt !== null ||
+    view.completedAt !== (request.roomCompletedAt ?? null) ||
     view.room.stoppedAt !== null ||
     request.status !== "open" ||
     request.person === "declined" ||
@@ -68,21 +68,16 @@ export function mergeDecision(view: RoomView, request: MergeRequest) {
         reason.startsWith("stale-") ||
         reason.includes("-review") ||
         reason.startsWith("open-handoff-") ||
+        reason === "missing-worktree-selection" ||
         reason === "room-closed",
     );
-  const forPerson = request.status === "open" && request.person === null && lead === "ready";
+  const forPerson = request.status === "open" && request.person !== "declined" && lead === "ready";
   return {
     lead,
     forPerson,
     canApprove: forPerson && !blocked,
     canStandIn: request.lead === null && lead === "checking" && !blocked,
   };
-}
-
-export function mergeHeadline(view: RoomView, merge: MergeRequest): string {
-  const what = mergeSubject(view, merge);
-  if (!mergeDecision(view, merge).canApprove) return what ? "합치기 대기 · " + what : "합치기 대기";
-  return what ? "합칠까요? " + what : "합칠까요?";
 }
 
 export function mergeSummary(view: RoomView, merge: MergeRequest) {

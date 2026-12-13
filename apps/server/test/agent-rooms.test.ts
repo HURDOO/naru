@@ -224,7 +224,7 @@ describe("returning to rooms (AP-T39)", () => {
     expect(f.core.getRoomView(HUMAN, b.room.id).handoffs).toEqual([]);
   });
 
-  it("routes a missing review to the lead even with an early merge request and respects a held reviewer", () => {
+  it("refuses worker integration and routes a missing review to the lead and respects a held reviewer", () => {
     const f = returning();
     const a = f.open("전환 효과 유지");
     const taskId = f.start(a, "끊김 수정");
@@ -240,7 +240,10 @@ describe("returning to rooms (AP-T39)", () => {
       role: "reviewer",
       runtime: "claude",
     });
-    f.core.requestMerge(f.ctx(worker), { taskId, note: "미리 요청", headCommit: "9".repeat(40) });
+    expectCode(
+      () => f.tool("request_merge").run(f.core, worker, { task_id: taskId, note: "미리 요청" }),
+      "AGENT_ROLE_DENIED",
+    );
     f.advance(12);
     f.approving.add(reviewer.id);
     expect(f.monitor.tick()).toHaveLength(0);
@@ -647,6 +650,46 @@ describe("workers in a room (AP-D089, AP-D091)", () => {
     });
   });
 
+  it("resumes the right channel outside a clipped tail without changing receipts or crossing rooms", () => {
+    const f = fixture();
+    const { room, worker } = f.open("새로고침");
+    const { room: other } = f.open("다른 방");
+    const first = f.core.say(f.ctx(HUMAN), { roomId: room.id, to: [worker], text: "첫 지시" });
+    const place = f.core.say(f.ctx(HUMAN), {
+      roomId: null,
+      projectId: f.transfer.id,
+      to: ["all"],
+      text: "다른 대화",
+    });
+    const replies = Array.from({ length: 105 }, (_, n) =>
+      f.core.say(f.ctx(as(worker)), {
+        roomId: room.id,
+        to: ["person"],
+        text: "확인 " + n,
+      }),
+    );
+    const scope = { roomId: room.id };
+    const page = f.core.conversationFrom(HUMAN, first.id, scope);
+    expect(page).toHaveLength(101);
+    expect(page[0]).toMatchObject({
+      id: first.id,
+      receipts: [{ agentSessionId: worker, deliveredAt: null }],
+    });
+    expect(page.at(-1)?.id).toBe(replies[99]!.id);
+    expect(f.core.conversationFrom(HUMAN, page.at(-1)!.id, scope).map((t) => t.id)).toEqual(
+      replies.slice(99).map((t) => t.id),
+    );
+    expect(f.core.conversationFrom(HUMAN, place.id, { projectId: f.transfer.id })).toMatchObject([
+      { id: place.id },
+    ]);
+    expectCode(() => f.core.conversationFrom(HUMAN, place.id, scope), "AGENT_NOT_FOUND");
+    expectCode(
+      () => f.core.conversationFrom(HUMAN, first.id, { roomId: other.id }),
+      "AGENT_NOT_FOUND",
+    );
+    expectCode(() => f.core.conversationFrom(as(worker), first.id, scope), "AGENT_ROLE_DENIED");
+  });
+
   it("gives a room's worker what only orchestrators had, and only in its room", () => {
     const f = fixture();
     const { room, worker } = f.open("쿠키 정리");
@@ -691,6 +734,24 @@ describe("merging a room's task (AP-D090)", () => {
       taskId: task.id,
     }).id;
     f.idle(reviewer);
+    const workProjectId = f.core.getRoomView(HUMAN, room.id).tasks[0]!.workProjectId!;
+    f.core.updateTask(f.ctx(as(worker)), {
+      taskId: task.id,
+      expectedRevision: task.revision,
+      status: "review",
+    });
+    const pair = {
+      headCommit: "abc1234def5678".padEnd(40, "0"),
+      targetBranch: "main",
+      targetCommit: "5".repeat(40),
+    };
+    const prepare = (requestId: string | null = null, headCommit = pair.headCommit) =>
+      f.core.requestMerge(f.ctx(HUMAN), {
+        workProjectId,
+        pair: { ...pair, headCommit },
+        requestId,
+        fileDigests: [],
+      });
     const intentVersion = f.core.readRoom(as(reviewer), room.id).tasks[0]!.intentVersion;
     for (const kind of ["correctness", "intent"] as const) {
       f.core.submitReview(f.ctx(as(reviewer)), {
@@ -702,8 +763,67 @@ describe("merging a room's task (AP-D090)", () => {
         findings: "ok",
       });
     }
-    return { ...f, room, worker, task, reviewer, intentVersion };
+    return { ...f, room, worker, task, reviewer, intentVersion, prepare, workProjectId, pair };
   }
+
+  it("finishes reviewed work in place and keeps the worktree after closing the room", () => {
+    const f = merging();
+    const { core, room, ctx, worker, task } = f;
+    expect(core.getRoomView(HUMAN, room.id).mergeRequests).toEqual([]);
+    expect(core.getTaskDetail(HUMAN, task.id).task.status).toBe("done");
+    expectCode(
+      () =>
+        core.requestMerge(ctx(as(worker)), {
+          pair: f.pair,
+          workProjectId: f.workProjectId,
+          requestId: null,
+          fileDigests: [],
+        }),
+      "AGENT_ROLE_DENIED",
+    );
+    core.publishArtifact(ctx(as(worker)), {
+      taskId: task.id,
+      kind: "commit",
+      reference: f.pair.headCommit,
+    });
+    expect(core.jobCompletionPlan(HUMAN, room.id)).toMatchObject({
+      openTasks: 0,
+      worktrees: [{ mergeCommit: null }],
+    });
+    core.completeJob(ctx(HUMAN), { goalId: room.id, retireAgentSessionIds: [] });
+    expect(core.roomBranches(HUMAN)).toMatchObject([
+      { completed: true, merged: false, request: null, branch: "naru/cookie-1234abcd" },
+    ]);
+    expectCode(() => f.prepare(), "AGENT_INVALID_STATE");
+    expectCode(() => core.roomBranches(as(worker)), "AGENT_ROLE_DENIED");
+    const completedAt = core.getRoomView(HUMAN, room.id).completedAt!;
+    const afterClose = (roomCompletedAt: string) =>
+      core.requestMerge(ctx(HUMAN), {
+        pair: f.pair,
+        workProjectId: f.workProjectId,
+        roomCompletedAt,
+        requestId: null,
+        fileDigests: [],
+      });
+    expectCode(() => afterClose("2020-01-01T00:00:00.000Z"), "AGENT_REVISION_STALE");
+    const request = afterClose(completedAt);
+    core.answerMerge(ctx(as(f.cabin)), { requestId: request.id, as: "lead", approve: true });
+    expect(core.mergeGate(HUMAN, task.id).reasons).toEqual(["missing-person-approval"]);
+    expect(core.getRoomView(HUMAN, room.id).completedAt).toBe(completedAt);
+    core.reopenJob(ctx(HUMAN), { goalId: room.id, verbatim: "이어서 확인해 줘" });
+    const next = core.getRoomView(HUMAN, room.id);
+    expect(next.talk.at(-1)).toMatchObject({
+      kind: "say",
+      text: "이어서 확인해 줘",
+      to: [worker],
+      receipts: [{ agentSessionId: worker, deliveredAt: null }],
+    });
+    expect(core.mergeGate(HUMAN, task.id).reasons).toContain("stale-intent-instructions");
+    expectCode(
+      () => core.answerMerge(ctx(HUMAN), { requestId: request.id, as: "person", approve: true }),
+      "AGENT_REVISION_STALE",
+    );
+  });
 
   it("points the orchestrator and the worker to a reviewer instead of the person (12-11: the worker asked the person for a review-only agent)", () => {
     const f = fixture();
@@ -758,13 +878,9 @@ describe("merging a room's task (AP-D090)", () => {
 
   it("blocks intent findings and invalidates both reviews and approvals after human input changes", () => {
     const f = merging();
-    const { core, task, room, worker, reviewer, ctx, intentVersion } = f;
+    const { core, task, room, reviewer, ctx, intentVersion } = f;
     const headCommit = "abc1234def5678".padEnd(40, "0");
-    const request = core.requestMerge(ctx(as(worker)), {
-      taskId: task.id,
-      headCommit,
-      note: "전환 효과",
-    });
+    const request = f.prepare();
     core.answerMerge(ctx(HUMAN), { requestId: request.id, as: "person", approve: true });
     core.answerMerge(ctx(as(f.cabin)), { requestId: request.id, as: "lead", approve: true });
     expect(core.mergeGate(HUMAN, task.id).open).toBe(true);
@@ -777,7 +893,7 @@ describe("merging a room's task (AP-D090)", () => {
     };
     core.submitReview(ctx(as(reviewer)), { ...review, verdict: "needs-changes" });
     expect(core.mergeGate(HUMAN, task.id).reasons).toContain("intent-review-needs-changes");
-    expectCode(() => core.authorizeMerge(as(worker), task.id), "AGENT_INVALID_STATE");
+    expectCode(() => core.authorizeMerge(HUMAN, task.id), "AGENT_INVALID_STATE");
     core.say(ctx(HUMAN), {
       roomId: room.id,
       to: ["all"],
@@ -807,11 +923,7 @@ describe("merging a room's task (AP-D090)", () => {
   it("needs the person's approval and the orchestrator's OK for the commit asked", () => {
     const f = merging();
     expect(f.core.mergeGate(HUMAN, f.task.id).reasons).toEqual(["no-merge-request"]);
-    const request = f.core.requestMerge(f.ctx(as(f.worker)), {
-      taskId: f.task.id,
-      note: "쿠키 만료 30일",
-      headCommit: "abc1234def5678".padEnd(40, "0"),
-    });
+    const request = f.prepare();
     expect(f.core.mergeGate(HUMAN, f.task.id).reasons).toEqual([
       "missing-person-approval",
       "missing-lead-ok",
@@ -819,7 +931,7 @@ describe("merging a room's task (AP-D090)", () => {
     // The ask wakes the orchestrator at once.
     expect(f.core.eventConcernsAgent(lastOf(f.events, "job.message"), f.cabin)).toBe(true);
     f.core.answerMerge(f.ctx(HUMAN), { requestId: request.id, as: "person", approve: true });
-    expect(f.core.eventConcernsAgent(lastOf(f.events, "job.message"), f.worker)).toBe(true);
+    expect(f.core.eventConcernsAgent(lastOf(f.events, "job.message"), f.worker)).toBe(false);
     // Another project's orchestrator cannot answer; this project's does, with the tool.
     expectCode(
       () =>
@@ -832,11 +944,12 @@ describe("merging a room's task (AP-D090)", () => {
     );
     f.tool("answer_merge").run(f.core, as(f.cabin), { request_id: request.id, ok: true });
     expect(f.core.mergeGate(HUMAN, f.task.id)).toEqual({ open: true, reasons: [] });
-    expect(f.core.authorizeMerge(as(f.worker), f.task.id).branch).toBe("naru/cookie-1234abcd");
+    expectCode(() => f.core.authorizeMerge(as(f.worker), f.task.id), "AGENT_ROLE_DENIED");
+    expect(f.core.authorizeMerge(HUMAN, f.task.id).branch).toBe("naru/cookie-1234abcd");
     // Only the approved commit merges; a new commit needs a new ask.
     expectCode(() => f.core.assertMergeHead(f.task.id, "fff0000"), "AGENT_INVALID_STATE");
     f.core.assertMergeHead(f.task.id, "abc1234def5678".padEnd(40, "0"));
-    f.core.recordMerge(f.ctx(as(f.worker)), {
+    f.core.recordMerge(f.ctx(HUMAN), {
       taskId: f.task.id,
       commit: "0123456789ab",
       summary: "merged",
@@ -848,11 +961,7 @@ describe("merging a room's task (AP-D090)", () => {
 
   it("rejects late approval and a proxy override during a lead hold, then reuses the same ask", () => {
     const f = merging();
-    const request = f.core.requestMerge(f.ctx(as(f.worker)), {
-      taskId: f.task.id,
-      note: "쿠키",
-      headCommit: "abc1234def5678".padEnd(40, "0"),
-    });
+    const request = f.prepare();
     const answer = (approve: boolean) =>
       f.core.answerMerge(f.ctx(as(f.cabin)), {
         requestId: request.id,
@@ -881,32 +990,124 @@ describe("merging a room's task (AP-D090)", () => {
       "missing-person-approval",
       "lead-wait",
     ]);
-    expectCode(() => f.core.authorizeMerge(as(f.worker), f.task.id), "AGENT_INVALID_STATE");
+    expectCode(() => f.core.authorizeMerge(HUMAN, f.task.id), "AGENT_INVALID_STATE");
+    expectCode(() => f.prepare(request.id), "AGENT_INVALID_STATE");
     answer(true);
     expect(f.core.mergeGate(HUMAN, f.task.id).reasons).toEqual(["missing-person-approval"]);
     f.core.answerMerge(f.ctx(HUMAN), { requestId: request.id, as: "person", approve: true });
     expect(f.core.mergeGate(HUMAN, f.task.id).open).toBe(true);
   });
 
+  it("settles old review-only work on close, without writing on read or assuming mismatched commits passed", () => {
+    const restoreReview = () => {
+      const f = merging();
+      const current = f.core.getTaskDetail(HUMAN, f.task.id).task;
+      f.repository.agentPlatform.updateTask(
+        { ...current, status: "review", revision: current.revision + 1 },
+        current.revision,
+      );
+      return f;
+    };
+    const f = restoreReview();
+    expect(f.core.jobCompletionPlan(HUMAN, f.room.id)).toMatchObject({
+      openTasks: 0,
+      worktrees: [{ mergeCommit: null }],
+    });
+    expect(f.core.getTaskDetail(HUMAN, f.task.id).task.status).toBe("review");
+    f.core.completeJob(f.ctx(HUMAN), { goalId: f.room.id, retireAgentSessionIds: [] });
+    expect(f.core.getTaskDetail(HUMAN, f.task.id).task.status).toBe("done");
+    expect(f.core.getRoomView(HUMAN, f.room.id).mergeRequests).toEqual([]);
+
+    const changed = restoreReview();
+    changed.core.submitReview(changed.ctx(as(changed.reviewer)), {
+      taskId: changed.task.id,
+      kind: "intent",
+      findings: "다른 변경",
+      verdict: "pass",
+      reviewedCommit: "a".repeat(40),
+      intentVersion: changed.intentVersion,
+    });
+    expect(changed.core.jobCompletionPlan(HUMAN, changed.room.id).openTasks).toBe(1);
+    expectCode(
+      () =>
+        changed.core.completeJob(changed.ctx(HUMAN), {
+          goalId: changed.room.id,
+          retireAgentSessionIds: [],
+        }),
+      "AGENT_INVALID_STATE",
+    );
+  });
+
+  it("carries a lead hold to a newly selected archive without granting a proxy override", () => {
+    const f = merging();
+    const old = f.prepare();
+    const answer = (id: string, approve: boolean) =>
+      f.core.answerMerge(f.ctx(as(f.cabin)), { requestId: id, as: "lead", approve });
+    answer(old.id, false);
+    f.core.completeJob(f.ctx(HUMAN), { goalId: f.room.id, retireAgentSessionIds: [] });
+    const roomCompletedAt = f.core.getRoomView(HUMAN, f.room.id).completedAt!;
+    const archived = f.core.requestMerge(f.ctx(HUMAN), {
+      pair: f.pair,
+      workProjectId: f.workProjectId,
+      roomCompletedAt,
+      requestId: old.id,
+      fileDigests: [],
+    });
+    expect(archived).toMatchObject({ lead: "wait", leadBy: f.cabin, person: null });
+    expectCode(() => answer(old.id, true), "AGENT_INVALID_STATE");
+    expectCode(
+      () => f.core.answerMerge(f.ctx(HUMAN), { requestId: archived.id, as: "lead", approve: true }),
+      "AGENT_INVALID_STATE",
+    );
+    answer(archived.id, true);
+    expect(f.core.mergeGate(HUMAN, f.task.id).reasons).toEqual(["missing-person-approval"]);
+  });
+
+  it("cannot inherit pre-map approvals even when both old answers and reviews agree", () => {
+    const f = merging();
+    const old = {
+      id: f.ctx(HUMAN).idempotencyKey,
+      taskId: f.task.id,
+      roomId: f.room.id,
+      requestedBy: f.worker,
+      headCommit: f.pair.headCommit,
+      note: f.task.title,
+      intentVersion: f.intentVersion,
+      person: "approved",
+      personAt: f.task.createdAt,
+      lead: "ok",
+      leadBy: f.cabin,
+      leadNote: null,
+      leadAt: f.task.createdAt,
+      status: "open",
+      createdAt: f.task.createdAt,
+      closedAt: null,
+    } as const;
+    f.repository.agentPlatform.rooms.insertMergeRequest(old);
+    expect(f.core.mergeGate(HUMAN, f.task.id).reasons).toEqual(["missing-worktree-selection"]);
+    expectCode(() => f.core.authorizeMerge(HUMAN, f.task.id), "AGENT_INVALID_STATE");
+    expect(f.prepare(old.id)).toMatchObject({
+      lead: null,
+      person: null,
+      workProjectId: f.workProjectId,
+    });
+  });
+
   it("lets the person answer for an orchestrator that is down, and a decline keeps it closed", () => {
     const f = merging();
-    const request = f.core.requestMerge(f.ctx(as(f.worker)), {
-      taskId: f.task.id,
-      note: "쿠키",
-      headCommit: "abc1234def5678".padEnd(40, "0"),
-    });
+    const request = f.prepare();
     f.core.answerMerge(f.ctx(HUMAN), { requestId: request.id, as: "lead", approve: true });
+    expectCode(
+      () => f.core.answerMerge(f.ctx(HUMAN), { requestId: request.id, as: "lead", approve: true }),
+      "AGENT_INVALID_STATE",
+    );
     f.core.answerMerge(f.ctx(HUMAN), { requestId: request.id, as: "person", approve: false });
     expect(f.core.mergeGate(HUMAN, f.task.id).reasons).toEqual(["person-declined"]);
-    // Asking again replaces the ask.
-    f.core.requestMerge(f.ctx(as(f.worker)), {
-      taskId: f.task.id,
-      note: "고쳤어요",
-      headCommit: "beef123".padEnd(40, "0"),
-    });
+    // A declined request remains separate until the person asks again on a reviewed pair.
+    expectCode(() => f.prepare(request.id, "beef123".padEnd(40, "0")), "AGENT_REVISION_STALE");
+    const fresh = f.prepare(request.id);
+    expect(fresh.id).not.toEqual(request.id);
     expect(f.core.mergeGate(HUMAN, f.task.id).reasons).toEqual([
-      "stale-correctness-commit",
-      "stale-intent-commit",
       "missing-person-approval",
       "missing-lead-ok",
     ]);

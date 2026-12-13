@@ -35,6 +35,56 @@ afterEach(async () => {
 });
 
 describe("Agent Platform browser API", () => {
+  it("lets readers inspect the map and rejects out-of-date controllers and old approval buttons", async () => {
+    const f = await createFixture(true);
+    const id = f.projectId;
+    const path = "/api/agent/room-worktrees";
+    const login = await f.login();
+    const reader = { origin, cookie: login.cookie, "x-csrf-token": login.csrfToken };
+    for (const url of [
+      path,
+      `/api/agent/projects/${id}/branches`,
+      `/api/agent/talk/${id}/next?roomId=${id}`,
+    ])
+      expect((await f.app.inject({ method: "GET", url, headers: { origin } })).statusCode).toBe(
+        401,
+      );
+    const map = await f.app.inject({ method: "GET", url: path, headers: reader });
+    expect(map.statusCode).toBe(200);
+    expect(map.json()).toEqual({ branches: [] });
+    const controller = await f.controller(login);
+    for (const action of ["prepare", "merge"]) {
+      const send = (headers: Record<string, string>) =>
+        f.app.inject({
+          method: "POST",
+          url: path + "/" + id + "/" + action,
+          headers,
+          payload: {
+            requestId: id,
+            idempotencyKey: id,
+            pair: {
+              headCommit: "a".repeat(40),
+              targetCommit: "b".repeat(40),
+              targetBranch: "main",
+            },
+          },
+        });
+      expect((await send({ origin })).statusCode).toBe(401);
+      expect((await send({ origin, cookie: login.cookie })).statusCode).toBe(403);
+      expect((await send(reader)).statusCode).toBe(409);
+      expect((await send({ ...controller, origin: "https://other.invalid" })).statusCode).toBe(403);
+      expect(
+        (await send({ ...controller, [NARU_SURFACE_GENERATION_HEADER]: "0" })).statusCode,
+      ).toBe(409);
+    }
+    const original = await f.app.inject({
+      method: "POST",
+      url: "/api/agent/merge-requests/" + id + "/answer",
+      headers: controller,
+      payload: { as: "person", approve: true, idempotencyKey: id },
+    });
+    expect(original.json()).toMatchObject({ code: "AGENT_INVALID_STATE" });
+  });
   it("fences project guidance by origin, session, CSRF, controller, idempotency and revision", async () => {
     const f = await createFixture(true);
     const url = "/api/agent/projects/" + f.projectId + "/guidance";

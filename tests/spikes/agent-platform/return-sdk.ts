@@ -126,11 +126,27 @@ async function react(options: Options, text: string) {
     projectGuidance?: { text?: string };
   }>(options, "read_room", {}, true);
   const project_id = room.room.projectId;
+  if (room.goal.includes("이어 읽기")) {
+    if (!initialized && text.includes("The person opened room")) {
+      initialized = true;
+      await call(options, "name_room", { title: "거래 내역 계산", stage: "talk" });
+      await call(options, "say", { to: ["person"], text: "금액을 확인할 준비가 됐어요." });
+    } else if (text.includes("모든 항목 확인")) {
+      for (let i = 1; i <= 517; i++)
+        await call(options, "say", {
+          to: ["person"],
+          text: i === 517 ? "517건의 합계가 맞아요." : "순서대로 확인 중 · " + i + "번",
+        });
+    } else if (text.includes("추가 확인")) {
+      await call(options, "say", { to: ["person"], text: "마지막 금액도 일치해요." });
+    }
+    return;
+  }
   if (!initialized && text.includes("The person opened room")) {
     initialized = true;
     if (room.goal.includes("알림")) {
       const { openBrief } = await briefActors();
-      await openBrief(call, options, room.room);
+      await openBrief(call, options, room.room, room.goal);
       return;
     }
     if (!text.includes("설치 예시는 pnpm") || room.projectGuidance?.text !== "설치 예시는 pnpm") {

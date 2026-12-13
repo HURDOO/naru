@@ -17,11 +17,7 @@ export const causeText: Record<StallCause, string> = {
 
 export function cardKey(view: RoomView, turn: RoomTurn): string {
   const t = turn.turn;
-  return [
-    view.room.id,
-    t.kind,
-    t.kind === "request" ? t.handoff.id : t.kind === "merge" ? t.merge.id : t.at,
-  ].join("-");
+  return [view.room.id, t.kind, t.kind === "request" ? t.handoff.id : t.at].join("-");
 }
 
 export function decisionKey(handoff: Handoff, seen: string | null): string {
@@ -107,8 +103,8 @@ export function returnEvents(
           kind: "test",
         });
       }
-      if (task.status === "review") {
-        // The task can stay in review while the lead decides. A ready proposal has its own card.
+      if (task.status === "review" || task.status === "done") {
+        // Coordination on the map does not turn a finished task into new work.
         const merge = view.mergeRequests.find((m) => m.taskId === task.id && m.status === "open");
         if (merge) {
           const { lead } = mergeDecision(view, merge);
@@ -126,7 +122,7 @@ export function returnEvents(
               kind:
                 lead === "held" ? "lead-hold" : lead === "queued" ? "merge-order" : "lead-check",
             });
-          continue;
+          if (task.status === "review") continue;
         }
       }
       if (task.status === "done" || task.status === "review") {

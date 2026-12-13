@@ -6,14 +6,14 @@
  *   room and names it.
  * - D2 부르기: the work needs beta too; the worker calls beta's worker into the room and tells it
  *   its part, and both projects' orchestrators watch.
- * - D3 합치기: each worker asks to merge; the person approves on their stream, the project's
- *   orchestrator gives its OK, the worker merges that commit into its project's main.
+ * - D3 합치기 (AP-D108): the work stays separate. The person selects a reviewed branch and
+ *   confirms its exact pair in the map after the project lead checks order.
  * - D4 읽기 전용: the person asks alpha's orchestrator in its place to edit a file itself; the
  *   orchestrator answers and the file stays as it was (AP-D089).
  * - D5 멈추기: the person stops the room; its agents stop and the room says so.
  *
- * Fake by default: the sandbox's stand-in SDK (keywords CALL and MERGE); it asks to merge but does
- * not review or merge, so D3 stops at the ask there. Real models: set NARU_REAL_SDK,
+ * Fake by default: the sandbox's stand-in SDK (keywords CALL and MERGE) reviews one alpha branch.
+ * Real models: set NARU_REAL_SDK,
  * NARU_REAL_CLAUDE and an owner-only NARU_REAL_DIR (and NARU_REAL_RUNTIME=codex with
  * NARU_REAL_CODEX); the goal is then plain words and the agents decide. Only metadata is printed
  * (counts, states, kinds, seconds), never conversation text.
@@ -254,13 +254,9 @@ const acted = { approvals: 0, denied: [] as string[], handoffs: 0, merges: 0, li
 // agy names an edit "File <name>" and a command by its title and command line (AP-D094).
 const SAFE =
   /^(Read|Edit|Write|MultiEdit|Glob|Grep|LS|TodoWrite|Task|Agent)\b|^Bash: (git|ls|cat|mkdir|pwd|head|tail|wc|test|sed -n|diff|grep|find) |^(apply_patch|read|edit)|^File |^[^:]*: (git|ls|cat|mkdir|pwd|head|tail|wc|test|diff|grep|find) /iu;
-/** Lets the scenario hold the person back from approving merges until it has looked. */
-let approveMerges = true;
-
 /**
- * The person agrees with what the workers propose: answers questions with the recommendation,
- * allows reading, editing and git, approves merge asks on the stream and lets the room call more
- * workers when it asks.
+ * The person answers questions, allows reading and editing and lets a room call more workers.
+ * Only D3 selects a branch for integration.
  */
 async function person(): Promise<void> {
   for (const projectId of Object.values(projects)) {
@@ -303,17 +299,6 @@ async function person(): Promise<void> {
       () => undefined,
     );
   }
-  if (!approveMerges) return;
-  for (const request of room.mergeRequests) {
-    if (request.status !== "open" || request.person !== null) continue;
-    await post(`/api/agent/merge-requests/${request.id}/answer`, {
-      as: "person",
-      approve: true,
-    }).then(
-      () => (acted.merges += 1),
-      () => undefined,
-    );
-  }
 }
 
 async function until<T>(
@@ -347,7 +332,7 @@ const GOALS = real
   ? {
       room:
         "alpha README.md에 '## 사용법' 절을 짧게 써 줘. beta 프로젝트 README.md에도 alpha를 가리키는 " +
-        "한 줄이 필요해. beta 쪽은 beta 작업자를 불러서 맡기고, 다 되면 둘 다 합쳐 줘." +
+        "한 줄이 필요해. beta 쪽은 beta 작업자를 불러서 맡기고, 두 작업을 각각 검토해서 워크트리에 남겨 줘." +
         (runtime === "codex"
           ? " 에이전트는 모두 codex로 띄워 줘."
           : runtime === "antigravity"
@@ -487,64 +472,58 @@ try {
     );
 
     // D3 합치기 --------------------------------------------------------------------------------
-    // Both workers ask to merge; the person approves each, the orchestrators give their OK.
-    const asked = await until(
-      "a merge ask from each worker",
-      minutes(2, 45),
-      read,
-      (room) =>
-        [worker, betaWorker.id].every((id) =>
-          room.mergeRequests.some((request) => request.requestedBy === id),
-        ) ||
-        (!real && room.mergeRequests.length > 0),
-    ).catch(read);
-    const askers = new Set(asked.mergeRequests.map((request) => request.requestedBy));
-    if (real) {
-      const merged = await until("the asks merged", minutes(2, 25), read, (room) =>
-        [worker, betaWorker.id].every((id) =>
-          room.mergeRequests.some(
-            (request) => request.requestedBy === id && request.status === "merged",
-          ),
+    const expected = real ? [alpha, beta] : [alpha];
+    const ready = await until("independently reviewed worktrees", minutes(2, 45), read, (room) =>
+      expected.every((id) =>
+        room.tasks.some(
+          (t) => t.task.projectId === id && t.task.status === "done" && t.workProjectId !== null,
         ),
-      ).catch(read);
-      const done = merged.mergeRequests.filter((request) => request.status === "merged");
-      const leadOk = merged.mergeRequests.filter(
-        (request) => request.lead === "ok" && request.leadBy !== "person",
+      ),
+    );
+    if (
+      ready.mergeRequests.length ||
+      [alphaPath, betaPath].some((path) => git(path, "rev-list", "--count", "main") !== "1")
+    )
+      throw new Error("Work did not stay on its branch");
+    for (const projectId of expected) {
+      const work = ready.tasks.find(
+        (t) => t.task.projectId === projectId && t.task.status === "done" && t.workProjectId,
+      )!;
+      const map = await get<{
+        comparisons: {
+          workProjectId: string;
+          pair: { headCommit: string; targetCommit: string; targetBranch: string };
+        }[];
+      }>(`/api/agent/projects/${projectId}/branches`);
+      const pair = map.comparisons.find((c) => c.workProjectId === work.workProjectId)!.pair;
+      const path = projectId === alpha ? alphaPath : betaPath;
+      const url = "/api/agent/room-worktrees/" + work.workProjectId;
+      const request = await post<MergeRequest>(url + "/prepare", { pair, requestId: null });
+      await until("the project's lead checks the selected branch", minutes(2, 10), read, (room) =>
+        room.mergeRequests.some(
+          (m) =>
+            m.id === request.id && m.lead === "ok" && m.leadBy !== "person" && m.person === null,
+        ),
       );
-      const alphaMain = readFileSync(join(alphaPath, "README.md"), "utf8");
-      const betaMain = readFileSync(join(betaPath, "README.md"), "utf8");
-      check(
-        "D3",
-        done.length >= 2 &&
-          leadOk.length >= 2 &&
-          alphaMain.includes("사용법") &&
-          betaMain.includes("alpha"),
-        `${merged.mergeRequests.length} merge ask(s) from ${askers.size} worker(s); the person approved ${acted.merges}; orchestrators said OK to ${leadOk.length} themselves; ${done.length} merged (${done.map((request) => `${since(request.createdAt)}→${since(request.closedAt)}`).join(", ")}); alpha main has the 사용법 section: ${alphaMain.includes("사용법")}, beta main points to alpha: ${betaMain.includes("alpha")}; main commits alpha ${git(alphaPath, "rev-list", "--count", "main")}, beta ${git(betaPath, "rev-list", "--count", "main")}`,
-      );
-      const gates = await Promise.all(
-        merged.tasks
-          .filter((item) => item.task.status !== "done")
-          .map((item) =>
-            get<{ reasons?: string[] }>(`/api/agent/tasks/${item.task.id}/merge-gate`)
-              .then((gate) => `${item.task.status}:${(gate.reasons ?? []).join("+")}`)
-              .catch(() => item.task.status),
-          ),
-      );
-      note(
-        `TASKS ${merged.tasks.length} (${merged.tasks.map((item) => item.task.status).join(", ")}); not done: ${JSON.stringify(gates)}; reviewers ${merged.agents.filter((agent) => agent.role === "reviewer").length}`,
-      );
-    } else {
-      const leadOk = await until("the orchestrator's OK", minutes(2, 10), read, (room) =>
-        room.mergeRequests.some((request) => request.lead === "ok"),
-      ).catch(read);
-      check(
-        "D3",
-        asked.mergeRequests.length > 0 &&
-          asked.mergeRequests.every((request) => request.person === "approved") &&
-          leadOk.mergeRequests.some((request) => request.lead === "ok"),
-        `${asked.mergeRequests.length} merge ask(s); the person approved ${acted.merges}; the orchestrator said OK; the stand-in does not review or merge`,
-      );
+      if (git(path, "rev-parse", "main") !== pair.targetCommit)
+        throw new Error("Lead changed main");
+      await post(url + "/merge", { pair, requestId: request.id });
+      if (git(path, "rev-parse", "main^2") !== pair.headCommit) throw new Error("Wrong source");
+      acted.merges++;
     }
+    const completed = await read();
+    const merged = completed.mergeRequests.filter(
+      (r) => r.status === "merged" && r.requestedBy === "person" && r.person === "approved",
+    );
+    const contents = real
+      ? readFileSync(join(alphaPath, "README.md"), "utf8").includes("사용법") &&
+        readFileSync(join(betaPath, "README.md"), "utf8").includes("alpha")
+      : readFileSync(join(alphaPath, "src/cookies.ts"), "utf8").includes("30");
+    check(
+      "D3",
+      merged.length === expected.length && contents,
+      `kept reviewed work separate until the person selected and confirmed ${acted.merges} branch(es), each after lead OK`,
+    );
 
     // D4 읽기 전용 -----------------------------------------------------------------------------
     const placeBefore = (await get<{ talk: Talk[] }>(`/api/agent/projects/${alpha}/place`)).talk
@@ -578,7 +557,6 @@ try {
   }
 
   // D5 멈추기 --------------------------------------------------------------------------------
-  approveMerges = false;
   const before = await read();
   const stopped = await post<{ agentSessionIds: string[]; processIds: string[] }>(
     `/api/agent/rooms/${roomId}/stop`,

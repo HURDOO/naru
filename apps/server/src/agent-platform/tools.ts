@@ -97,11 +97,6 @@ export interface AgentToolRuntime {
       projectId: string | null,
       attachments: readonly HandoffAttachment[],
     ): Promise<void>;
-    /** A room's merge ask at the branch's commit now (AP-D090). */
-    requestMerge?(
-      context: CommandContext,
-      input: { readonly taskId: string; readonly note: string },
-    ): Promise<unknown>;
     /** What a room's work places changed (AP-D092). */
     roomChanges?(places: readonly RoomWorkPlace[]): Promise<unknown>;
   };
@@ -966,7 +961,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
   ),
   readTool(
     "get_merge_gate",
-    "Check whether a task may be integrated: latest correctness and intent reviews must pass and no " +
+    "In rooms only the person can initiate and execute merges. Check the conditions: latest correctness and intent reviews must pass and no " +
       "open handoff may block it.",
     z.strictObject({ task_id: Id }),
     (core, actor, input) => core.mergeGate(actor, input.task_id),
@@ -1329,21 +1324,13 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
   ),
   writeTool(
     "request_merge",
-    "Ask to merge your room's task once it is done, reviewed and committed in its worktree. " +
-      "Report the outcome and checks briefly in room chat first. " +
-      "Naru keeps the current commit and asks the person after the orchestrator's OK. " +
-      "Do not ask in chat or repeat a held request. After both approvals call merge_task. " +
-      "A new commit needs a new ask.",
-    z.strictObject({
-      task_id: Id,
-      note: Text(NARU_AGENT_LIMITS.listItemCharacters).describe(
-        "One short sentence naming what changes for the person and any important limitation. Keep logs and file lists out.",
-      ),
-    }),
-    (_core, context, input, runtime) => {
-      const workspace = requireRuntime(runtime, "workspace");
-      if (workspace.requestMerge === undefined) throw runtimeUnavailable();
-      return workspace.requestMerge(context, { taskId: input.task_id, note: input.note });
+    "Retired for rooms. Leave reviewed work on its branch. Only the person can select a merge in the worktree map.",
+    z.strictObject({ task_id: Id, note: Text(NARU_AGENT_LIMITS.listItemCharacters) }),
+    () => {
+      throw new AgentPlatformError(
+        "AGENT_ROLE_DENIED",
+        "Leave the worktree separate. Only the person can start a merge in the worktree map.",
+      );
     },
   ),
   writeTool(
@@ -1432,7 +1419,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
     "create_worktree",
     "Create a git worktree and branch for a task next to the project (within Naru's approved " +
       "roots) and connect it as a Naru project the user can open. Work there, publish commits, " +
-      "then ask for reviews; merge_task integrates the branch.",
+      "then ask for reviews. In rooms, leave reviewed work in its own worktree.",
     z.strictObject({
       task_id: Id,
       slug: Text(40).describe("Short name for the branch and folder, e.g. login-screen."),
@@ -1445,7 +1432,7 @@ export const AGENT_TOOLS: readonly AgentTool[] = [
   ),
   writeTool(
     "merge_task",
-    "Integrate a task's branch into the branch checked out in its project with a merge commit " +
+    "Outside rooms only. Integrate a task's branch into the branch checked out in its project with a merge commit " +
       "once the merge gate is open, and mark the task done. Naru never pushes. A conflict is undone " +
       "and refused: merge the project branch into the task branch in its worktree, resolve it, get " +
       "it reviewed again.",

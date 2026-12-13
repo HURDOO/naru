@@ -102,7 +102,7 @@ export function roomChecks(
   );
   const taskById = new Map(view.tasks.map(({ task }) => [task.id, task]));
   const assigned = new Set<string>();
-  for (const { task, reviews, lastProgressAt, mergeReasons } of view.tasks) {
+  for (const { task, reviews, lastProgressAt, mergeReasons, workProjectId } of view.tasks) {
     if (!open(task)) continue;
     const id = task.assigneeAgentSessionId;
     if (id !== null) assigned.add(id);
@@ -125,6 +125,9 @@ export function roomChecks(
         (kind) => reviews?.filter((review) => review.kind === kind).at(-1)?.verdict !== "pass",
       ) ||
         mergeReasons?.some((reason) => reason.startsWith("stale-")));
+    // Work reviewed before the map was installed can still be in review. It needs no
+    // integration nudge, even after the person decides to keep it separate.
+    if (task.status === "review" && !waitingReview && workProjectId !== null) continue;
     const merge = mergeByTask.get(task.id);
     if (
       merge &&

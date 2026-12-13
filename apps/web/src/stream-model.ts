@@ -7,13 +7,12 @@ import type {
 import {
   TALK_ALL,
   TALK_PERSON,
-  type MergeRequest,
   type RoomView,
   type Talk,
 } from "@naru/contracts/naru-agent/v1/room";
 import type { AgentWorking } from "./api";
 import { liveActivity } from "./next-model";
-import { requestPreview, mergeDecision } from "./reading-model";
+import { requestPreview } from "./reading-model";
 
 /** "13:54", or "방금" within a minute. */
 export function clock(at: string): string {
@@ -87,7 +86,6 @@ export function projectTile(
 /** Why a room is the person's turn now; the first that applies leads its card. */
 export type Turn =
   | { readonly kind: "request"; readonly at: string; readonly handoff: Handoff }
-  | { readonly kind: "merge"; readonly at: string; readonly merge: MergeRequest }
   | { readonly kind: "limit"; readonly at: string; readonly by: string; readonly why: string }
   | { readonly kind: "report"; readonly at: string; readonly talk: Talk };
 
@@ -95,8 +93,6 @@ export interface RoomTurn {
   readonly turn: Turn;
   /** Other reasons it is the person's turn, behind the first. */
   readonly more: number;
-  /** Visible for context or deferral, but the person cannot approve it yet. */
-  readonly paused?: boolean;
   /** Who the card's input goes to; null when nobody (the whole room). */
   readonly speaker: string | null;
   /** Only a turn that needs a trip to the room carries a location hint. */
@@ -208,7 +204,7 @@ export function lastPersonAct(view: RoomView): PersonAct | null {
 }
 
 /**
- * Whether a room is the person's turn (AP-D092): an open request, a merge waiting for them, a
+ * Whether a room is the person's turn (AP-D092): an open request, a
  * worker's ask past the staffing limit, or every agent resting
  * after words to the person newer than the person's last.
  */
@@ -216,7 +212,7 @@ export function roomTurn(
   view: RoomView,
   working: (agentSessionId: string) => boolean,
 ): RoomTurn | null {
-  const turns = roomTurns(view, working).filter((turn) => !turn.paused);
+  const turns = roomTurns(view, working);
   const first = turns[0];
   return first === undefined ? null : { ...first, more: turns.length - 1 };
 }
@@ -236,16 +232,7 @@ export function roomTurns(
       here: handoff.kind !== "terminal-control",
     });
   }
-  for (const merge of view.mergeRequests) {
-    const decision = mergeDecision(view, merge);
-    if (!decision.forPerson) continue;
-    turns.push({
-      turn: { kind: "merge", at: merge.createdAt, merge },
-      paused: !decision.canApprove,
-      speaker: merge.requestedBy === TALK_PERSON ? null : merge.requestedBy,
-      here: true,
-    });
-  }
+  // Integration is optional. Only the worktree map offers it.
   const ask = view.room.limitAsk;
   if (ask !== null) {
     turns.push({
@@ -276,9 +263,8 @@ export function roomTurns(
 }
 
 export function compareTurns(a: RoomTurn, b: RoomTurn): number {
-  const priority = ({ turn, paused }: RoomTurn) => {
+  const priority = ({ turn }: RoomTurn) => {
     if (turn.kind === "report") return 4;
-    if (paused) return 3;
     if (turn.kind !== "request") return 2;
     if (turn.handoff.payload.urgentReason) return 0;
     return turn.handoff.kind === "security-or-external" || turn.handoff.kind === "terminal-control"
@@ -307,12 +293,7 @@ export function foldedRooms(
 ): FoldedRoom[] {
   const rows: FoldedRoom[] = [];
   for (const view of views) {
-    if (
-      turns.get(view.room.id) != null ||
-      view.completedAt !== null ||
-      view.mergeRequests.some((m) => m.status === "open" && m.person === null)
-    )
-      continue;
+    if (turns.get(view.room.id) != null || view.completedAt !== null) continue;
     const act = lastPersonAct(view);
     if (act === null || Date.parse(act.at) < since) continue;
     const { toPerson } = lastWords(view);
@@ -415,6 +396,7 @@ export function noteText(
     const who = answer[1] === "person" ? "내가" : "내가 총괄 대신";
     return `${who} 합치기를 ${answer[2] === "yes" ? "허락했어요" : "미뤘어요"}`;
   }
+  if (/^merge-failed:/u.test(talk.text)) return "합치지 못했어요. 워크트리에서 다시 확인해 주세요.";
   if (/^merged:/u.test(talk.text)) return "합쳤어요";
   if (talk.authorAgentSessionId !== null && talk.to.includes(TALK_PERSON)) {
     return `${nameOf(talk.authorAgentSessionId)}가 작업자를 하나 더 부르려 해요${talk.text === "" ? "" : ` · ${talk.text}`}`;

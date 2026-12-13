@@ -43,19 +43,13 @@ export function RoomNow({
   );
   const decision = (item: Turn) => (
     <button
-      key={
-        item.kind === "request"
-          ? item.handoff.id
-          : item.kind === "merge"
-            ? item.merge.id
-            : item.kind
-      }
+      key={item.kind === "request" ? item.handoff.id : item.kind}
       className="d-brief-ask"
       type="button"
       onClick={() => onTurn(item)}
     >
       <b>{actionLabel(item)}</b>
-      <span>{turnTitle(view, item)}</span>
+      <span>{turnTitle(item)}</span>
       <span aria-hidden="true">›</span>
     </button>
   );
@@ -193,6 +187,17 @@ export function RoomNow({
         </div>
       )}
       <div className="d-brief-links">
+        {view.tasks.some((row) => row.workProjectId) && (
+          <button
+            type="button"
+            onClick={() => {
+              const row = view.tasks.find((r) => r.workProjectId);
+              stream.openBranches(row?.task.projectId, row?.workProjectId ?? undefined);
+            }}
+          >
+            워크트리 지도 <span aria-hidden="true">›</span>
+          </button>
+        )}
         {view.documents.length > 0 && (
           <button type="button" onClick={() => onTab("doc")}>
             문서 {view.documents.length}개 <span aria-hidden="true">›</span>

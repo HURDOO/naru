@@ -49,6 +49,8 @@ import {
   TALK_ALL,
   TALK_PERSON,
   type MergeRequest,
+  type RoomBranch,
+  type BranchPair,
   type ProjectPlaceView,
   type ProjectGuidance,
   type Room,
@@ -2372,8 +2374,22 @@ export class AgentPlatformCore {
         ROLE_ORDER.indexOf(left.agent.role) - ROLE_ORDER.indexOf(right.agent.role) ||
         left.agent.createdAt.localeCompare(right.agent.createdAt),
     );
+    // In rooms a commit artifact can be the worker's own, still isolated commit. Only the
+    // integration receipt for this exact worktree authorizes cleanup (AP-D108).
+    const integrations = this.isRoom(goal.id) ? this.#store.rooms.listMergeRequests(goal.id) : null;
     const worktrees = this.#store.listTaskWorktrees([...ownTaskIds]).map((worktree) => {
       const task = tasks.find((item) => item.id === worktree.taskId)!;
+      if (integrations !== null) {
+        const merged = integrations.findLast(
+          (m) =>
+            m.status === "merged" && m.taskId === task.id && m.workProjectId === worktree.projectId,
+        );
+        return {
+          worktree,
+          task,
+          mergeCommit: task.status === "done" ? (merged?.mergeCommit ?? null) : null,
+        };
+      }
       const merge =
         task.status === "done"
           ? this.#store
@@ -2385,7 +2401,9 @@ export class AgentPlatformCore {
     });
     return {
       goal,
-      openTasks: tasks.filter((task) => OPEN_TASK_STATUSES.has(task.status)).length,
+      openTasks: tasks.filter(
+        (task) => OPEN_TASK_STATUSES.has(task.status) && !this.#reviewedInPlace(task, goal.id),
+      ).length,
       agents,
       worktrees,
     };
@@ -2413,9 +2431,14 @@ export class AgentPlatformCore {
         if (state?.completedAt) {
           throw new AgentPlatformError("AGENT_INVALID_STATE", "The job is already completed.");
         }
-        if (tasks.some((task) => OPEN_TASK_STATUSES.has(task.status))) {
+        const pending = tasks.filter((task) => OPEN_TASK_STATUSES.has(task.status));
+        if (pending.some((task) => !this.#reviewedInPlace(task, goal.id))) {
           throw new AgentPlatformError("AGENT_INVALID_STATE", "The job still has open tasks.");
         }
+        // A pre-map room could remain in review only because it never merged. Settle it
+        // as part of the explicit close, never as a side effect of reading the preview.
+        for (const task of pending)
+          this.#moveTask(task.id, { from: ["review"], to: "done", by: "review" }, events);
         const now = this.#timestamp();
         const retired: string[] = [];
         for (const id of new Set(input.retireAgentSessionIds)) {
@@ -2526,6 +2549,27 @@ export class AgentPlatformCore {
           data: { round: state.round + 1 },
         });
         events.push(instructionCreated(followUp));
+        const room = this.#store.rooms.getRoom(goal.id);
+        if (room) {
+          // The exact follow-up reaches the room, resets the exchange count and invalidates the
+          // old intent. A review cannot silently carry over to a new round of work.
+          const workers = this.#store.rooms
+            .listMembers(room.id)
+            .map((m) => m.agentSessionId)
+            .filter((id) => {
+              const member = this.#store.getAgentSession(id);
+              return member?.role === "worker" && !member.retiredAt;
+            });
+          if (room.stoppedAt !== null) this.#store.rooms.updateRoom({ ...room, stoppedAt: null });
+          this.#addTalk(events, {
+            projectId: room.projectId,
+            room,
+            author: null,
+            to: workers.length ? workers : [TALK_ALL],
+            kind: "say",
+            text: input.verbatim,
+          });
+        }
         return followUp.id;
       },
       (id) => this.#requireInstruction(id),
@@ -4795,6 +4839,9 @@ export class AgentPlatformCore {
         // move to review is a real change that wakes the orchestrator for the next review.
         if (review.verdict !== "pass") {
           this.#moveTask(task.id, { from: ["review"], to: "running", by: "review" }, events);
+        } else if (roomId !== null && this.#reviewedInPlace(task, roomId)) {
+          // Reviewed work is a result on its own. This never creates a merge ask or reserves files.
+          this.#moveTask(task.id, { from: ["review"], to: "done", by: "review" }, events);
         }
         return review.id;
       },
@@ -4809,6 +4856,47 @@ export class AgentPlatformCore {
   mergeGate(actor: Actor, taskId: string): { readonly open: boolean; readonly reasons: string[] } {
     const task = this.#requireTask(taskId);
     this.#authorize(actor, "state.read", task.projectId);
+    const roomId = this.roomOfTask(task.id);
+    const request = roomId === null ? null : this.#store.rooms.openMergeRequest(task.id);
+    const reasons = this.#reviewProblems(
+      task,
+      roomId,
+      request?.headCommit,
+      request?.roomCompletedAt,
+    );
+    if (roomId !== null) {
+      if (request === null) reasons.push("no-merge-request");
+      else {
+        if (!request.workProjectId || !request.targetBranch || !request.targetCommit)
+          reasons.push("missing-worktree-selection");
+        if (request.intentVersion !== this.#intentVersion(task, roomId))
+          reasons.push("stale-merge-instructions");
+        if (request.person === null) reasons.push("missing-person-approval");
+        else if (request.person === "declined") reasons.push("person-declined");
+        if (request.lead === null) reasons.push("missing-lead-ok");
+        else if (request.lead === "wait") reasons.push("lead-wait");
+        if (this.#store.rooms.overlappingMerges(request.id).some((other) => other.lead === "ok"))
+          reasons.push("other-room-first");
+      }
+    }
+    return { open: reasons.length === 0, reasons };
+  }
+
+  #reviewedInPlace(task: AgentTask, roomId: string): boolean {
+    return (
+      task.status === "review" &&
+      this.roomOfTask(task.id) === roomId &&
+      this.#store.listTaskWorktrees([task.id]).length > 0 &&
+      this.#reviewProblems(task, roomId).length === 0
+    );
+  }
+
+  #reviewProblems(
+    task: AgentTask,
+    roomId: string | null,
+    head?: string,
+    roomCompletedAt?: string,
+  ): string[] {
     const reviews = this.#store.listReviews(task.id);
     const reasons: string[] = [];
     for (const kind of ["correctness", "intent"] as const) {
@@ -4820,34 +4908,26 @@ export class AgentPlatformCore {
       .listOpenHandoffs(task.projectId)
       .filter((handoff) => handoff.payload.blockingTaskIds.includes(task.id));
     for (const handoff of blocking) reasons.push(`open-handoff-${handoff.kind}`);
-    // A room's task also needs the person's approval and its orchestrator's OK (AP-D090).
-    const roomId = this.roomOfTask(task.id);
     if (roomId !== null) {
-      const request = this.#store.rooms.openMergeRequest(task.id);
       const intent = this.#intentVersion(task, roomId);
-      if (request !== null && request.intentVersion !== intent)
-        reasons.push("stale-merge-instructions");
+      const expectedHead = head ?? reviews.at(-1)?.reviewedCommit;
       for (const kind of ["correctness", "intent"] as const) {
         const latest = reviews.filter((review) => review.kind === kind).at(-1);
         if (latest?.verdict !== "pass") continue;
         if (latest.intentVersion !== intent) reasons.push(`stale-${kind}-instructions`);
-        if (request !== null && latest.reviewedCommit !== request.headCommit)
+        if (!expectedHead || latest.reviewedCommit !== expectedHead)
           reasons.push(`stale-${kind}-commit`);
       }
       const room = this.#requireRoom(roomId);
-      if (room.stoppedAt !== null || this.#store.getJobState(roomId)?.completedAt)
+      const completed = this.#store.getJobState(roomId)?.completedAt ?? null;
+      if (
+        room.stoppedAt !== null ||
+        completed !== (roomCompletedAt ?? null) ||
+        (completed && task.status !== "done")
+      )
         reasons.push("room-closed");
-      if (request === null) reasons.push("no-merge-request");
-      else {
-        if (request.person === null) reasons.push("missing-person-approval");
-        else if (request.person === "declined") reasons.push("person-declined");
-        if (request.lead === null) reasons.push("missing-lead-ok");
-        else if (request.lead === "wait") reasons.push("lead-wait");
-        if (this.#store.rooms.overlappingMerges(request.id).some((other) => other.lead === "ok"))
-          reasons.push("other-room-first");
-      }
     }
-    return { open: reasons.length === 0, reasons };
+    return reasons;
   }
 
   // Workspace and merge (AP-D004 L5/L6, AP-D016) -------------------------------------------------
@@ -4924,6 +5004,7 @@ export class AgentPlatformCore {
   ): { readonly task: AgentTask; readonly branch: string } {
     const task = this.#requireTask(taskId);
     this.#authorize(actor, "task.merge", task.projectId);
+    if (this.roomOfTask(task.id) !== null) this.#requireHuman(actor);
     const gate = this.mergeGate(actor, task.id);
     if (!gate.open) {
       throw new AgentPlatformError(
@@ -4968,6 +5049,7 @@ export class AgentPlatformCore {
   ): Artifact {
     const task = this.#requireTask(input.taskId);
     this.#authorize(context.actor, "task.merge", task.projectId);
+    if (this.roomOfTask(task.id) !== null) this.#requireHuman(context.actor);
     return this.#command(
       context,
       "task.merge",
@@ -4998,6 +5080,7 @@ export class AgentPlatformCore {
           this.#store.rooms.updateMergeRequest({
             ...request,
             status: "merged",
+            mergeCommit: input.commit,
             closedAt: artifact.createdAt,
           });
           this.#wakeOverlappingLeads(request, events);
@@ -5117,6 +5200,57 @@ export class AgentPlatformCore {
     if (actor.kind !== "agent") return false;
     const agent = this.#store.getAgentSession(actor.agentSessionId);
     return agent !== null && isOrchestratorRole(agent.role);
+  }
+
+  /** The map includes preserved branches in older, completed rooms. No file paths. */
+  roomBranches(actor: Actor): RoomBranch[] {
+    this.#requireHuman(actor);
+    const seen = new Set<string>();
+    const result: RoomBranch[] = [];
+    for (const work of this.#store.listWorktrees()) {
+      const id = work.taskId;
+      if (!id) continue;
+      const roomId = this.roomOfTask(id);
+      if (!roomId) continue;
+      const task = this.#requireTask(id);
+      const current = !seen.has(id);
+      seen.add(id);
+      const requests = this.#store.rooms.listMergeRequests(roomId).filter((m) => m.taskId === id);
+      result.push({
+        projectId: task.projectId,
+        workProjectId: work.projectId,
+        branch: work.branch,
+        taskId: id,
+        title: task.title,
+        status: task.status,
+        current,
+        roomId,
+        roomTitle: roomTitle(this.#requireRoom(roomId), this.#requireInstruction(roomId)),
+        completed: !!this.#store.getJobState(roomId)?.completedAt,
+        merged: requests.some((m) => m.status === "merged" && m.workProjectId === work.projectId),
+        request: current ? (requests.findLast((m) => m.status === "open") ?? null) : null,
+      });
+    }
+    return result;
+  }
+
+  /** Refuse a stale selector even when a task now has a different registered branch. */
+  selectedWorktree(actor: Actor, workProjectId: string) {
+    this.#requireHuman(actor);
+    const work = this.#requireWorktree(workProjectId);
+    if (!work.taskId || !this.roomOfTask(work.taskId))
+      throw new AgentPlatformError("AGENT_INVALID_REFERENCE", "방의 워크트리만 선택할 수 있어요.");
+    const { task, branch } = this.taskBranch(actor, work.taskId);
+    if (
+      task.projectId !== work.parentProjectId ||
+      branch !== work.branch ||
+      this.#store.listTaskWorktrees([task.id]).at(-1)?.projectId !== workProjectId
+    )
+      throw new AgentPlatformError(
+        "AGENT_REVISION_STALE",
+        "작업 브랜치가 바뀌었어요. 분기를 다시 확인해 주세요.",
+      );
+    return { task, branch, request: this.#store.rooms.openMergeRequest(task.id) };
   }
 
   /** A room's tasks that have a worktree, with the project each merges into (AP-D092). */
@@ -5748,48 +5882,60 @@ export class AgentPlatformCore {
     );
   }
 
-  /**
-   * A worker asks to integrate its task (AP-D090): Naru keeps the commit it asks for. The person
-   * approves on their stream card, the orchestrator of the task's project gives its OK, and the
-   * merge then integrates only that commit. A newer ask replaces an open one.
-   */
+  /** A person selects a reviewed pair. Asking for coordination is not approval. */
   requestMerge(
     context: CommandContext,
     input: {
-      readonly taskId: string;
-      readonly note: string;
-      readonly headCommit: string;
-      readonly fileDigests?: readonly string[];
+      readonly workProjectId: string;
+      readonly pair: BranchPair;
+      readonly requestId: string | null;
+      readonly roomCompletedAt?: string | undefined;
+      readonly fileDigests: readonly string[];
     },
   ): MergeRequest {
-    const task = this.#requireTask(input.taskId);
-    const agent = this.#authorize(context.actor, "task.merge", task.projectId);
-    const roomId = this.roomOfTask(task.id);
-    if (roomId === null) {
-      throw new AgentPlatformError(
-        "AGENT_INVALID_STATE",
-        "Only a room's tasks ask to merge; outside rooms the orchestrator merges when the gate opens.",
-      );
-    }
+    const { task } = this.selectedWorktree(context.actor, input.workProjectId);
+    const roomId = this.roomOfTask(task.id)!;
     const room = this.#requireRoom(roomId);
-    if (agent !== null) this.#requireMember(room, agent);
-    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(input.headCommit)) {
-      throw new AgentPlatformError(
-        "AGENT_INVALID_STATE",
-        "The task branch has no commit to merge.",
-      );
-    }
     return this.#command(
       context,
       "room.merge_request",
       input,
       "merge_request",
       (events) => {
-        this.#requireOpenRoom(room);
+        // Preservation survives completion. Only an explicit selection *after* completion can
+        // coordinate an archived task. It never reopens the room or resumes a worker.
+        if (!input.roomCompletedAt) this.#requireOpenRoom(room);
         if (room.stoppedAt !== null)
           throw new AgentPlatformError("AGENT_INVALID_STATE", "This room is stopped.");
         const now = this.#timestamp();
         const open = this.#store.rooms.openMergeRequest(task.id);
+        if ((open?.id ?? null) !== input.requestId) {
+          throw new AgentPlatformError(
+            "AGENT_REVISION_STALE",
+            "합치기 상태가 바뀌었어요. 다시 확인해 주세요.",
+          );
+        }
+        // A hold survives both archival and an upgrade from an unbound legacy request.
+        // Let the map ask the lead again in the new context without allowing a proxy OK.
+        const hold =
+          open?.lead === "wait" &&
+          open.headCommit === input.pair.headCommit &&
+          open.intentVersion === this.#intentVersion(task, roomId)
+            ? open
+            : null;
+        if (hold && hold.workProjectId && hold.roomCompletedAt === input.roomCompletedAt)
+          throw new AgentPlatformError(
+            "AGENT_INVALID_STATE",
+            "총괄이 합치기를 보류했어요. 같은 요청에서 해제해야 해요.",
+          );
+        if (
+          !["done", "review"].includes(task.status) ||
+          this.#reviewProblems(task, roomId, input.pair.headCommit, input.roomCompletedAt).length
+        )
+          throw new AgentPlatformError(
+            "AGENT_REVISION_STALE",
+            "현재 커밋과 지시의 검토 및 열린 질문을 먼저 확인해 주세요.",
+          );
         if (open !== null) {
           this.#store.rooms.updateMergeRequest({ ...open, status: "closed", closedAt: now });
         }
@@ -5797,28 +5943,30 @@ export class AgentPlatformCore {
           id: this.#newId(),
           taskId: task.id,
           roomId: room.id,
-          requestedBy: agent?.id ?? "person",
-          headCommit: input.headCommit,
+          requestedBy: "person",
+          workProjectId: input.workProjectId,
+          ...(input.roomCompletedAt ? { roomCompletedAt: input.roomCompletedAt } : {}),
+          ...input.pair,
           intentVersion: this.#intentVersion(task, roomId),
-          note: input.note.trim(),
+          note: task.title,
           person: null,
           personAt: null,
-          lead: null,
-          leadBy: null,
-          leadNote: null,
-          leadAt: null,
+          lead: hold?.lead ?? null,
+          leadBy: hold?.leadBy ?? null,
+          leadNote: hold?.leadNote ?? null,
+          leadAt: hold?.leadAt ?? null,
           status: "open",
           createdAt: now,
           closedAt: null,
         };
         this.#store.rooms.insertMergeRequest(request);
-        this.#store.rooms.recordMergePaths(request.id, input.fileDigests ?? []);
+        this.#store.rooms.recordMergePaths(request.id, input.fileDigests);
         if (open?.lead === "ok") this.#wakeOverlappingLeads(open, events);
         const lead = this.leadProjectOrchestrator(task.projectId);
         this.#addTalk(events, {
           projectId: room.projectId,
           room,
-          author: agent?.id ?? null,
+          author: null,
           to: [TALK_PERSON, ...(lead === null || lead.retiredAt ? [] : [lead.id])],
           kind: "note",
           text: `merge:${request.id}`,
@@ -5830,9 +5978,8 @@ export class AgentPlatformCore {
   }
 
   /**
-   * An answer to a merge ask (AP-D090): the person's approval, or the orchestrator's OK, given by
-   * the orchestrator of the task's project or by the person in its place. Wakes the worker that
-   * asked.
+   * A lead's order decision, a human deferral or the final vote inside mergeBranch (AP-D108).
+   * None of these answers wakes a worker to execute a merge.
    */
   answerMerge(
     context: CommandContext,
@@ -5871,6 +6018,16 @@ export class AgentPlatformCore {
         const problems = this.mergeGate(context.actor, current.taskId).reasons;
         // The person may stand in for a missing answer, never overwrite a lead's explicit hold.
         // Reject clicks from a card rendered before the hold arrived, including a proxy OK.
+        if (
+          agent === null &&
+          input.as === "lead" &&
+          (current.lead !== null || current.person === "declined" || !input.approve)
+        ) {
+          throw new AgentPlatformError(
+            "AGENT_INVALID_STATE",
+            "아직 총괄의 답이 없는 요청만 대신 허락할 수 있어요.",
+          );
+        }
         if (input.approve && current.lead === "wait" && agent === null) {
           throw new AgentPlatformError(
             "AGENT_INVALID_STATE",
@@ -5890,6 +6047,7 @@ export class AgentPlatformCore {
               reason.startsWith("stale-") ||
               reason.includes("-review") ||
               reason.startsWith("open-handoff-") ||
+              reason === "missing-worktree-selection" ||
               reason === "room-closed",
           )
         ) {
@@ -5912,11 +6070,15 @@ export class AgentPlatformCore {
         this.#store.rooms.updateMergeRequest(next);
         if (!input.approve && current.lead === "ok") this.#wakeOverlappingLeads(current, events);
         const room = this.#requireRoom(current.roomId);
+        // A reviewed pre-v42 room may still be waiting for integration to finish the task.
+        if (input.as === "person" && !input.approve && this.#reviewedInPlace(task, room.id))
+          this.#moveTask(task.id, { from: ["review"], to: "done", by: "review" }, events);
         this.#addTalk(events, {
           projectId: room.projectId,
           room,
           author: agent?.id ?? null,
-          to: current.requestedBy === "person" ? [TALK_ALL] : [current.requestedBy],
+          // No worker will perform a room merge, including on requests from the previous UI.
+          to: [TALK_PERSON],
           kind: agent === null ? "note" : "watch",
           text:
             input.note?.trim() || `merge-${input.as}:${input.approve ? "yes" : "no"}:${current.id}`,
@@ -5924,6 +6086,40 @@ export class AgentPlatformCore {
         return current.id;
       },
       (id) => this.#store.rooms.getMergeRequest(id)!,
+    );
+  }
+
+  /** A failed Git operation grants no authority to retry and must not hold a sibling's place. */
+  closeFailedMerge(context: CommandContext, requestId: string): void {
+    this.#requireHuman(context.actor);
+    this.#command(
+      context,
+      "room.merge_answer",
+      { requestId, failed: true },
+      "merge_request",
+      (events) => {
+        const current = this.#store.rooms.getMergeRequest(requestId);
+        if (!current) throw notFound("merge request");
+        if (current.status === "open" && current.lead !== "wait") {
+          this.#store.rooms.updateMergeRequest({
+            ...current,
+            status: "closed",
+            closedAt: this.#timestamp(),
+          });
+          this.#wakeOverlappingLeads(current, events);
+          const room = this.#requireRoom(current.roomId);
+          this.#addTalk(events, {
+            projectId: room.projectId,
+            room,
+            author: null,
+            to: [TALK_PERSON],
+            kind: "note",
+            text: "merge-failed:" + current.id,
+          });
+        }
+        return requestId;
+      },
+      () => undefined,
     );
   }
 
@@ -5956,8 +6152,7 @@ export class AgentPlatformCore {
     if (request === null || request.headCommit !== headCommit) {
       throw new AgentPlatformError(
         "AGENT_INVALID_STATE",
-        `The task branch is at ${headCommit.slice(0, 12)}, not the commit the person approved. ` +
-          "Ask again with request_merge.",
+        "작업 커밋이 달라졌어요. 워크트리에서 변경과 검토를 다시 확인해 주세요.",
       );
     }
   }
@@ -6156,6 +6351,26 @@ export class AgentPlatformCore {
     };
   }
 
+  /** A bounded continuation for a reader whose bookmark predates the live window (AP-D107). */
+  conversationFrom(
+    actor: Actor,
+    id: string,
+    scope: { roomId: string } | { projectId: string },
+  ): Talk[] {
+    this.#requireHuman(actor);
+    const anchor = this.#store.rooms.getTalk(id);
+    if (
+      !anchor ||
+      ("roomId" in scope
+        ? anchor.roomId !== scope.roomId
+        : anchor.roomId !== null || anchor.projectId !== scope.projectId)
+    )
+      throw notFound("talk");
+    if (anchor.roomId) this.#requireRoom(anchor.roomId);
+    else this.#requireProject(anchor.projectId);
+    return this.#withReceipts(this.#store.rooms.talkFrom(anchor, 101));
+  }
+
   /** One room with what its screen and its stream card need (AP-D092). */
   getRoomView(actor: Actor, roomId: string, talkLimit?: number): RoomView {
     this.#requireHuman(actor);
@@ -6215,7 +6430,7 @@ export class AgentPlatformCore {
             }
           : {}),
         reviews: reviews.filter((r) => reviews.findLast((other) => other.kind === r.kind) === r),
-        ...(merges.some((m) => m.status === "open")
+        ...(workProjectId !== null || merges.some((m) => m.status === "open")
           ? { mergeReasons: this.mergeGate(actor, task.id).reasons }
           : {}),
       };
@@ -6459,6 +6674,9 @@ export class AgentPlatformCore {
         ? "A merge was asked."
         : `Merge request ${request.id} for task ${request.taskId} at ${request.headCommit}: ${request.note}\n` +
             `Same files in other open requests: ${JSON.stringify(this.#store.rooms.overlappingMerges(request.id))}.\n` +
+            (request.targetBranch
+              ? `Target: ${request.targetBranch} at ${request.targetCommit}. The person will execute in the map.\n`
+              : "") +
             "Check current reviews and order with read_room, then answer_merge. Allow only one overlapping request at a time. Recheck after the earlier merge.";
     }
     const answer = /^merge-(person|lead):(yes|no):(.+)$/u.exec(talk.text);

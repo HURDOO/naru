@@ -4,6 +4,7 @@ import type { MergeRequest, RoomView } from "@naru/contracts/naru-agent/v1/room"
 import { ChatMarkdown } from "./agent-ui";
 import { ReadMore } from "./Reading";
 import { excerpt, mergeSummary, needsFullRequest } from "./reading-model";
+import { ReturnRooms } from "./CatchUp";
 import { useAgentApp } from "./agent-context";
 import { currentAppBasePath } from "./app-base-path";
 import type { HandoffDrafts } from "./api";
@@ -71,7 +72,20 @@ export function ReturnSummary({
       /* In-memory reading still works. */
     }
   };
+  // A completed result already includes its test status in the room recap.
+  const results = new Set(
+    stream.rooms.flatMap((view) =>
+      view.tasks
+        .filter((row) => row.task.status === "done" && row.latestTest?.exitCode === 0)
+        .map((row) => "test-" + row.task.id),
+    ),
+  );
+  const highlight = events.filter(
+    (e) => e.kind !== "done" && e.kind !== "review" && !results.has(e.id),
+  );
   const limit = Math.max(2, alerts);
+  const displayed = all ? events : highlight.slice(0, limit);
+  const folded = events.length > Math.min(limit, highlight.length);
   const canMark = events.some((e) => e.kind !== "check" && e.kind !== "waiting");
   const label =
     last === 0
@@ -91,41 +105,47 @@ export function ReturnSummary({
           {count > 0 ? "내 차례 " + count + "건" : "기다리는 요청 없음"}
           {urgent > 0 ? " · 긴급 " + urgent + "건" : ""}
         </span>
-        <small>{label}</small>
       </div>
+      <ReturnRooms />
       {events.length > 0 && (
         <>
-          <ul className="d-history">
-            {(all ? events : events.slice(0, limit)).map((event) => {
-              const view = stream.rooms.find((v) => v.room.id === event.roomId);
-              const line = (
-                <>
-                  <span data-status={event.kind}>{badge[event.kind]}</span>
-                  <span>{event.title}</span>
-                  <time dateTime={event.at}>{clock(event.at)}</time>
-                </>
-              );
-              return (
-                <li key={event.id}>
-                  {view ? (
-                    <button
-                      type="button"
-                      title={roomName(view)}
-                      onClick={() =>
-                        stream.openRoom(view.room.id, event.kind === "preview" ? "preview" : "now")
-                      }
-                    >
-                      {line}
-                    </button>
-                  ) : (
-                    <div>{line}</div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
+          {displayed.length > 0 && (
+            <ul className="d-history">
+              {displayed.map((event) => {
+                const view = stream.rooms.find((v) => v.room.id === event.roomId);
+                const line = (
+                  <>
+                    <span data-status={event.kind}>{badge[event.kind]}</span>
+                    <span>{event.title}</span>
+                    <time dateTime={event.at}>{clock(event.at)}</time>
+                  </>
+                );
+                return (
+                  <li key={event.id}>
+                    {view ? (
+                      <button
+                        type="button"
+                        title={roomName(view)}
+                        onClick={() =>
+                          stream.openRoom(
+                            view.room.id,
+                            event.kind === "preview" ? "preview" : "now",
+                          )
+                        }
+                      >
+                        {line}
+                      </button>
+                    ) : (
+                      <div>{line}</div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
           <div className="d-history-links">
-            {events.length > limit && (
+            <small>{label}</small>
+            {folded && (
               <button
                 type="button"
                 className="d-link"
@@ -135,9 +155,9 @@ export function ReturnSummary({
                 {all ? "접기" : "기록 " + events.length + "건 모두 보기"}
               </button>
             )}
-            {canMark && (all || events.length <= limit) && (
+            {canMark && (all || !folded) && (
               <button className="d-link" type="button" onClick={mark}>
-                여기까지 읽음
+                기록만 읽음
               </button>
             )}
           </div>

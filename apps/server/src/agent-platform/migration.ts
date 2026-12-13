@@ -1,6 +1,21 @@
 import type { DatabaseMigration } from "../database.js";
 import { pickAgentNameWord } from "./agent-names.js";
 
+/** Bind a room merge to one worktree and target. Older approvals have no such authority. */
+export const AGENT_BRANCH_MIGRATION: DatabaseMigration = {
+  version: 42,
+  migrate(database) {
+    database.exec(`
+      ALTER TABLE agent_merge_requests ADD COLUMN work_project_id TEXT;
+      ALTER TABLE agent_merge_requests ADD COLUMN target_branch TEXT;
+      ALTER TABLE agent_merge_requests ADD COLUMN target_commit TEXT;
+      ALTER TABLE agent_merge_requests ADD COLUMN merge_commit TEXT;
+      ALTER TABLE agent_merge_requests ADD COLUMN room_completed_at TEXT;
+      CREATE INDEX agent_worktrees_task ON agent_worktrees(task_id,created_at);
+    `);
+  },
+};
+
 /** v41 belongs to the independent v4 app. v39/40 are the incompatible v3 experiment. */
 export const AGENT_RETURN_MIGRATION: DatabaseMigration = {
   version: 41,

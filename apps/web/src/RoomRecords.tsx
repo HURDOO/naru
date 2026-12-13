@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { RoomChangesView, RoomView } from "@naru/contracts/naru-agent/v1/room";
 import { useAgentApp } from "./agent-context";
+import { useStream } from "./stream-context";
 import { ChatMarkdown } from "./agent-ui";
 import { SafeMarkdown } from "./document-markdown";
 import { ReadMore, ShortText } from "./Reading";
@@ -139,13 +140,18 @@ export function RoomChanges({
   readonly first: string | null;
 }): React.JSX.Element {
   const app = useAgentApp();
-  const [open, setOpen] = useState<{ readonly taskId: string; readonly path: string } | null>(null);
+  const stream = useStream();
+  const [open, setOpen] = useState<{
+    readonly taskId: string;
+    readonly workProjectId: string;
+    readonly path: string;
+  } | null>(null);
   const [diff, setDiff] = useState<{ readonly key: string; readonly text: string } | null>(null);
-  const key = open === null ? null : `${open.taskId}:${open.path}`;
+  const key = open === null ? null : `${open.workProjectId}:${open.path}`;
   useEffect(() => {
     if (open === null || key === null) return;
     let live = true;
-    void app.api.roomDiff(view.room.id, open.taskId, open.path).then(
+    void app.api.roomDiff(view.room.id, open.taskId, open.path, open.workProjectId).then(
       (result) => live && setDiff({ key, text: result.diff }),
       (error: unknown) =>
         live &&
@@ -162,13 +168,16 @@ export function RoomChanges({
   return (
     <div className="d-changes">
       {changes.places
-        .toSorted((a, b) => Number(b.taskId === first) - Number(a.taskId === first))
+        .toSorted((a, b) => Number(b.workProjectId === first) - Number(a.workProjectId === first))
         .map((place) => {
           const row = view.tasks.find((item) => item.task.id === place.taskId);
           const request = view.mergeRequests.find(
-            (m) => m.status === "open" && m.taskId === place.taskId,
+            (m) =>
+              m.status === "open" &&
+              m.taskId === place.taskId &&
+              (m.workProjectId ?? row?.workProjectId) === place.workProjectId,
           );
-          const test = row?.latestTest;
+          const test = row?.workProjectId === place.workProjectId ? row.latestTest : undefined;
           const title = request
             ? mergeSubject(view, request)
             : excerpt(row?.task.title ?? place.name, 60);
@@ -178,9 +187,16 @@ export function RoomChanges({
             (!!row && row.task.title !== title) ||
             !!test?.summary;
           return (
-            <section key={place.taskId} className="d-change-box">
+            <section key={place.workProjectId} className="d-change-box">
               <h3 className="d-change-title">
                 <b>{title}</b>
+                <button
+                  className="d-link"
+                  type="button"
+                  onClick={() => stream.openBranches(row?.task.projectId, place.workProjectId)}
+                >
+                  워크트리 지도 ›
+                </button>
               </h3>
               {test && (
                 <p className={failed ? "d-warning" : "d-faint"}>
@@ -206,7 +222,8 @@ export function RoomChanges({
                   </p>
                   <ul className="d-files">
                     {place.files.map((file) => {
-                      const isOpen = open?.taskId === place.taskId && open.path === file.path;
+                      const isOpen =
+                        open?.workProjectId === place.workProjectId && open.path === file.path;
                       return (
                         <li key={file.path}>
                           <button
@@ -215,7 +232,15 @@ export function RoomChanges({
                             aria-expanded={isOpen}
                             onClick={() => {
                               setDiff(null);
-                              setOpen(isOpen ? null : { taskId: place.taskId, path: file.path });
+                              setOpen(
+                                isOpen
+                                  ? null
+                                  : {
+                                      taskId: place.taskId,
+                                      workProjectId: place.workProjectId,
+                                      path: file.path,
+                                    },
+                              );
                             }}
                           >
                             <span className="d-mono">{file.path}</span>

@@ -2,6 +2,8 @@
  * AP-T39. After NARU_APP_BASE_PATH=/ pnpm build, run with Node 24:
  * node --import tsx tests/spikes/agent-platform/acceptance-return.ts
  * Use --now for the AP-T40 room summary, document, changes and detailed evidence.
+ * Use --reading for the real, paged long conversation and tab changes.
+ * Use --map for the AP-T41 unread boundary and human-selected merge of overlapping branches.
  * Use --holds for a lead hold alongside an exhausted agent message allowance.
  * Disposable Host, server, browser profile and Git repository. No real model or public listener.
  */
@@ -15,7 +17,9 @@ const out = join(process.cwd(), ".local", "validation");
 mkdirSync(out, { recursive: true });
 const recovery = process.argv.includes("--recovery");
 const holds = process.argv.includes("--holds");
-const now = holds || process.argv.includes("--now");
+const map = process.argv.includes("--map");
+const reading = process.argv.includes("--reading");
+const now = reading || holds || map || process.argv.includes("--now");
 const stack = await startNaruStack({
   stallMinutes: recovery ? 1 : 10,
   sdkSource:
@@ -79,7 +83,7 @@ async function fit(width: number, height: number) {
         [
           document.documentElement,
           ...document.querySelectorAll<HTMLElement>(
-            ".d-stream-list,.d-card,.d-sheet,.d-new-box,.d-return,.d-work-body,.d-brief,.d-room-head,.d-tabs,.d-doc,.d-change-box,.d-merge,.d-req-more",
+            ".d-stream-list,.d-card,.d-sheet,.d-new-box,.d-return,.d-work-body,.d-brief,.d-room-head,.d-tabs,.d-doc,.d-change-box,.d-merge,.d-req-more,.d-map,.d-map-grid,.d-branches,.d-branch-detail,.d-recap,.d-catch,.d-read-links,.d-branch-name",
           ),
         ]
           .filter((node) => node.clientWidth > 0 && node.scrollWidth > node.clientWidth + 1)
@@ -118,7 +122,24 @@ try {
   await expect(page.locator(".d-return")).toContainText("기다리는 요청 없음", { timeout: 15000 });
   if (now) {
     const { checkNow, checkHolds } = await import("./acceptance-now.js");
-    if (holds) await checkHolds({ page, open, project, fit, screenshot }, home);
+    if (reading) {
+      const { checkReading } = await import("./acceptance-reading.js");
+      await checkReading({ page, open, fit, screenshot, home });
+    } else if (map) {
+      const { checkMap } = await import("./acceptance-map.js");
+      await checkMap({
+        page,
+        open,
+        project,
+        fit,
+        screenshot,
+        home,
+        git: (...args) =>
+          git(...args)
+            .toString()
+            .trim(),
+      });
+    } else if (holds) await checkHolds({ page, open, project, fit, screenshot }, home);
     else await checkNow({ page, open, project, fit, screenshot });
     expect(errors).toEqual([]);
   } else await checkReturn();
@@ -291,7 +312,7 @@ async function checkReturn() {
   await screenshot("receipt");
   const showAll = page.getByRole("button", { name: /기록 .*건 모두 보기/ });
   if (await showAll.isVisible()) await showAll.click();
-  await byName("여기까지 읽음").click();
+  await byName("기록만 읽음").click();
   await expect(page.locator(".d-proof")).toContainText("2표로 집계됨");
   console.log("PASS actual worker status lookup, saved answer and explicit reading");
   const review = page.locator(".d-card").filter({ hasText: "2표로 집계됨" });

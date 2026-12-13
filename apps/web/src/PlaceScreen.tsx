@@ -1,5 +1,7 @@
-import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectPlaceView, Talk } from "@naru/contracts/naru-agent/v1/room";
+import { HistoryGap, ScrollLinks } from "./CatchUp";
+import { useConversationReading, useTalkWindow } from "./conversation-reading";
 import { useAgentApp } from "./agent-context";
 import { autosize, submitOnEnter } from "./agent-dom";
 import { ChatMarkdown } from "./agent-ui";
@@ -79,6 +81,9 @@ export function PlaceScreen({ projectId }: { readonly projectId: string }): Reac
             </span>
           )}
           <span className="d-gap" />
+          <button type="button" className="d-chip" onClick={() => stream.openBranches(projectId)}>
+            워크트리
+          </button>
           <div className="d-menu-wrap">
             <button
               className="d-icon d-touch"
@@ -277,16 +282,23 @@ function PlaceTalk({
   const app = useAgentApp();
   const stream = useStream();
   // The person's words stand where the orchestrator took them in; until then at the end (AP-D095).
+  const id = "place:" + projectId;
+  const page = useTalkWindow(
+    id,
+    place?.talk ?? [],
+    (place?.talk.length ?? 0) >= 100,
+    place !== null,
+  );
   const placed = useMemo(() => {
     const gone = (id: string) => app.agentById(id)?.retiredAt != null;
-    return (place?.talk ?? [])
+    return page.talk
       .map((each) => ({ each, placement: talkPlacement(each, gone) }))
       .sort((left, right) =>
         placementKey(left.placement, left.each.createdAt).localeCompare(
           placementKey(right.placement, right.each.createdAt),
         ),
       );
-  }, [app, place]);
+  }, [app, page.talk]);
   const talk = useMemo(() => placed.map((line) => line.each), [placed]);
   const waiting = useMemo(
     () =>
@@ -297,11 +309,7 @@ function PlaceTalk({
       ),
     [placed],
   );
-  const listRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    const list = listRef.current;
-    if (list !== null) list.scrollTop = list.scrollHeight;
-  }, [talk.length]);
+  const { list, marker, ...reading } = useConversationReading(id, page, place !== null, app.now);
   const words = useMemo(() => new Map(talk.map((each) => [each.id, each])), [talk]);
   const open = (from: Talk) =>
     stream.guard(() => {
@@ -318,78 +326,119 @@ function PlaceTalk({
   const lead = place?.lead ?? null;
   const working = lead !== null && app.working.has(lead.id);
   return (
-    <div ref={listRef} className="d-talk-scroll">
-      <div className="d-talk d-talk-narrow">
-        {talk.length === 0 && (
-          <p className="d-empty-line">
-            {leadName}에게 지금 도는 일, 순서, 겹침, 합치기를 물어보세요. 새 기능이나 계획은 새 일로
-            열어 작업자와 바로 이야기해요.
-          </p>
-        )}
-        {talk.map((each) => {
-          if (each.authorAgentSessionId === null) {
-            const waitingFor = waiting.get(each.id);
-            if (waitingFor !== undefined) {
-              const busy = waitingFor.some((id) => app.agentById(id)?.status === "active");
+    <>
+      <div
+        ref={list}
+        tabIndex={0}
+        aria-label="프로젝트 대화"
+        className="d-talk-scroll"
+        onScroll={reading.onScroll}
+      >
+        <div className="d-talk d-talk-narrow">
+          {talk.length === 0 && (
+            <p className="d-empty-line">
+              {leadName}에게 지금 도는 일, 순서, 겹침, 합치기를 물어보세요. 새 기능이나 계획은 새
+              일로 열어 작업자와 바로 이야기해요.
+            </p>
+          )}
+          {page.initial && (
+            <p role="status" className="d-pill">
+              읽던 위치를 찾는 중…
+            </p>
+          )}
+          {talk.map((each) => {
+            const gap =
+              page.gap && each.id === place?.talk[0]?.id ? (
+                <HistoryGap page={page} marker={reading.missingStart ? marker : null} />
+              ) : null;
+            if (each.authorAgentSessionId === null) {
+              const waitingFor = waiting.get(each.id);
+              if (waitingFor !== undefined) {
+                const busy = waitingFor.some((id) => app.agentById(id)?.status === "active");
+                return (
+                  <Fragment key={each.id}>
+                    {gap}
+                    <div className="d-mine" data-waiting="true">
+                      <div className="d-wait-stack">
+                        <div className="d-bub">{each.text}</div>
+                        <span className="d-wait">
+                          {busy
+                            ? `${leadName}에게는 하던 일을 마치면 전해져요`
+                            : `${leadName}에게 전하는 중이에요`}{" "}
+                          · {clock(each.createdAt)}
+                        </span>
+                      </div>
+                    </div>
+                  </Fragment>
+                );
+              }
               return (
-                <div key={each.id} className="d-mine" data-waiting="true">
-                  <div className="d-wait-stack">
+                <Fragment key={each.id}>
+                  {gap}
+                  <div className="d-mine">
+                    <span className="d-time">{clock(each.createdAt)}</span>
                     <div className="d-bub">{each.text}</div>
-                    <span className="d-wait">
-                      {busy
-                        ? `${leadName}에게는 하던 일을 마치면 전해져요`
-                        : `${leadName}에게 전하는 중이에요`}{" "}
-                      · {clock(each.createdAt)}
-                    </span>
                   </div>
-                </div>
+                </Fragment>
               );
             }
+            const author = app.agentById(each.authorAgentSessionId);
+            const from = each.opensFrom === null ? undefined : words.get(each.opensFrom);
             return (
-              <div key={each.id} className="d-mine">
-                <span className="d-time">{clock(each.createdAt)}</span>
-                <div className="d-bub">{each.text}</div>
-              </div>
-            );
-          }
-          const author = app.agentById(each.authorAgentSessionId);
-          const from = each.opensFrom === null ? undefined : words.get(each.opensFrom);
-          return (
-            <div key={each.id} className="d-them">
-              {author !== undefined ? <Face agent={author} /> : <span className="d-face">총</span>}
-              <div className="d-stack">
-                <p className="d-name">
-                  <b>{author?.nameWord ?? leadName}</b> · {app.projectName(projectId)} 총괄 ·{" "}
-                  {clock(each.createdAt)}
-                </p>
-                <div className="d-bub">
-                  <ChatMarkdown text={each.text} />
-                </div>
-                {from !== undefined && (
-                  <div className="d-acts">
-                    <button
-                      className="d-chip"
-                      data-variant="primary"
-                      type="button"
-                      onClick={() => open(from)}
-                    >
-                      새 일로 열기
+              <Fragment key={each.id}>
+                {gap}
+                {each.id === reading.first && (
+                  <div className="d-catch d-catch-head" ref={marker} tabIndex={-1}>
+                    <b>
+                      여기부터 안 읽음 · {reading.unread.length}개{page.gap && " 이상"}
+                    </b>
+                    <button type="button" className="d-link" onClick={reading.jumpLatest}>
+                      최신으로 ↓
                     </button>
                   </div>
                 )}
-              </div>
+                <div className="d-them" data-read-talk={each.id}>
+                  {author !== undefined ? (
+                    <Face agent={author} />
+                  ) : (
+                    <span className="d-face">총</span>
+                  )}
+                  <div className="d-stack">
+                    <p className="d-name">
+                      <b>{author?.nameWord ?? leadName}</b> · {app.projectName(projectId)} 총괄 ·{" "}
+                      {clock(each.createdAt)}
+                    </p>
+                    <div className="d-bub">
+                      <ChatMarkdown text={each.text} />
+                    </div>
+                    {from !== undefined && (
+                      <div className="d-acts">
+                        <button
+                          className="d-chip"
+                          data-variant="primary"
+                          type="button"
+                          onClick={() => open(from)}
+                        >
+                          새 일로 열기
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </Fragment>
+            );
+          })}
+          {working && (
+            <div className="d-tool d-tool-live">
+              <span className="d-pulse" />
+              <b>{leadName}</b>
+              생각하는 중
             </div>
-          );
-        })}
-        {working && (
-          <div className="d-tool d-tool-live">
-            <span className="d-pulse" />
-            <b>{leadName}</b>
-            생각하는 중
-          </div>
-        )}
+          )}
+        </div>
       </div>
-    </div>
+      <ScrollLinks reading={reading} />
+    </>
   );
 }
 
@@ -512,7 +561,7 @@ function PlaceSide({ place }: { readonly place: ProjectPlaceView }): React.JSX.E
               <span className="d-jn">{room.title}</span>
               <span className="d-jw">
                 {view && first
-                  ? turnTitle(view, first)
+                  ? turnTitle(first)
                   : row
                     ? row.state + " · " + excerpt(row.row.task.title, 40)
                     : brief?.report

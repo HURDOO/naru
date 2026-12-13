@@ -30,6 +30,9 @@ import {
 import type { AgentHistoryWindow } from "@naru/contracts/naru-agent/v1/history";
 import type {
   MergeRequest,
+  RoomBranch,
+  BranchPair,
+  ProjectBranches,
   ProjectPlaceView,
   RoomChangesView,
   RoomDocument,
@@ -1141,6 +1144,14 @@ export class NaruApi {
     return this.#request(`/api/agent/rooms`);
   }
 
+  conversationFrom(
+    id: string,
+    scope: { roomId: string } | { projectId: string },
+  ): Promise<{ talk: readonly Talk[] }> {
+    const query = new URLSearchParams(scope);
+    return this.#request(`/api/agent/talk/${encodeURIComponent(id)}/next?${query.toString()}`);
+  }
+
   room(roomId: string): Promise<RoomView> {
     return this.#request(`/api/agent/rooms/${roomId}`);
   }
@@ -1205,7 +1216,26 @@ export class NaruApi {
     return this.#agentWrite(`/api/agent/projects/${projectId}/stop`, { idempotencyKey: key() });
   }
 
-  /** The person's approval of a merge ask, or their answer for the orchestrator (AP-D090). */
+  roomBranches(): Promise<{ branches: readonly RoomBranch[] }> {
+    return this.#request("/api/agent/room-worktrees");
+  }
+  compareBranches(projectId: string): Promise<ProjectBranches> {
+    return this.#request(`/api/agent/projects/${projectId}/branches`);
+  }
+  branchAction(
+    action: "prepare" | "merge",
+    workProjectId: string,
+    pair: BranchPair,
+    requestId: string | null,
+    roomCompletedAt: string | null,
+  ): Promise<unknown> {
+    return this.#agentWrite(`/api/agent/room-worktrees/${workProjectId}/${action}`, {
+      pair,
+      requestId,
+      idempotencyKey: key(),
+      ...(roomCompletedAt ? { roomCompletedAt } : {}),
+    });
+  }
   answerMerge(requestId: string, as: "person" | "lead", approve: boolean): Promise<MergeRequest> {
     return this.#agentWrite(`/api/agent/merge-requests/${requestId}/answer`, {
       as,
@@ -1225,8 +1255,13 @@ export class NaruApi {
     return this.#request(`/api/agent/rooms/${roomId}/changes`);
   }
 
-  roomDiff(roomId: string, taskId: string, path: string): Promise<{ diff: string }> {
-    const query = new URLSearchParams({ taskId, path });
+  roomDiff(
+    roomId: string,
+    taskId: string,
+    path: string,
+    workProjectId: string,
+  ): Promise<{ diff: string }> {
+    const query = new URLSearchParams({ taskId, path, workProjectId });
     return this.#request(`/api/agent/rooms/${roomId}/diff?${query.toString()}`);
   }
 

@@ -286,6 +286,21 @@ export class AgentRoomStore {
     return row === undefined ? null : talkFromRow(row);
   }
 
+  /** Resume at the exact persisted row, even when many messages share a timestamp (AP-D107). */
+  talkFrom(anchor: Talk, limit: number): Talk[] {
+    const rows = this.#database
+      .prepare(
+        `
+      SELECT * FROM agent_talk
+      WHERE goal_instruction_id IS ? AND project_id = ?
+        AND (created_at, rowid) >= (SELECT created_at, rowid FROM agent_talk WHERE id = ?)
+      ORDER BY created_at, rowid LIMIT ?
+    `,
+      )
+      .all(anchor.roomId, anchor.projectId, anchor.id, limit) as TalkRow[];
+    return rows.map(talkFromRow);
+  }
+
   /** A room's words oldest first; with a limit, only the last ones and whether more came before. */
   listRoomTalk(
     goalId: string,
@@ -409,8 +424,9 @@ export class AgentRoomStore {
       .prepare(
         `INSERT INTO agent_merge_requests (
            id, task_id, goal_instruction_id, requested_by, head_commit, note, person, person_at,
-           lead, lead_by, lead_note, lead_at, status, created_at, closed_at, intent_version
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           lead, lead_by, lead_note, lead_at, status, created_at, closed_at, intent_version,
+           work_project_id, target_branch, target_commit, room_completed_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         request.id,
@@ -429,6 +445,10 @@ export class AgentRoomStore {
         request.createdAt,
         request.closedAt,
         request.intentVersion ?? null,
+        request.workProjectId ?? null,
+        request.targetBranch ?? null,
+        request.targetCommit ?? null,
+        request.roomCompletedAt ?? null,
       );
   }
 
@@ -457,7 +477,9 @@ export class AgentRoomStore {
       WHERE mine.id=? AND task.project_id=their_task.project_id
         AND other.goal_instruction_id<>mine.goal_instruction_id
         AND other.status='open' AND other.person IS NOT 'declined'
-        AND room.stopped_at IS NULL AND job.completed_at IS NULL
+        AND other.work_project_id IS NOT NULL AND other.target_commit IS NOT NULL
+        AND other.target_branch IS NOT NULL
+        AND room.stopped_at IS NULL AND job.completed_at IS other.room_completed_at
       GROUP BY other.id ORDER BY other.created_at,other.rowid
     `,
       )
@@ -468,7 +490,7 @@ export class AgentRoomStore {
     this.#database
       .prepare(
         `UPDATE agent_merge_requests SET person = ?, person_at = ?, lead = ?, lead_by = ?,
-           lead_note = ?, lead_at = ?, status = ?, closed_at = ?
+           lead_note = ?, lead_at = ?, status = ?, closed_at = ?, merge_commit = ?
          WHERE id = ?`,
       )
       .run(
@@ -480,6 +502,7 @@ export class AgentRoomStore {
         request.leadAt,
         request.status,
         request.closedAt,
+        request.mergeCommit ?? null,
         request.id,
       );
   }
@@ -595,6 +618,11 @@ function documentFromRow(row: DocumentRow): RoomDocument {
 }
 
 interface MergeRow {
+  work_project_id: string | null;
+  target_branch: string | null;
+  target_commit: string | null;
+  merge_commit: string | null;
+  room_completed_at: string | null;
   id: string;
   task_id: string;
   goal_instruction_id: string;
@@ -620,6 +648,11 @@ function mergeFromRow(row: MergeRow): MergeRequest {
     roomId: row.goal_instruction_id,
     requestedBy: row.requested_by,
     headCommit: row.head_commit,
+    ...(row.work_project_id == null ? {} : { workProjectId: row.work_project_id }),
+    ...(row.target_branch == null ? {} : { targetBranch: row.target_branch }),
+    ...(row.target_commit == null ? {} : { targetCommit: row.target_commit }),
+    ...(row.merge_commit == null ? {} : { mergeCommit: row.merge_commit }),
+    ...(row.room_completed_at == null ? {} : { roomCompletedAt: row.room_completed_at }),
     ...(row.intent_version == null ? {} : { intentVersion: row.intent_version }),
     note: row.note,
     person: row.person,

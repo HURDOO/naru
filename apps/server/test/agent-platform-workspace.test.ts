@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -186,10 +194,27 @@ describe("Agent workspace tools (AP-D004 L5/L6, AP-D016)", () => {
           });
         }
       };
-      const ask = () => workspace.requestMerge(ctx(worker), { taskId, note: title });
+      const pair = () => ({
+        headCommit: git(work.path, "rev-parse", "HEAD"),
+        targetBranch: "main",
+        targetCommit: git(f.repositoryPath, "rev-parse", "HEAD"),
+      });
+      const ask = (requestId: string | null = null) =>
+        workspace.prepareBranch(
+          ctx(HUMAN),
+          { workProjectId: work.projectId, requestId, pair: pair() },
+          () => undefined,
+        );
+      core.updateTask(ctx(worker), {
+        taskId,
+        expectedRevision: core.getTaskDetail(HUMAN, taskId).task.revision,
+        status: "review",
+      });
       review(commit(title));
+      expect(core.getTaskDetail(HUMAN, taskId).task.status).toEqual("done");
+      expect(core.getRoomView(HUMAN, room.id).mergeRequests).toEqual([]);
       const request = await ask();
-      return { room, taskId, worker, commit, review, ask, request };
+      return { room, taskId, worker, commit, review, ask, request, work, pair };
     };
     const a = await prepare("menu", "README.md");
     const b = await prepare("poll", "README.md");
@@ -205,30 +230,84 @@ describe("Agent workspace tools (AP-D004 L5/L6, AP-D016)", () => {
     const person = (requestId: string) =>
       core.answerMerge(ctx(HUMAN), { requestId, as: "person", approve: true });
     approve(a.request.id);
-    person(a.request.id);
+    const map = await workspace.compareBranches(projectId, core.roomBranches(HUMAN));
+    expect(map.comparisons.find((row) => row.workProjectId === a.work.projectId)).toMatchObject({
+      ahead: 1,
+      behind: 0,
+      files: 1,
+      dirty: false,
+      shared: [{ workProjectId: b.work.projectId, files: 1 }],
+    });
+    expect(core.mergeGate(HUMAN, a.taskId).reasons).toEqual(["missing-person-approval"]);
     expect(() => approve(b.request.id)).toThrow(/another room/i);
     expect(() => person(b.request.id)).toThrow(/another room/i);
     expect(core.mergeGate(HUMAN, b.taskId).reasons).toContain("other-room-first");
     approve(c.request.id);
+    const merge = (
+      requestId: string,
+      pair: ReturnType<typeof a.pair>,
+      control: () => void = () => undefined,
+    ) =>
+      workspace.mergeBranch(
+        ctx(HUMAN),
+        { workProjectId: a.work.projectId, requestId, pair },
+        control,
+      );
+    const before = a.pair();
+    await expectCode(workspace.merge(ctx(a.worker), { taskId: a.taskId }), "AGENT_ROLE_DENIED");
+    await expectCode(merge(b.request.id, before), "AGENT_REVISION_STALE");
+    await expect(
+      merge(a.request.id, before, () => {
+        throw new Error("lost controller");
+      }),
+    ).rejects.toThrow("lost controller");
+    writeFileSync(join(a.work.path, "scratch.txt"), "untracked");
+    await expectCode(merge(a.request.id, before), "AGENT_INVALID_STATE");
+    expect(
+      (await workspace.compareBranches(projectId, core.roomBranches(HUMAN))).comparisons.find(
+        (r) => r.workProjectId === a.work.projectId,
+      )?.dirty,
+    ).toBe(true);
+    renameSync(join(a.work.path, "scratch.txt"), join(f.repositoryPath, "scratch.txt"));
+    await expectCode(merge(a.request.id, before), "AGENT_INVALID_STATE");
+    await expectCode(a.ask(a.request.id), "AGENT_INVALID_STATE");
+    renameSync(join(f.repositoryPath, "scratch.txt"), join(f.root, "scratch.txt"));
+    expect(core.mergeGate(HUMAN, a.taskId).reasons).toEqual(["missing-person-approval"]);
+    git(f.repositoryPath, "checkout", "-q", "-b", "different");
+    await expectCode(merge(a.request.id, before), "AGENT_REVISION_STALE");
+    git(f.repositoryPath, "checkout", "-q", "main");
     const latest = a.commit("additional change");
-    const merge = () => workspace.merge(ctx(a.worker), { taskId: a.taskId });
-    await expectCode(merge(), "AGENT_INVALID_STATE");
-    const next = await a.ask();
-    expect(() => person(next.id)).toThrow(/review/i);
-    expect(core.mergeGate(HUMAN, a.taskId).reasons).toContain("stale-intent-commit");
+    await expectCode(merge(a.request.id, before), "AGENT_REVISION_STALE");
+    await expectCode(a.ask(a.request.id), "AGENT_REVISION_STALE");
+    expect(core.mergeGate(HUMAN, a.taskId).reasons).toEqual(["missing-person-approval"]);
     a.review(latest);
+    const next = await a.ask(a.request.id);
     approve(next.id);
-    person(next.id);
+    await expectCode(merge(a.request.id, a.pair()), "AGENT_REVISION_STALE");
+    expect(git(f.repositoryPath, "rev-parse", "HEAD")).toEqual(before.targetCommit);
     core.answerMerge(ctx(lead), {
       requestId: b.request.id,
       as: "lead",
       approve: false,
       note: "wait for menu",
     });
-    const result = await merge();
+    const result = await merge(next.id, a.pair());
+    expect(core.jobCompletionPlan(HUMAN, a.room.id).worktrees[0]?.mergeCommit).toEqual(
+      result.reference,
+    );
+    await expectCode(merge(next.id, before), "AGENT_REVISION_STALE");
     expect(git(f.repositoryPath, "rev-parse", "HEAD")).toBe(result.reference);
     expect(git(f.repositoryPath, "rev-parse", "HEAD^2")).toBe(latest);
     expect(overlaps(b.room.id)).toEqual([]);
+    const after = await workspace.compareBranches(projectId, core.roomBranches(HUMAN));
+    expect(after.comparisons.find((t) => t.workProjectId === b.work.projectId)).toMatchObject({
+      targetOverlap: 1,
+      shared: [],
+    });
+    expect(after.comparisons.find((t) => t.workProjectId === c.work.projectId)).toMatchObject({
+      targetOverlap: 0,
+      shared: [],
+    });
     const waiting = core.getRoomView(HUMAN, b.room.id);
     expect(waiting.talk.at(-1)).toMatchObject({
       to: [f.orchestrator],
@@ -237,6 +316,42 @@ describe("Agent workspace tools (AP-D004 L5/L6, AP-D016)", () => {
     expect(waiting.mergeRequests.at(-1)?.lead).toBe("wait");
     approve(b.request.id);
     expect(core.mergeGate(HUMAN, b.taskId).reasons).toEqual(["missing-person-approval"]);
+    const mergeOther = (id: string) =>
+      workspace.mergeBranch(
+        ctx(HUMAN),
+        {
+          requestId: id,
+          workProjectId: b.work.projectId,
+          pair: b.pair(),
+        },
+        () => undefined,
+      );
+    // Even an unchanged, still-reviewed source cannot reuse coordination for yesterday's target.
+    await expectCode(mergeOther(b.request.id), "AGENT_REVISION_STALE");
+    const fresh = await b.ask(b.request.id);
+    approve(fresh.id);
+    const conflict = await expectCode(mergeOther(fresh.id), "AGENT_INVALID_STATE");
+    expect(conflict.message).toContain("충돌");
+    expect(git(f.repositoryPath, "status", "--porcelain")).toBe("");
+    expect(git(f.repositoryPath, "rev-parse", "HEAD")).toBe(result.reference);
+    expect(core.getRoomView(HUMAN, b.room.id).mergeRequests.at(-1)).toMatchObject({
+      status: "closed",
+    });
+    expect(core.mergeGate(HUMAN, b.taskId).reasons).toContain("no-merge-request");
+    expect(core.jobCompletionPlan(HUMAN, b.room.id).worktrees[0]?.mergeCommit).toBeNull();
+    await expectCode(mergeOther(fresh.id), "AGENT_INVALID_STATE");
+
+    // Real history can include a sibling even when that sibling's files were all reverted.
+    git(c.work.path, "merge", "--no-ff", "--no-edit", "--quiet", "-s", "ours", b.work.branch);
+    const nested = await workspace.compareBranches(projectId, core.roomBranches(HUMAN));
+    expect(nested.comparisons.find((row) => row.workProjectId === c.work.projectId)).toMatchObject({
+      includes: [b.work.projectId],
+      shared: [],
+    });
+    expect(
+      nested.comparisons.find((row) => row.workProjectId === b.work.projectId)?.includes,
+    ).toEqual([]);
+    expect(git(f.repositoryPath, "rev-parse", "HEAD")).toEqual(result.reference);
   });
 
   it("creates a task worktree in the approved roots and connects it as a project", async () => {

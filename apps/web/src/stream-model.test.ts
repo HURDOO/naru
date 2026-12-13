@@ -1,13 +1,14 @@
+import { bookmark, incoming, joinTalk, parseBookmark, roomDelta } from "./catch-up";
 import {
   excerpt,
   readingPreview,
   requestPreview,
   mergeDecision,
-  mergeHeadline,
+  mergeSubject,
   mergeSummary,
   testResult,
 } from "./reading-model";
-import { roomNow, turnTitle, type TaskRow } from "./room-now";
+import { roomNow, type TaskRow } from "./room-now";
 import { describe, expect, it } from "vitest";
 import type { AgentSession, Handoff, Instruction } from "@naru/contracts/naru-agent/v1";
 import { ROOM_LIMITS, type RoomView, type Talk } from "@naru/contracts/naru-agent/v1/room";
@@ -120,6 +121,19 @@ function room(overrides: Partial<RoomView> = {}): RoomView {
 const nameOf = (id: string) => (id === BIRCH ? "birch" : id === FLINT ? "flint" : "cabin");
 const idle = () => false;
 
+it("stitches bounded conversation pages using IDs before delivery-time sorting", () => {
+  const first = talk(BIRCH, ["person"], "첫 말", 10);
+  const second = talk(null, [BIRCH], "다음 말", 10);
+  const last = talk(BIRCH, ["person"], "마침", 10);
+  const heard = { ...second, receipts: [{ agentSessionId: BIRCH, deliveredAt: at(12) }] };
+  expect(joinTalk([first], [last])).toEqual({ talk: [first, last], gap: true });
+  expect(joinTalk([first, second], [heard, last])).toEqual({
+    talk: [first, heard, last],
+    gap: false,
+  });
+  expect(joinTalk([], [last])).toEqual({ talk: [last], gap: false });
+});
+
 const merge = {
   id: "m1",
   taskId: "t1",
@@ -197,10 +211,10 @@ describe("the stream (AP-D092)", () => {
     expect(handTag(rollback)).toBe("사람 손");
   });
 
-  it("asks the person after the lead's OK and separately for an extra worker", () => {
+  it("leaves all merges on the map and asks separately for an extra worker", () => {
     expect(roomTurn(room({ mergeRequests: [merge] }), idle)).toBeNull();
     const allowed = { ...merge, lead: "ok" as const };
-    expect(roomTurn(room({ mergeRequests: [allowed] }), idle)!.turn.kind).toBe("merge");
+    expect(roomTurn(room({ mergeRequests: [allowed] }), idle)).toBeNull();
     expect(roomTurn(room({ mergeRequests: [{ ...merge, person: "approved" }] }), idle)).toBeNull();
     const limit = roomTurn(
       room({ room: { ...room().room, limitAsk: { by: BIRCH, why: "PDF", at: at(51) } } }),
@@ -582,10 +596,88 @@ describe("returning to a room (AP-D105)", () => {
   };
   const view = room({ tasks: [row], mergeRequests: [request] });
 
+  it("remembers IDs rather than prose or delivery order, even at one timestamp", () => {
+    const read = talk(BIRCH, ["person"], "안 읽은 부분과 같은 시각", 31);
+    const previous = bookmark([read], view);
+    const next = talk(BIRCH, ["person"], "작업자가 두 번째로 말했어요", 31);
+    const mine = talk(null, [BIRCH], "내 지시", 31);
+    const joined = talk(FLINT, [], "", 31, "joined");
+    const note = talk(CABIN, [], "합치기", 31, "note");
+    const watch = talk(CABIN, ["person"], "순서를 봤어요.", 31, "watch");
+    const after = [read, mine, joined, note, next, watch];
+    expect(incoming(after, previous, Date.parse(at(44)))).toEqual([next, watch]);
+    const raw = JSON.stringify(previous);
+    expect(raw).not.toMatch(/[가-힣]/u);
+    expect(parseBookmark(raw)).toEqual(previous);
+    expect(parseBookmark("{}")).toBeNull();
+    expect(parseBookmark("[")).toBeNull();
+    expect(parseBookmark(JSON.stringify({ ...previous, steps: [] }))).toBeNull();
+    expect(
+      parseBookmark(
+        JSON.stringify({
+          ...previous,
+          steps: { task: { status: "ready", reviews: "", test: {} } },
+        }),
+      ),
+    ).toBeNull();
+    const result = roomDelta(room({ ...view, talk: after }), previous, Date.parse(at(44)));
+    expect(result.report).toEqual(next);
+    expect(result.changes).toEqual([]);
+    expect(result.count).toBe("2");
+    expect(
+      roomDelta(room({ ...view, talk: [next, watch], earlier: true }), previous, Date.parse(at(44)))
+        .count,
+    ).toBe("2+");
+  });
+  it("prioritizes a failing test over upbeat later prose and remembers recovery without new chat", () => {
+    const previous = bookmark(
+      [],
+      room({
+        tasks: [
+          {
+            ...row,
+            task: { ...row.task, status: "running" },
+            latestTest: { ...latestTest, exitCode: 0 },
+          },
+        ],
+      }),
+    );
+    const text = talk(BIRCH, ["person"], "잘 되고 있어요", 41);
+    const failure = room({
+      talk: [text],
+      tasks: [
+        {
+          ...row,
+          task: { ...row.task, status: "failed" },
+          latestTest: { summary: "중복 발생", createdAt: at(40), exitCode: 1 },
+        },
+      ],
+    });
+    const delta = roomDelta(failure, previous, Date.parse(at(50)));
+    expect(delta.headline).toContain("진행 → 실패");
+    expect(delta.result).toContain("시험 통과 → 실패");
+    expect(delta.changes[0]).toMatchObject({ problem: true, summary: "중복 발생" });
+    const success = room({
+      talk: [text],
+      tasks: [
+        {
+          ...row,
+          task: { ...row.task, status: "done" },
+          latestTest: { summary: "중복 없음", createdAt: at(45), exitCode: 0 },
+        },
+      ],
+    });
+    expect(roomDelta(success, bookmark([text], failure), Date.parse(at(50)))).toMatchObject({
+      messages: [],
+      changes: [{ problem: false, action: "실패 → 완료", outcome: "시험 실패 → 통과" }],
+    });
+    expect(roomDelta(success, bookmark([text], success), Date.parse(at(50))).changes).toEqual([]);
+  });
+
   it("uses a short task name for old walls of text, and keeps the original evidence available", () => {
-    expect(mergeHeadline(view, request)).toBe("합칠까요? 읽은 알림 숨기기");
-    expect(mergeHeadline(view, { ...request, note: "한 번만 알려요.\n\n검사 내용" })).toBe(
-      "합칠까요? 한 번만 알려요.",
+    expect(mergeSubject(view, request)).toBe("읽은 알림 숨기기");
+    expect(mergeSubject(view, { ...request, note: "한 번만 알려요.\n\n검사 내용" })).toBe(
+      "한 번만 알려요.",
     );
     const evidence = mergeSummary(view, request);
     expect(evidence.statuses).toBe("정확성·의도 통과 · 총괄 허락");
@@ -593,13 +685,13 @@ describe("returning to a room (AP-D105)", () => {
     expect(evidence.testStatus).toBe("결과 미기재");
     expect(evidence.reviews[0]?.findings).toBe(reviews[0]?.findings);
     const now = roomNow(view, new Map());
-    expect(now.featured[0]?.state).toBe("합치기 대기");
-    expect(turnTitle(view, now.actions[0]!)).toBe("읽은 알림 숨기기");
-    expect(now.progress).toEqual([]);
-    expect(now.counts).toBe("1개 대기");
+    expect(now.featured[0]?.state).toBe("워크트리 보관");
+    expect(now.actions).toEqual([]);
+    expect(now.progress).toHaveLength(1);
+    expect(now.counts).toBe("");
   });
 
-  it("keeps pending, held and queued proposals out of decisions until the lead releases them", () => {
+  it("keeps pending, held and queued proposals in the map even when released", () => {
     const waiting = {
       ...request,
       lead: "wait" as const,
@@ -633,7 +725,7 @@ describe("returning to a room (AP-D105)", () => {
         forPerson: false,
         canApprove: false,
       });
-      expect(mergeHeadline(check, proposal)).not.toContain("합칠까요?");
+      expect(mergeSubject(check, proposal)).not.toContain("합칠까요?");
       expect(roomTurns(check, idle)).toEqual([]);
       expect(roomTurn(check, idle)).toBeNull();
       expect(roomNow(check, new Map())).toMatchObject({
@@ -648,7 +740,7 @@ describe("returning to a room (AP-D105)", () => {
       canApprove: true,
       canStandIn: false,
     });
-    expect(roomTurns(view, idle)).toMatchObject([{ turn: { kind: "merge" }, paused: false }]);
+    expect(roomTurns(view, idle)).toEqual([]);
     const another = room({
       ...view,
       mergeRequests: [waiting],
@@ -723,8 +815,8 @@ describe("returning to a room (AP-D105)", () => {
       ],
       mergeRequests: [request],
     });
-    expect(mergeHeadline(pending, request)).toBe("합치기 대기 · 읽은 알림 숨기기");
-    expect(roomTurns(pending, idle)).toMatchObject([{ paused: true }]);
+    expect(mergeSubject(pending, request)).toBe("읽은 알림 숨기기");
+    expect(roomTurns(pending, idle)).toEqual([]);
     expect(roomTurn(pending, idle)).toBeNull();
     expect(roomNow(pending, new Map()).actions).toHaveLength(0);
     const withLimit = room({

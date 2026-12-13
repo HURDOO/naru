@@ -88,7 +88,7 @@ export interface RoomDocument {
   readonly updatedAt: string;
 }
 
-/** A worker asking to integrate a task (AP-D090): the commit it asks for and who said yes. */
+/** Concurrent integration requests touching the same committed paths (AP-D090, AP-D108). */
 export interface MergeOverlap {
   readonly requestId: string;
   readonly roomId: string;
@@ -96,7 +96,66 @@ export interface MergeOverlap {
   readonly lead: "ok" | "wait" | null;
 }
 
+/** A pair the person saw in the project map. Both ends are immutable for one request. */
+export const BranchPairSchema = z.strictObject({
+  headCommit: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u),
+  targetBranch: z.string().min(1).max(1024),
+  targetCommit: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u),
+});
+export type BranchPair = z.infer<typeof BranchPairSchema>;
+
+export const BranchActionSchema = z.strictObject({
+  roomCompletedAt: z.string().datetime().optional(),
+  pair: BranchPairSchema,
+  requestId: z.string().uuid().nullable(),
+  idempotencyKey: z.string().min(1).max(200),
+});
+
+/** Includes preserved worktrees even after their room leaves the stream. */
+export interface RoomBranch {
+  readonly projectId: string;
+  readonly workProjectId: string;
+  readonly branch: string;
+  readonly taskId: string;
+  readonly title: string;
+  readonly roomId: string;
+  readonly roomTitle: string;
+  readonly completed: boolean;
+  readonly status: AgentTask["status"];
+  readonly current: boolean;
+  readonly merged: boolean;
+  readonly request: MergeRequest | null;
+}
+
+export interface BranchComparison {
+  readonly workProjectId: string;
+  readonly pair: BranchPair;
+  readonly base: string;
+  readonly ahead: number;
+  readonly behind: number;
+  readonly files: number;
+  readonly dirty: boolean;
+  /** Same paths changed on the target since the common base, not a conflict verdict. */
+  readonly targetOverlap: number;
+  /** Other worktree tips already in this history but absent from the target. */
+  readonly includes: readonly string[];
+  readonly shared: readonly { readonly workProjectId: string; readonly files: number }[];
+}
+
+export interface ProjectBranches {
+  readonly target: { readonly branch: string; readonly commit: string; readonly dirty: boolean };
+  /** Missing comparisons mean a detached, moved, removed or otherwise unreadable checkout. */
+  readonly comparisons: readonly BranchComparison[];
+}
+
 export interface MergeRequest {
+  /** Set together on requests initiated in the worktree map (AP-D108). */
+  readonly workProjectId?: string;
+  readonly targetBranch?: string;
+  readonly targetCommit?: string;
+  readonly mergeCommit?: string;
+  /** Present only when the person chose a preserved branch after closing the room. */
+  readonly roomCompletedAt?: string;
   /** Computed for this view from outstanding requests in other rooms of this project. */
   readonly overlaps?: readonly MergeOverlap[];
   readonly id: string;

@@ -1,7 +1,7 @@
 import { ROOM_LIMITS, type RoomView } from "@naru/contracts/naru-agent/v1/room";
 import type { AgentWorking } from "./api";
 import { liveActivity } from "./next-model";
-import { excerpt, mergeDecision, mergeSubject } from "./reading-model";
+import { excerpt, mergeDecision } from "./reading-model";
 import { blockedTasks, returnEvents } from "./return-model";
 import { lastPersonAct, roomTurns, type Turn } from "./stream-model";
 
@@ -15,8 +15,6 @@ export function actionLabel(turn: Turn): string {
         : turn.handoff.kind === "terminal-control"
           ? "터미널"
           : "답변";
-    case "merge":
-      return "합치기";
     case "limit":
       return "인원";
     case "report":
@@ -24,12 +22,10 @@ export function actionLabel(turn: Turn): string {
   }
 }
 
-export function turnTitle(view: RoomView, item: Turn): string {
+export function turnTitle(item: Turn): string {
   switch (item.kind) {
     case "request":
       return excerpt(item.handoff.payload.urgentReason || item.handoff.payload.reason, 58);
-    case "merge":
-      return mergeSubject(view, item.merge) || "변경을 합칠까요?";
     case "limit":
       return "작업자 한 명 더 부를까요?";
     case "report":
@@ -49,8 +45,8 @@ const states = {
   order: "순서 대기",
   leadHold: "총괄 보류",
   checking: "총괄 확인 중",
-  merge: "합치기 대기",
-  held: "내가 보류",
+  merge: "워크트리 보관",
+  held: "따로 보관",
   review: "검토",
   dependency: "선행 대기",
   running: "작업 중",
@@ -65,8 +61,23 @@ function taskState(
   waiting: ReadonlySet<string>,
   live: boolean,
 ): keyof typeof states {
-  if (task.status === "done" || task.status === "cancelled" || task.status === "failed")
-    return task.status;
+  if (task.status === "cancelled" || task.status === "failed") return task.status;
+  if (task.status === "done") {
+    if (view.completedAt !== null || view.room.stoppedAt !== null) return "done";
+    const pending = view.mergeRequests.find(
+      (m) => m.status === "open" && m.taskId === task.id && m.person !== "declined",
+    );
+    if (!pending) return "done";
+    if (mergeReasons?.some((reason) => reason.startsWith("stale-"))) return "stale";
+    const { lead } = mergeDecision(view, pending);
+    return lead === "held"
+      ? "leadHold"
+      : lead === "queued"
+        ? "order"
+        : lead === "checking"
+          ? "checking"
+          : "done";
+  }
   if (view.completedAt !== null) return "closed";
   if (view.room.stoppedAt !== null) return "stopped";
   if (waiting.has(task.id)) return "answer";
@@ -96,20 +107,13 @@ function taskState(
 export function roomNow(view: RoomView, working: ReadonlyMap<string, AgentWorking>) {
   const closed = view.completedAt !== null || view.room.stoppedAt !== null;
   const actions = roomTurns(view, (id) => working.has(id))
-    .filter((t) => !t.paused)
     .map((t) => t.turn)
     .filter((item) => item.kind !== "report");
   const questions = view.handoffs.filter((h) => h.status === "open");
   const waiting = new Set(questions.flatMap((h) => blockedTasks(view, h).map((task) => task.id)));
   // The person's action is already named at the top. Do not repeat the same wait as progress.
   const covered = new Set(
-    actions.flatMap((a) =>
-      a.kind === "merge"
-        ? [a.merge.taskId]
-        : a.kind === "request"
-          ? [...a.handoff.payload.blockingTaskIds]
-          : [],
-    ),
+    actions.flatMap((a) => (a.kind === "request" ? [...a.handoff.payload.blockingTaskIds] : [])),
   );
   const active = closed
     ? []
@@ -135,6 +139,7 @@ export function roomNow(view: RoomView, working: ReadonlyMap<string, AgentWorkin
     ),
   );
   const done = rows.filter((r) => r.phase === "done");
+  const finished = rows.filter((r) => r.row.task.status === "done").length;
   const ready = rows.find((r) => r.phase === "ready");
   const waitingRow = rows.find((r) => r.phase === "answer" || r.phase === "dependency");
   const featured = [...important.slice(0, 1), ...current.slice(0, 2)];
@@ -144,20 +149,19 @@ export function roomNow(view: RoomView, working: ReadonlyMap<string, AgentWorkin
   if (ready) featured.push(ready);
   if (!featured.length && rows[0]) featured.push(rows[0]);
   const progress = featured.filter(
-    ({ row, phase }) => !covered.has(row.task.id) || !(phase === "merge" || phase === "answer"),
+    ({ row, phase }) => !covered.has(row.task.id) || phase !== "answer",
   );
   const total = rows.filter((r) => r.phase !== "cancelled").length;
   const pending = rows.filter(
     (r) =>
       r.phase === "answer" ||
-      r.phase === "merge" ||
       r.phase === "order" ||
       r.phase === "leadHold" ||
       r.phase === "checking" ||
       r.phase === "dependency",
   ).length;
   const counts = [
-    done.length > 0 ? done.length + "/" + total + " 완료" : null,
+    finished > 0 ? finished + "/" + total + " 완료" : null,
     pending > 0 ? pending + "개 대기" : null,
   ]
     .filter(Boolean)

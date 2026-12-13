@@ -962,6 +962,39 @@ describe("database migrations", () => {
       db.close();
     }
   });
+  it("does not bind earlier room approvals to a worktree or target on upgrade from v41", () => {
+    const db = new Database(":memory:");
+    try {
+      runDatabaseMigrations(
+        db,
+        DATABASE_MIGRATIONS.filter((m) => m.version <= 41),
+      );
+      db.pragma("foreign_keys=OFF");
+      db.prepare(
+        `INSERT INTO agent_merge_requests
+        (id,task_id,goal_instruction_id,requested_by,head_commit,note,person,status,created_at)
+        VALUES(?,?,?,'person',?,'legacy','approved','open',?)`,
+      ).run(randomUUID(), randomUUID(), randomUUID(), "a".repeat(40), "2026-12-12T00:00:00.000Z");
+      db.pragma("foreign_keys=ON");
+      runDatabaseMigrations(db);
+      runDatabaseMigrations(db);
+      expect(
+        db
+          .prepare(
+            "SELECT person,work_project_id,target_branch,target_commit,merge_commit FROM agent_merge_requests",
+          )
+          .get(),
+      ).toEqual({
+        person: "approved",
+        work_project_id: null,
+        target_branch: null,
+        target_commit: null,
+        merge_commit: null,
+      });
+    } finally {
+      db.close();
+    }
+  });
   it("upgrades legacy schema, preserves data and is safe to rerun", () => {
     const database = new Database(":memory:");
     database.pragma("foreign_keys = ON");
@@ -1031,6 +1064,7 @@ describe("database migrations", () => {
         { version: 37 },
         { version: 38 },
         { version: 41 },
+        { version: 42 },
       ]);
       expect(database.prepare("SELECT * FROM project_groups").get()).toMatchObject({
         id: "11111111-1111-4111-8111-111111111111",
