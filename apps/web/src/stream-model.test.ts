@@ -12,11 +12,13 @@ import { roomNow, type TaskRow } from "./room-now";
 import { describe, expect, it } from "vitest";
 import type { AgentSession, Handoff, Instruction } from "@naru/contracts/naru-agent/v1";
 import { ROOM_LIMITS, type RoomView, type Talk } from "@naru/contracts/naru-agent/v1/room";
+import type { InboxItem } from "./agent-model";
 import {
   defaultRecipient,
   foldedRooms,
   handTag,
   noteText,
+  olderWaiting,
   placementKey,
   requestDetails,
   roomName,
@@ -281,6 +283,11 @@ describe("the stream (AP-D092)", () => {
     expect(noteText(talk(BIRCH, ["person"], "PDF 썸네일", 51, "note"), view, nameOf)).toBe(
       "birch가 작업자를 하나 더 부르려 해요 · PDF 썸네일",
     );
+    // Naru's English words to a reviewer it called read as what happened.
+    const called = `Naru called you to review task ${ROOM}, which its worker moved to review. Read the work.`;
+    expect(noteText(talk(null, [FLINT], called, 52, "note"), view, nameOf)).toBe("검토 요청");
+    const again = `Task ${ROOM} is in review again after its worker's changes. Read the work.`;
+    expect(noteText(talk(null, [FLINT], again, 53, "note"), view, nameOf)).toBe("재검토 요청");
   });
 
   it("speaks first to the agent that last spoke to the person", () => {
@@ -555,6 +562,32 @@ describe("a request's details (F3)", () => {
       { label: "B", description: "카드형", recommended: false },
     ]);
     expect(details.attachments).toEqual([]);
+  });
+});
+
+describe("olderWaiting", () => {
+  const OTHER = "00000000-0000-4000-8000-0000000000bb";
+  const job = (goalId: string) =>
+    ({
+      kind: "job",
+      key: `job:${goalId}`,
+      projectId: PROJECT,
+      job: { goal: { id: goalId } },
+    }) as unknown as InboxItem;
+  const asked = (jobGoalId: string | null) =>
+    ({
+      kind: "handoff",
+      key: `handoff:${jobGoalId}`,
+      projectId: PROJECT,
+      handoff: { jobGoalId },
+      requester: undefined,
+    }) as unknown as InboxItem;
+
+  it("counts only what work given before rooms waits on", () => {
+    const rooms = new Set([ROOM]);
+    // A room's merged work leaves its job finished; the room shows it, so it is not older work.
+    expect(olderWaiting([job(ROOM), asked(ROOM)], rooms)).toBe(0);
+    expect(olderWaiting([job(OTHER), asked(OTHER), asked(null)], rooms)).toBe(3);
   });
 });
 

@@ -10,9 +10,22 @@ import {
   type RoomView,
   type Talk,
 } from "@naru/contracts/naru-agent/v1/room";
+import type { InboxItem } from "./agent-model";
 import type { AgentWorking } from "./api";
 import { liveActivity } from "./next-model";
 import { requestPreview } from "./reading-model";
+
+/**
+ * How many waiting items belong to work given before rooms, which the stream only counts (시안 C).
+ * A room's own request and its finished job are the room's, so they are not counted.
+ */
+export function olderWaiting(items: readonly InboxItem[], roomIds: ReadonlySet<string>): number {
+  return items.filter((item) => {
+    if (item.kind === "handoff") return !roomIds.has(item.handoff.jobGoalId ?? "");
+    if (item.kind === "job") return !roomIds.has(item.job.goal.id);
+    return true;
+  }).length;
+}
 
 /** "13:54", or "방금" within a minute. */
 export function clock(at: string): string {

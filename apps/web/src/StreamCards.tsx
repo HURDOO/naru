@@ -7,7 +7,6 @@ import { cardKey, decisionKey } from "./return-model";
 import { currentAppBasePath } from "./app-base-path";
 import { useAgentApp } from "./agent-context";
 import { autosize, submitOnEnter } from "./agent-dom";
-import type { InboxItem } from "./agent-model";
 import type { HandoffDrafts } from "./api";
 import { useDraft } from "./draft-storage";
 import { seenDraftFor, useHandoffDrafts } from "./handoff-drafts";
@@ -23,6 +22,7 @@ import {
   roomTurns,
   foldedRooms,
   handTag,
+  olderWaiting,
   projectTile,
   roomName,
   runningRooms,
@@ -72,9 +72,10 @@ export function StreamColumn({
   // Jobs given before rooms wait in the new screen C, as they were.
   const roomIds = useMemo(() => new Set(stream.rooms.map((view) => view.room.id)), [stream.rooms]);
   const approvals = app.inbox.filter((item) => item.kind === "approval");
-  const older = app.inbox.filter(
-    (item) => item.kind !== "approval" && !inRooms(item, roomIds),
-  ).length;
+  const older = olderWaiting(
+    app.inbox.filter((item) => item.kind !== "approval"),
+    roomIds,
+  );
   const reports = cards.filter((card) => card.turn.turn.kind === "report").length;
   const count = cards.filter(({ turn }) => turn.turn.kind !== "report").length + approvals.length;
   const activeProject = app.projects.find((p) => p.id === stream.newRoomProject) ?? app.projects[0];
@@ -219,12 +220,6 @@ export function StreamColumn({
       <NewRoom mode={mode} />
     </section>
   );
-}
-
-function inRooms(item: InboxItem, roomIds: ReadonlySet<string>): boolean {
-  if (item.kind === "handoff") return roomIds.has(item.handoff.jobGoalId ?? "");
-  if (item.kind === "approval") return false;
-  return false;
 }
 
 function Running({
@@ -597,11 +592,14 @@ function DraftImage({
   versions,
   styleName,
   active,
+  onPick,
 }: {
   readonly draft: DraftOption;
   readonly versions: HandoffDrafts | null;
   readonly styleName: string;
   readonly active?: boolean;
+  /** A click on the picture picks it (the sheet's drafts side by side on a wide screen). */
+  readonly onPick?: (element: HTMLElement) => void;
 }) {
   const app = useAgentApp();
   const [failed, setFailed] = useState(false);
@@ -611,6 +609,10 @@ function DraftImage({
     className: styleName,
     "data-rec": draft.recommended ? "true" : undefined,
     "data-on": active ? "true" : undefined,
+    onClick:
+      onPick === undefined
+        ? undefined
+        : (event: React.MouseEvent<HTMLElement>) => onPick(event.currentTarget),
   };
   if (meta?.picture === "none" || failed)
     return (
@@ -1059,6 +1061,10 @@ function DraftSheet({
             versions={versions}
             styleName="d-slide"
             active={position === index}
+            onPick={(element) => {
+              setIndex(position);
+              element.scrollIntoView({ inline: "center", block: "nearest" });
+            }}
           />
         ))}
       </div>

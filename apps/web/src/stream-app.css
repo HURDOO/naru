@@ -1084,6 +1084,30 @@ a.d-chip[data-variant="primary"] {
   width: 40px;
   height: 40px;
 }
+/* Wider than a phone, the drafts sit side by side and whole, so comparing them needs no scrolling
+   inside a picture. */
+@media (min-width: 761px) {
+  .d-sheet {
+    width: min(1180px, 100%);
+    margin: 0 auto;
+    padding-left: 24px;
+    padding-right: 24px;
+  }
+  .d-sheet .d-carousel {
+    overflow-x: visible;
+    margin: 0;
+    padding: 0;
+  }
+  .d-sheet .d-carousel .d-slide {
+    flex: 1 1 0;
+    min-width: 0;
+    height: auto;
+    max-height: 60dvh;
+    aspect-ratio: 16 / 10;
+    object-fit: contain;
+    cursor: pointer;
+  }
+}
 
 /* Room ------------------------------------------------------------------------------------------ */
 .d-room-layout,
