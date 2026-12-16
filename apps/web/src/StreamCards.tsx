@@ -326,7 +326,9 @@ function FoldRow({
         {roomName(view)}
       </b>
       <span className="d-fold-text">
-        {names}에게 보냈어요{compact ? "" : ` · “${excerpt(text, 54)}”`}
+        {names === ""
+          ? excerpt(text, 54)
+          : `${names}에게 보냈어요${compact ? "" : ` · “${excerpt(text, 54)}”`}`}
       </span>
       <span className="d-time">{clock(at)}</span>
     </button>

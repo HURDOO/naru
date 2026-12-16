@@ -260,6 +260,17 @@ describe("the stream (AP-D092)", () => {
     expect(foldedRooms([view], new Map([[ROOM, null]]), Date.parse(at(50)))).toHaveLength(0);
   });
 
+  it("folds the person's own merge from the worktree map as what was done, sent to nobody", () => {
+    const mapped = {
+      ...merge,
+      requestedBy: "person",
+      person: "approved" as const,
+      personAt: at(51),
+    };
+    const rows = foldedRooms([room({ mergeRequests: [mapped] })], new Map([[ROOM, null]]), 0);
+    expect(rows[0]).toMatchObject({ to: [], text: "지도에서 합쳤어요" });
+  });
+
   it("says who spoke to whom: words to the person bright, between agents dim", () => {
     expect(talkHeader(talk(BIRCH, ["person"], "받았어요", 39), nameOf)).toEqual({
       from: "birch",

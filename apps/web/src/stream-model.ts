@@ -207,10 +207,19 @@ export function lastPersonAct(view: RoomView): PersonAct | null {
   }
   for (const merge of view.mergeRequests) {
     if (merge.person === null || merge.personAt === null) continue;
+    // The person's own merge from the worktree map (AP-D108) went to nobody: it says what was done.
+    const mine = merge.requestedBy === TALK_PERSON;
     acts.push({
       at: merge.personAt,
-      to: merge.requestedBy === TALK_PERSON ? [] : [merge.requestedBy],
-      text: merge.person === "approved" ? "합쳐도 돼요" : "아직 합치지 말아요",
+      to: mine ? [] : [merge.requestedBy],
+      text:
+        merge.person === "approved"
+          ? mine
+            ? "지도에서 합쳤어요"
+            : "합쳐도 돼요"
+          : mine
+            ? "지도에서 따로 뒀어요"
+            : "아직 합치지 말아요",
     });
   }
   return acts.sort((left, right) => left.at.localeCompare(right.at)).at(-1) ?? null;
