@@ -420,6 +420,13 @@ export function noteText(
     return `${who} 합치기를 ${answer[2] === "yes" ? "허락했어요" : "미뤘어요"}`;
   }
   if (/^merged:/u.test(talk.text)) return "합쳤어요";
+  // Naru's words to a reviewer it calls (2026-12-11) are for the agent; the person reads what happened.
+  const review = /^(?:Naru called you to review task|Task \S+ is in review again)/u.exec(talk.text);
+  if (talk.authorAgentSessionId === null && review !== null) {
+    const reviewer = talk.to[0] === undefined ? "검토자" : nameOf(talk.to[0]);
+    const again = talk.text.startsWith("Task ");
+    return `Naru가 ${reviewer}에게 ${again ? "다시 " : ""}검토를 부탁했어요`;
+  }
   if (talk.authorAgentSessionId !== null && talk.to.includes(TALK_PERSON)) {
     return `${nameOf(talk.authorAgentSessionId)}가 작업자를 하나 더 부르려 해요${talk.text === "" ? "" : ` · ${talk.text}`}`;
   }

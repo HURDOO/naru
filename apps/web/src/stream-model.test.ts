@@ -244,6 +244,15 @@ describe("the stream (AP-D092)", () => {
     expect(noteText(talk(BIRCH, ["person"], "PDF 썸네일", 51, "note"), view, nameOf)).toBe(
       "birch가 작업자를 하나 더 부르려 해요 · PDF 썸네일",
     );
+    // Naru's English words to a reviewer it called read as what happened.
+    const called = `Naru called you to review task ${ROOM}, which its worker moved to review. Read the work.`;
+    expect(noteText(talk(null, [FLINT], called, 52, "note"), view, nameOf)).toBe(
+      "Naru가 flint에게 검토를 부탁했어요",
+    );
+    const again = `Task ${ROOM} is in review again after its worker's changes. Read the work.`;
+    expect(noteText(talk(null, [FLINT], again, 53, "note"), view, nameOf)).toBe(
+      "Naru가 flint에게 다시 검토를 부탁했어요",
+    );
   });
 
   it("speaks first to the agent that last spoke to the person", () => {
