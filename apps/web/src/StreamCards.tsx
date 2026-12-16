@@ -3,7 +3,6 @@ import type { AgentSession, Handoff } from "@naru/contracts/naru-agent/v1";
 import { ROOM_LIMITS, type RoomView } from "@naru/contracts/naru-agent/v1/room";
 import { useAgentApp } from "./agent-context";
 import { autosize, submitOnEnter } from "./agent-dom";
-import type { InboxItem } from "./agent-model";
 import type { HandoffDrafts } from "./api";
 import { useDraft } from "./draft-storage";
 import { seenDraftFor, useHandoffDrafts } from "./handoff-drafts";
@@ -15,6 +14,7 @@ import {
   clock,
   foldedRooms,
   handTag,
+  olderWaiting,
   projectTile,
   roomName,
   runningRooms,
@@ -53,7 +53,7 @@ export function StreamColumn({
   );
   // Jobs given before rooms wait in the new screen C, as they were.
   const roomIds = useMemo(() => new Set(stream.rooms.map((view) => view.room.id)), [stream.rooms]);
-  const older = app.inbox.filter((item) => !inRooms(item, roomIds)).length;
+  const older = olderWaiting(app.inbox, roomIds);
   const firstNew = cards.findIndex((card) => Date.parse(card.turn.turn.at) > mountedAt);
   const listRef = useRef<HTMLDivElement | null>(null);
   // New cards come at the bottom; a reader at the bottom stays there, one scrolled up stays put.
@@ -161,12 +161,6 @@ export function StreamColumn({
       <NewRoom mode={mode} />
     </section>
   );
-}
-
-function inRooms(item: InboxItem, roomIds: ReadonlySet<string>): boolean {
-  if (item.kind === "handoff") return roomIds.has(item.handoff.jobGoalId ?? "");
-  if (item.kind === "approval") return false;
-  return false;
 }
 
 function Running({
@@ -993,6 +987,10 @@ function DraftSheet({
             data-on={position === index ? "true" : undefined}
             src={app.api.draftPictureUrl(draft.draftId)}
             alt={`시안 ${position + 1}: ${draft.label}`}
+            onClick={(event) => {
+              setIndex(position);
+              event.currentTarget.scrollIntoView({ inline: "center", block: "nearest" });
+            }}
           />
         ))}
       </div>

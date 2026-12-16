@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { AgentSession, Handoff, Instruction } from "@naru/contracts/naru-agent/v1";
 import { ROOM_LIMITS, type RoomView, type Talk } from "@naru/contracts/naru-agent/v1/room";
+import type { InboxItem } from "./agent-model";
 import {
   defaultRecipient,
   foldedRooms,
   handTag,
   noteText,
+  olderWaiting,
   placementKey,
   requestDetails,
   roomName,
@@ -377,5 +379,31 @@ describe("a request's details (F3)", () => {
       { label: "B", description: "카드형", recommended: false },
     ]);
     expect(details.attachments).toEqual([]);
+  });
+});
+
+describe("olderWaiting", () => {
+  const OTHER = "00000000-0000-4000-8000-0000000000bb";
+  const job = (goalId: string) =>
+    ({
+      kind: "job",
+      key: `job:${goalId}`,
+      projectId: PROJECT,
+      job: { goal: { id: goalId } },
+    }) as unknown as InboxItem;
+  const asked = (jobGoalId: string | null) =>
+    ({
+      kind: "handoff",
+      key: `handoff:${jobGoalId}`,
+      projectId: PROJECT,
+      handoff: { jobGoalId },
+      requester: undefined,
+    }) as unknown as InboxItem;
+
+  it("counts only what work given before rooms waits on", () => {
+    const rooms = new Set([ROOM]);
+    // A room's merged work leaves its job finished; the room shows it, so it is not older work.
+    expect(olderWaiting([job(ROOM), asked(ROOM)], rooms)).toBe(0);
+    expect(olderWaiting([job(OTHER), asked(OTHER), asked(null)], rooms)).toBe(3);
   });
 });
